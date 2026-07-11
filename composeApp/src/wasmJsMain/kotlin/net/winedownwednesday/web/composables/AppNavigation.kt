@@ -374,6 +374,56 @@ fun AppNavigation(
             )
         }
 
+        // ── Event Promo dialog ───────────────────────────
+        // Priority: WhatsNew > PasskeyPromo > EventPromo
+        val eventPromo by appRepository.eventPromo.collectAsState()
+        val events by appRepository.events.collectAsState()
+        val profileData by authViewModel.profileData.collectAsState()
+        var showEventPromo by remember { mutableStateOf(false) }
+
+        LaunchedEffect(
+            featureFlags.eventPromo,
+            eventPromo,
+            showWhatsNew,
+            showPasskeyPromo,
+            isLoggedIn,
+            profileData,
+        ) {
+            val promo = eventPromo
+            val isPasskeyActive = featureFlags.autoPasskeyPrompt &&
+                showPasskeyPromo && isLoggedIn
+            showEventPromo = featureFlags.eventPromo &&
+                promo != null &&
+                promo.eventId > 0 &&
+                !showWhatsNew &&
+                !isPasskeyActive &&
+                !isPromoExpired(promo.promoEndDate) &&
+                !authViewModel.hasUserRsvped(promo.eventId) &&
+                shouldShowPromo(promo.eventId, promo.promoEndDate)
+        }
+        if (showEventPromo) {
+            eventPromo?.let { promo ->
+                EventPromoDialog(
+                    promo = promo,
+                    onRsvp = {
+                        showEventPromo = false
+                        navigateTo(Route.Events)
+                        // Select the promoted event (or queue
+                        // it for selection when events load)
+                        val matchingEvent = events?.find {
+                            it.id == promo.eventId
+                        }
+                        if (matchingEvent != null) {
+                            eventsViewModel.setSelectedEvent(matchingEvent)
+                        } else {
+                            eventsViewModel.setPendingEventId(promo.eventId)
+                        }
+                    },
+                    onDismiss = { showEventPromo = false },
+                )
+            }
+        }
+
         val mainContent: @Composable () -> Unit = {
             Surface(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.fillMaxSize()) {

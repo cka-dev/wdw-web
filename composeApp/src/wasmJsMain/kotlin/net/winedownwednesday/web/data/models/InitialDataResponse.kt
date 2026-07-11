@@ -24,4 +24,5 @@ data class InitialDataResponse(
     val blogPosts: BlogPostsResponse? = null,
     val featureFlags: FeatureFlags = FeatureFlags(),
     val whatsNew: WhatsNew? = null,
+    val eventPromo: EventPromo? = null,
 )

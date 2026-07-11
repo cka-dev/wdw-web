@@ -26,6 +26,7 @@ import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.WhatsNew
+import net.winedownwednesday.web.data.models.EventPromo
 import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.RemoteDataSource
 
@@ -63,6 +64,9 @@ class AppRepository (
     private val _whatsNew = MutableStateFlow<WhatsNew?>(null)
     val whatsNew = _whatsNew.asStateFlow()
 
+    private val _eventPromo = MutableStateFlow<EventPromo?>(null)
+    val eventPromo = _eventPromo.asStateFlow()
+
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val _profileData = MutableStateFlow<UserProfileData?>(null)
@@ -94,6 +98,7 @@ class AppRepository (
                 else emptyList()
             _featureFlags.value = initialData.featureFlags
             _whatsNew.value = initialData.whatsNew
+            _eventPromo.value = initialData.eventPromo
         } else {
             // Fallback: individual calls if batch fails
             fetchMembers()

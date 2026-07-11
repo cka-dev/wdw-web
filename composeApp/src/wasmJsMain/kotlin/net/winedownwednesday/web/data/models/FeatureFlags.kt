@@ -53,4 +53,5 @@ data class FeatureFlags(
     val autoPasskeyPrompt: Boolean = false,
     val chatTimestamps: Boolean = false,
     val mentionAll: Boolean = false,
+    val eventPromo: Boolean = false,
 )
