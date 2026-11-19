@@ -392,8 +392,17 @@ fun MessagingScreen(
                 }
 
                 error != null -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(text = "Error: $error", color = Color.Red)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = error ?: "",
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
 
@@ -1093,6 +1102,7 @@ fun ChannelItem(
 ) {
     val channelSubtitle = when (channel.id) {
         "wdw-community" -> "Everyone"
+        "wdw-community-test" -> "Test Users"
         "wdw-members" -> "Members & Leaders"
         "wdw-leaders" -> "Leaders Only"
         else -> null

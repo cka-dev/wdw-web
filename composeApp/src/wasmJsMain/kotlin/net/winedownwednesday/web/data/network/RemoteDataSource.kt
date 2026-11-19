@@ -16,6 +16,7 @@ import io.ktor.http.headers
 import net.winedownwednesday.web.data.network.CloudFunctionUrls.SERVER_URL
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.await
+import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.FirebaseBridge
 import net.winedownwednesday.web.data.AboutItem
 import net.winedownwednesday.web.data.Episode
@@ -36,6 +37,7 @@ import net.winedownwednesday.web.data.models.CancelRsvpRequest
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationOptionsRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
+import net.winedownwednesday.web.data.models.StreamTokenErrorResponse
 import net.winedownwednesday.web.data.models.StreamTokenResponse
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.UserProfileRequest
@@ -497,8 +499,16 @@ class RemoteDataSource (
     {
         try {
             val act = appCheckToken()
+            val idToken = try {
+                FirebaseBridge.getIdToken()
+                    .await<JsAny?>()?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+            } catch (_: Exception) { null }
             val response = client.post("$SERVER_URL/registerFcmInstanceId") {
                 act?.let { header(APP_CHECK_HEADER, it) }
+                idToken?.let {
+                    header(HttpHeaders.Authorization, "Bearer $it")
+                }
                 contentType(ContentType.Application.Json)
                 setBody(request)
             }
@@ -515,8 +525,16 @@ class RemoteDataSource (
     {
         try {
             val act = appCheckToken()
+            val idToken = try {
+                FirebaseBridge.getIdToken()
+                    .await<JsAny?>()?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+            } catch (_: Exception) { null }
             val response = client.post("$SERVER_URL/unRegisterFcmInstanceId") {
                 act?.let { header(APP_CHECK_HEADER, it) }
+                idToken?.let {
+                    header(HttpHeaders.Authorization, "Bearer $it")
+                }
                 contentType(ContentType.Application.Json)
                 setBody(request)
             }
@@ -726,24 +744,48 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun fetchStreamToken(): StreamTokenResponse? {
+    override suspend fun fetchStreamToken(): ApiResult<StreamTokenResponse> {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = FirebaseBridge.getIdToken()
+                .await<JsAny?>()?.toString()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+                ?: return ApiResult.Error("Please sign in again to connect to chat.")
             val response: HttpResponse = client
                 .post("https://generatestreamtoken-iktff5ztia-uc.a.run.app") {
                     act?.let { header(APP_CHECK_HEADER, it) }
                     header(HttpHeaders.Authorization, "Bearer $idToken")
                     contentType(ContentType.Application.Json)
-            }
+                    setBody(
+                        mapOf(
+                            "platform" to "web",
+                            "appVersion" to BuildConfig.VERSION,
+                        )
+                    )
+                }
             if (response.status.isSuccess()) {
-                response.body()
+                ApiResult.Success(response.body())
             } else {
-                null
+                val errBody = try {
+                    JsonInstanceProvider.json
+                        .decodeFromString<StreamTokenErrorResponse>(response.bodyAsText())
+                } catch (_: Exception) { null }
+                val message = when {
+                    response.status == HttpStatusCode.Forbidden &&
+                        errBody?.error == "profile_incomplete" ->
+                        errBody.message
+                            ?: "Complete your profile and verify your email to access messaging."
+                    response.status == HttpStatusCode.Forbidden ->
+                        errBody?.message ?: errBody?.error
+                            ?: "Complete your profile and verify your email to access messaging."
+                    else ->
+                        errBody?.message ?: errBody?.error ?: "Failed to fetch chat token"
+                }
+                ApiResult.Error(message)
             }
         } catch (e: Exception) {
             logError("fetchStreamToken", e)
-            null
+            ApiResult.Error("Failed to fetch chat token")
         }
     }
 

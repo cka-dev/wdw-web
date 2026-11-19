@@ -18,28 +18,28 @@ window.wdwStreamBridge = {
      * Connects a user to Stream Chat
      */
     connectUser: async function(apiKey, userToken, userId) {
-        console.log("StreamBridge: connectUser called for:", userId);
+        // console.log("StreamBridge: connectUser called for:", userId);
         try {
             if (!window.StreamChat) {
-                console.log("StreamBridge: Downloading Stream SDK...");
+                // console.log("StreamBridge: Downloading Stream SDK...");
                 const module = await import("https://cdn.jsdelivr.net/npm/stream-chat/+esm");
                 window.StreamChat = module.StreamChat;
             }
 
             // Skip if already connected with the same user
             if (this.initialized && this.client && this.client.userID === userId) {
-                console.log("StreamBridge: Already connected as", userId, "— skipping reconnect");
+                // console.log("StreamBridge: Already connected as", userId, "— skipping reconnect");
                 return;
             }
 
             if (this.initialized && this.client) {
-                console.log("StreamBridge: Disconnecting existing client...");
+                // console.log("StreamBridge: Disconnecting existing client...");
                 await this.client.disconnectUser();
             }
 
             this.client = window.StreamChat.getInstance(apiKey);
             
-            console.log("StreamBridge: Connecting user...");
+            // console.log("StreamBridge: Connecting user...");
             await this.client.connectUser(
                 { id: userId },
                 userToken
@@ -51,17 +51,18 @@ window.wdwStreamBridge = {
                     type: event.type,
                     userId: event.user?.id || '',
                     userName: event.user?.name || event.user?.id || '',
-                    channelId: event.cid ? event.cid.replace('messaging:', '') : ''
+                    channelId: event.cid ? event.cid.replace('messaging:', '') : '',
+                    parentId: event.message?.parent_id || null
                 };
 
                 if (event.type === 'message.new' || event.type === 'message.deleted' || event.type === 'message.updated') {
-                    console.log("StreamBridge: Message event:", event.type);
+                    // console.log("StreamBridge: Message event:", event.type);
                     this.messageCallbacks.forEach(cb => cb(mappedEvent));
                 } else if (event.type === 'message.read') {
-                    console.log("StreamBridge: Read event:", event.type);
+                    // console.log("StreamBridge: Read event:", event.type);
                     this.messageCallbacks.forEach(cb => cb(mappedEvent));
                 } else if (event.type === 'reaction.new' || event.type === 'reaction.deleted' || event.type === 'reaction.updated') {
-                    console.log("StreamBridge: Reaction event:", event.type);
+                    // console.log("StreamBridge: Reaction event:", event.type);
                     this.messageCallbacks.forEach(cb => cb(mappedEvent));
                 } else if (event.type === 'typing.start' || event.type === 'typing.stop') {
                     this.messageCallbacks.forEach(cb => cb(mappedEvent));
@@ -69,7 +70,7 @@ window.wdwStreamBridge = {
             });
 
             this.initialized = true;
-            console.log("StreamBridge: User connected successfully");
+            // console.log("StreamBridge: User connected successfully");
         } catch (error) {
             console.error("StreamBridge: Error in connectUser:", error);
             throw error;
@@ -215,7 +216,13 @@ window.wdwStreamBridge = {
                 humanMembers.find(m => m.user_id !== this.client.userID) ||
                 allMembers.find(m => m.user_id !== this.client.userID);
             if (otherMember && otherMember.user) {
-                channelName = otherMember.user.name || otherMember.user.id;
+                const uid = otherMember.user.id || '';
+                if (uid.startsWith('deleted-user-')) {
+                    channelName = 'Deleted User';
+                } else {
+                    channelName =
+                        otherMember.user.name || uid;
+                }
             }
         }
 
@@ -243,8 +250,8 @@ window.wdwStreamBridge = {
             const otherMember =
                 humanMembers.find(m => m.user_id !== this.client.userID) ||
                 allMembers.find(m => m.user_id !== this.client.userID);
-            if (otherMember && otherMember.user) {
-                otherUserOnline = otherMember.user.online || false;
+            if (otherMember) {
+                otherUserOnline = otherMember.user?.online || false;
                 otherUserId = otherMember.user_id || '';
             }
         }
@@ -308,9 +315,9 @@ window.wdwStreamBridge = {
                 const msg = this._mapMessage(m, channel);
                 // Debug: log reaction data for messages that have reactions
                 if (m.reaction_counts && Object.keys(m.reaction_counts).length > 0) {
-                    console.log("StreamBridge: Message", m.id.substring(0, 10), "reactions:", 
-                        JSON.stringify(m.reaction_counts), "own:", 
-                        m.own_reactions?.map(r => r.type));
+                    // console.log("StreamBridge: Message", m.id.substring(0, 10), "reactions:", 
+                        // JSON.stringify(m.reaction_counts), "own:", m.own_reactions?
+                            //.map(r => r.type));
                 }
                 return msg;
             });
@@ -346,7 +353,7 @@ window.wdwStreamBridge = {
     /**
      * Uploads an image and sends a message with it attached
      */
-    sendImageMessage: async function(channelId, text, file) {
+    sendImageMessage: async function(channelId, text, file, parentId = null) {
         if (!this.client || !file) return null;
         try {
             const channel = this.client.channel('messaging', channelId);
@@ -365,6 +372,11 @@ window.wdwStreamBridge = {
             if (mentionedUsers.length > 0) {
                 payload.mentioned_users = mentionedUsers;
             }
+            if (parentId) {
+                payload.parent_id = parentId;
+                payload.show_in_channel = true;
+                payload.quoted_message_id = parentId;
+            }
             const msgResponse = await channel.sendMessage(payload);
             return this._mapMessage(msgResponse.message, channel);
         } catch(error) {
@@ -376,7 +388,7 @@ window.wdwStreamBridge = {
     /**
      * Uploads a file (PDF, doc, etc.) and sends a message with it attached
      */
-    sendFileMessage: async function(channelId, text, file) {
+    sendFileMessage: async function(channelId, text, file, parentId = null) {
         if (!this.client || !file) return null;
         try {
             const channel = this.client.channel('messaging', channelId);
@@ -396,6 +408,11 @@ window.wdwStreamBridge = {
             };
             if (mentionedUsers.length > 0) {
                 payload.mentioned_users = mentionedUsers;
+            }
+            if (parentId) {
+                payload.parent_id = parentId;
+                payload.show_in_channel = true;
+                payload.quoted_message_id = parentId;
             }
             const msgResponse = await channel.sendMessage(payload);
             return this._mapMessage(msgResponse.message, channel);
@@ -513,19 +530,19 @@ window.wdwStreamBridge = {
             return false;
         }
         try {
-            console.log("StreamBridge: Adding reaction", reactionType, "to message", messageId);
-            console.log("StreamBridge: currentChannel.id =", this.currentChannel.id);
+            // console.log("StreamBridge: Adding reaction", reactionType, "to message", messageId);
+            // console.log("StreamBridge: currentChannel.id =", this.currentChannel.id);
             const response = await this.currentChannel.sendReaction(messageId, { type: reactionType });
-            console.log("StreamBridge: sendReaction response:", JSON.stringify(response?.reaction));
+            // console.log("StreamBridge: sendReaction response:", JSON.stringify(response?.reaction));
             
             // Check if the message in channel state has the reaction now
             const msg = this.currentChannel.state.messages.find(m => m.id === messageId);
             if (msg) {
-                console.log("StreamBridge: After reaction - message reaction_counts:", 
-                    JSON.stringify(msg.reaction_counts),
-                    "own_reactions:", msg.own_reactions?.map(r => r.type));
+                // console.log("StreamBridge: After reaction - message reaction_counts:", 
+                    //JSON.stringify(msg.reaction_counts),
+                    //"own_reactions:", msg.own_reactions?.map(r => r.type));
             } else {
-                console.warn("StreamBridge: Message", messageId, "not found in channel state!");
+                //console.warn("StreamBridge: Message", messageId, "not found in channel state!");
             }
             
             return true;
@@ -602,12 +619,15 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Ensures the current user is a member of the global community channel
+     * Ensures the current user is watching their appropriate community channel.
+     * Test users watch only wdw-community-test; prod users watch only wdw-community.
      */
     joinCommunityChannel: async function() {
         if (!this.client) return null;
         try {
-            const channel = this.client.channel('messaging', 'wdw-community');
+            const isTestUser = this.client.user?.isTestUser === true;
+            const channelId = isTestUser ? 'wdw-community-test' : 'wdw-community';
+            const channel = this.client.channel('messaging', channelId);
             await channel.watch();
             return this._mapChannelData(channel);
         } catch (error) {
@@ -625,17 +645,20 @@ window.wdwStreamBridge = {
             if (!query || query.trim() === '') {
                 return await this.queryAllUsers();
             }
+            const isTestUser = this.client.user?.isTestUser === true;
             const filter = {
                 id: { $ne: this.client.userID },
                 name: { $autocomplete: query },
-                isTestUser: { $ne: true }
+                isTestUser: isTestUser ? true : { $ne: true }
             };
             const response = await this.client.queryUsers(filter, { name: 1 }, { limit: 20 });
-            return response.users.map(u => ({
-                id: u.id,
-                name: u.name || u.id,
-                image: this._sanitizeImageUrl(u.image)
-            }));
+            return response.users
+                .filter(u => !u.id.startsWith('deleted-user-'))
+                .map(u => ({
+                    id: u.id,
+                    name: u.name || u.id,
+                    image: this._sanitizeImageUrl(u.image)
+                }));
         } catch (error) {
             console.error("StreamBridge: Error searching users:", error);
             return [];
@@ -654,11 +677,13 @@ window.wdwStreamBridge = {
             const response = await this.client.queryUsers(
                 filter, { name: 1 }, { limit: userIds.length }
             );
-            return response.users.map(u => ({
-                id: u.id,
-                name: u.name || u.id,
-                image: this._sanitizeImageUrl(u.image)
-            }));
+            return response.users
+                .filter(u => !u.id.startsWith('deleted-user-'))
+                .map(u => ({
+                    id: u.id,
+                    name: u.name || u.id,
+                    image: this._sanitizeImageUrl(u.image)
+                }));
         } catch (error) {
             console.error("StreamBridge: Error querying users by IDs:", error);
             return [];
@@ -671,17 +696,20 @@ window.wdwStreamBridge = {
     queryAllUsers: async function() {
         if (!this.client) return [];
         try {
+            const isTestUser = this.client.user?.isTestUser === true;
             const filter = {
                 id: { $ne: this.client.userID },
-                isTestUser: { $ne: true }
+                isTestUser: isTestUser ? true : { $ne: true }
             };
             // limit to 100 for now, could be paginated later
             const response = await this.client.queryUsers(filter, { name: 1 }, { limit: 100 });
-            return response.users.map(u => ({
-                id: u.id,
-                name: u.name || u.id,
-                image: this._sanitizeImageUrl(u.image)
-            }));
+            return response.users
+                .filter(u => !u.id.startsWith('deleted-user-'))
+                .map(u => ({
+                    id: u.id,
+                    name: u.name || u.id,
+                    image: this._sanitizeImageUrl(u.image)
+                }));
         } catch (error) {
             console.error("StreamBridge: Error querying all users:", error);
             return [];
@@ -698,6 +726,9 @@ window.wdwStreamBridge = {
                 members: [this.client.userID, otherUserId]
             });
             await channel.watch();
+            // Unhide in case it was previously hidden via
+            // "Delete conversation"
+            await channel.show();
             return this._mapChannelData(channel);
         } catch (error) {
             console.error("StreamBridge: Error creating direct channel:", error);
@@ -766,11 +797,11 @@ window.wdwStreamBridge = {
     /**
      * Sends a message with a GIF attachment
      */
-    sendGiphyMessage: async function(channelId, gifUrl, gifTitle) {
+    sendGiphyMessage: async function(channelId, gifUrl, gifTitle, parentId = null) {
         if (!this.client) return null;
         try {
             const channel = this.client.channel('messaging', channelId);
-            const msgResponse = await channel.sendMessage({
+            const payload = {
                 text: '',
                 attachments: [{
                     type: 'giphy',
@@ -780,7 +811,13 @@ window.wdwStreamBridge = {
                     title_link: gifUrl,
                     giphy: { original: { url: gifUrl } }
                 }]
-            });
+            };
+            if (parentId) {
+                payload.parent_id = parentId;
+                payload.show_in_channel = true;
+                payload.quoted_message_id = parentId;
+            }
+            const msgResponse = await channel.sendMessage(payload);
             return this._mapMessage(msgResponse.message, channel);
         } catch (error) {
             console.error("StreamBridge: Error sending GIF message:", error);
@@ -818,7 +855,7 @@ window.wdwStreamBridge = {
         if (!this.client) return false;
         try {
             await this.client.addDevice(token, pushProvider, this.client.userID, pushProviderName);
-            console.log(`StreamBridge: Registered device for pushes (${pushProvider}/${pushProviderName})`);
+            // console.log(`StreamBridge: Registered device for pushes (${pushProvider}/${pushProviderName})`);
             return true;
         } catch (error) {
             console.error("StreamBridge: Error registering device token:", error);
@@ -833,7 +870,7 @@ window.wdwStreamBridge = {
         if (!this.client) return false;
         try {
             await this.client.removeDevice(token, this.client.userID);
-            console.log("StreamBridge: Unregistered device for pushes");
+            // console.log("StreamBridge: Unregistered device for pushes");
             return true;
         } catch (error) {
             console.error("StreamBridge: Error removing device token:", error);
@@ -842,25 +879,70 @@ window.wdwStreamBridge = {
     },
 
     /**
+     * Clears all messages in a channel (truncate).
+     * Used by the Vino "Clear Chat" feature.
+     */
+    truncateChannel: async function(channelId) {
+        if (!this.client) return false;
+        try {
+            const channel = this.client.channel('messaging', channelId);
+            await channel.truncate();
+            // Reset local state so UI reflects empty channel immediately
+            if (this.currentChannel && this.currentChannel.id === channelId) {
+                this.currentChannel = channel;
+            }
+            return true;
+        } catch (error) {
+            console.error("StreamBridge: Error truncating channel:", error);
+            return false;
+        }
+    },
+
+    /**
+     * Hides a channel from the user's channel list.
+     * Used for "deleting" DM conversations.
+     */
+    hideChannel: async function(channelId) {
+        if (!this.client) return false;
+        try {
+            const channel =
+                this.client.channel('messaging', channelId);
+            await channel.hide(null, true);
+            if (this.currentChannel &&
+                this.currentChannel.id === channelId) {
+                this.currentChannel = null;
+            }
+            return true;
+        } catch (error) {
+            console.error(
+                "StreamBridge: Error hiding channel:", error
+            );
+            return false;
+        }
+    },
+
+    /**
      * Disconnects the current user
      */
     disconnectUser: async function() {
-        console.log("StreamBridge: disconnectUser called");
+        // console.log("StreamBridge: disconnectUser called");
         try {
             if (this.client) {
                 await this.client.disconnectUser();
-                this.client = null;
-                this.initialized = false;
-                this.messageCallbacks = [];
-                console.log("StreamBridge: User disconnected");
+                // console.log("StreamBridge: User disconnected");
             }
         } catch (error) {
             console.error("StreamBridge: Error in disconnectUser:", error);
+        } finally {
+            this.client = null;
+            this.currentChannel = null;
+            this.initialized = false;
+            this.messageCallbacks = [];
         }
     }
 };
 
-console.log("StreamBridge: wdwStreamBridge defined on window");
+// console.log("StreamBridge: wdwStreamBridge defined on window");
 
 // Drag & Drop file helper
 window._dragDrop = { isDragging: false, droppedFile: null };
@@ -883,7 +965,7 @@ window.setupDragDrop = function() {
             window._dragDrop.droppedFile = e.dataTransfer.files[0];
         }
     });
-    console.log("DragDrop: handlers installed");
+    // console.log("DragDrop: handlers installed");
 };
 window.isDraggingOver = function() { return window._dragDrop.isDragging; };
 window.getDroppedFile = function() {

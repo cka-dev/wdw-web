@@ -2,6 +2,7 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
@@ -18,13 +19,19 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.winedownwednesday.web.AiBridge
+import net.winedownwednesday.web.BuildConfig
+import net.winedownwednesday.web.FirebaseBridge
+import net.winedownwednesday.web.FirebaseUser
 import net.winedownwednesday.web.JsChatChannel
+import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.CloudFunctionUrls
 import net.winedownwednesday.web.JsChatMessage
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.StreamBridge
+import net.winedownwednesday.web.data.models.FcmInstanceRegistrationRequest
 import net.winedownwednesday.web.data.models.StreamTokenResponse
 import net.winedownwednesday.web.data.repositories.AppRepository
+import net.winedownwednesday.web.isNotificationPermissionGranted
 
 class MessagingViewModel(
     private val appRepository: AppRepository
@@ -76,6 +83,7 @@ class MessagingViewModel(
 
     // Throttle: prevent event-driven refreshes from hammering the API
     private var _lastRefreshTime: Long = 0L
+    private var _connectJob: Job? = null
     private var _refreshJob: kotlinx.coroutines.Job? = null
     private var _threadRefreshJob: kotlinx.coroutines.Job? = null
     private var _vinoReplyRefreshJob: kotlinx.coroutines.Job? = null
@@ -128,48 +136,55 @@ class MessagingViewModel(
     }
 
     fun connectToChat() {
-        if (_streamToken.value != null) {
-            // Already connected/initialized
+        if (_streamToken.value != null || _connectJob?.isActive == true) {
+            // Already connected/initialized or connecting
             return
         }
-        viewModelScope.launch {
+        _connectJob = viewModelScope.launch {
             _isConnecting.value = true
             _error.value = null
             try {
-                val response = appRepository.fetchStreamToken()
-                if (response != null) {
-                    _streamToken.value = response
-                    
-                    // Initialize StreamBridge
-                    StreamBridge.connectUser(
-                        apiKey = response.apiKey,
-                        userToken = response.token,
-                        userId = response.userId
-                    ).await<JsAny?>()
+                when (val result = appRepository.fetchStreamToken()) {
+                    is ApiResult.Success -> {
+                        val response = result.data
 
-                    // Ensure user is in the community channel
-                    StreamBridge.joinCommunityChannel().await<JsChatChannel?>()
+                        // Initialize StreamBridge before marking session connected
+                        StreamBridge.connectUser(
+                            apiKey = response.apiKey,
+                            userToken = response.token,
+                            userId = response.userId
+                        ).await<JsAny?>()
 
-                    _isAdmin.value = StreamBridge.isAdmin()
+                        _streamToken.value = response
 
-                    // Load channels
-                    loadChannels()
+                        // Ensure user is watching their appropriate community channel
+                        StreamBridge.joinCommunityChannel().await<JsChatChannel?>()
 
-                    // Set up real-time listener
-                    StreamBridge.onMessageNew { event ->
-                        handleNewMessageEvent(event)
+                        _isAdmin.value = StreamBridge.isAdmin()
+
+                        // Load channels
+                        loadChannels()
+
+                        // Set up real-time listener
+                        StreamBridge.onMessageNew { event ->
+                            handleNewMessageEvent(event)
+                        }
+
+                        // Auto-register device for push if permission already granted
+                        tryRegisterStreamDevice()
+
+                        // Set up foreground notification handler so pushes show
+                        // even when the app tab is open
+                        FirebaseBridge.setupForegroundNotifications()
                     }
-
-                    // Auto-register device for push if permission already granted
-                    tryRegisterStreamDevice()
-
-                    // Set up foreground notification handler so pushes show
-                    // even when the app tab is open
-                    net.winedownwednesday.web.FirebaseBridge.setupForegroundNotifications()
-                } else {
-                    _error.value = "Failed to fetch chat token"
+                    is ApiResult.Error -> {
+                        _error.value = result.message
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                _streamToken.value = null
                 _error.value = e.message ?: "Unknown error connecting to chat"
             } finally {
                 _isConnecting.value = false
@@ -210,18 +225,53 @@ class MessagingViewModel(
     }
 
     /**
-     * Tries to register the FCM device with Stream for push notifications.
-     * Only succeeds if browser notification permission is already granted.
+     * Registers the browser's FCM token and web metadata with Firestore so
+     * Device Intelligence tracks web push devices even when enabled from Chat.
+     */
+    private suspend fun registerFcmDeviceWithBackend(fcmToken: String) {
+        val currentEmail = _streamToken.value?.email
+            ?.takeIf { it.isNotBlank() }
+            ?: try {
+                FirebaseBridge.getCurrentUser()
+                    ?.unsafeCast<FirebaseUser>()
+                    ?.email
+                    ?.takeIf { it.isNotBlank() }
+            } catch (_: Exception) { null }
+        if (currentEmail == null) return
+        try {
+            val request = FcmInstanceRegistrationRequest(
+                instanceId = fcmToken,
+                email = currentEmail,
+                platform = "web",
+                appVersion = BuildConfig.VERSION,
+                deviceModel = try {
+                    FirebaseBridge.getBrowserName()
+                } catch (_: Exception) { null },
+                osVersion = try {
+                    FirebaseBridge.getOsName()
+                } catch (_: Exception) { null },
+            )
+            appRepository.registerFcmInstanceId(request)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Tries to register the FCM device with Stream and Firestore for push notifications.
+     * Only runs if browser notification permission is already granted (never prompts).
      */
     private fun tryRegisterStreamDevice() {
+        if (!isNotificationPermissionGranted()) return
         viewModelScope.launch {
             try {
-                val fcmTokenJs = net.winedownwednesday.web.FirebaseBridge.getFcmToken()
-                    .await<JsString?>()
+                val fcmTokenJs = FirebaseBridge.getFcmToken()
+                    .await<JsAny?>()
                 val fcmToken = fcmTokenJs?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
                 if (fcmToken != null) {
                     StreamBridge.addDevice(fcmToken, "firebase")
                         .await<JsBoolean>()
+                    registerFcmDeviceWithBackend(fcmToken)
                     _fcmToken = fcmToken
                     _notificationsEnabled.value = true
                 }
@@ -233,28 +283,28 @@ class MessagingViewModel(
     }
 
     /**
-     * Requests notification permission and registers with Stream for push.
+     * Requests notification permission and registers with Stream + Firestore for push.
      * Called when the user clicks the notification bell to enable.
      */
     fun enableNotifications() {
         viewModelScope.launch {
             try {
-                val permission = net.winedownwednesday.web.FirebaseBridge
-                    .requestNotificationPermission().await<JsString>().toString()
+                val permission = FirebaseBridge
+                    .requestNotificationPermission().await<JsAny?>()?.toString()
                 if (permission == "granted") {
-                    val fcmTokenJs = net.winedownwednesday.web.FirebaseBridge.getFcmToken()
-                        .await<JsString?>()
+                    val fcmTokenJs = FirebaseBridge.getFcmToken()
+                        .await<JsAny?>()
                     val fcmToken = fcmTokenJs?.toString()
+                        ?.takeIf { it.isNotBlank() && it != "null" }
                     if (fcmToken != null) {
                         StreamBridge.addDevice(fcmToken, "firebase")
                             .await<JsBoolean>()
+                        registerFcmDeviceWithBackend(fcmToken)
                         _fcmToken = fcmToken
                         _notificationsEnabled.value = true
                     }
-                } else {
-                            //"($permission)")
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
         }
     }
@@ -815,15 +865,64 @@ class MessagingViewModel(
         }
     }
 
+    private fun resetLocalState() {
+        _connectJob?.cancel()
+        _connectJob = null
+        _refreshJob?.cancel()
+        _refreshJob = null
+        _threadRefreshJob?.cancel()
+        _threadRefreshJob = null
+        _vinoReplyRefreshJob?.cancel()
+        _vinoReplyRefreshJob = null
+        _streamToken.value = null
+        _channels.value = emptyList()
+        _searchResults.value = emptyList()
+        _selectedChannelId.value = null
+        _messages.value = emptyList()
+        _blockedEmails.value = emptyList()
+        _blockedUserProfiles.value = emptyList()
+        _isConnecting.value = false
+        _isAdmin.value = false
+        _error.value = null
+        _notificationsEnabled.value = false
+        _fcmToken = null
+        _lastRefreshTime = 0L
+        messageCache.clear()
+        _replyingTo.value = null
+        _editingMessage.value = null
+        _threadParentMessage.value = null
+        _threadReplies.value = emptyList()
+        _threadInputFocused.value = false
+        _typingUsers.value = emptyList()
+        _channelSearchQuery.value = ""
+        _messageSearchQuery.value = ""
+        _moderationLoading.value = false
+        _moderationMessage.value = null
+        _reportDialogTarget.value = null
+        _vinoResponding.value = false
+        clearSmartReplies()
+        clearThreadSmartReplies()
+        clearAllTranslations()
+        dismissCatchUp()
+        clearRewriteState()
+        clearVinoCards()
+    }
+
     fun disconnect() {
+        resetLocalState()
         viewModelScope.launch {
+            try {
+                StreamBridge.disconnectUser().await<JsAny?>()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun disconnectAndAwait() {
+        resetLocalState()
+        try {
             StreamBridge.disconnectUser().await<JsAny?>()
-            _streamToken.value = null
-            _channels.value = emptyList()
-            _messages.value = emptyList()
-            _selectedChannelId.value = null
-            _isAdmin.value = false
-            _blockedEmails.value = emptyList()
+        } catch (_: Exception) {
         }
     }
 

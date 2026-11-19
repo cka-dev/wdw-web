@@ -7,5 +7,13 @@ data class StreamTokenResponse(
     val token: String,
     val userId: String,
     val apiKey: String,
-    val email: String? = null
+    val email: String? = null,
+    val isTestUser: Boolean = false
+)
+
+@Serializable
+data class StreamTokenErrorResponse(
+    val error: String? = null,
+    val message: String? = null,
+    val missing: List<String>? = null
 )

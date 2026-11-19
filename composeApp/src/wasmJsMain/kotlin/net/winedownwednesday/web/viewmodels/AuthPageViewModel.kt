@@ -14,6 +14,7 @@ import net.winedownwednesday.web.FirebaseUser
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.PublicKeyCredential
 import net.winedownwednesday.web.StreamBridge
+import net.winedownwednesday.web.isNotificationPermissionGranted
 import net.winedownwednesday.web.data.models.AuthenticationResponse
 import net.winedownwednesday.web.data.models.ChangePasswordRequest
 import net.winedownwednesday.web.data.models.EmailPasswordRequest
@@ -54,6 +55,7 @@ class AuthPageViewModel(
 
     private val _fcmToken = MutableStateFlow<String?>(null)
     private val fcmToken: StateFlow<String?> = _fcmToken.asStateFlow()
+    private var lastRegisteredFcmEmail: String? = null
 
     private val _isFetchingProfile = MutableStateFlow(false)
     val isFetchingProfile: StateFlow<Boolean> = _isFetchingProfile.asStateFlow()
@@ -99,7 +101,7 @@ class AuthPageViewModel(
                     if (!userEmail.isNullOrBlank()) {
                         setEmail(userEmail)
                         fetchProfile(userEmail = userEmail)
-                        getAndRegisterFcmToken()
+                        registerFcmTokenIfPermitted(userEmail)
                         _uiState.value = LoginUIState.Authenticated
                     }
                 }
@@ -119,6 +121,7 @@ class AuthPageViewModel(
                         if (_profileData.value == null) {
                             fetchProfile(userEmail = userEmail)
                         }
+                        registerFcmTokenIfPermitted(userEmail)
                         _uiState.value = LoginUIState.Authenticated
                     }
                 } else {
@@ -168,6 +171,7 @@ class AuthPageViewModel(
             val profile = repository.fetchProfileFromServer(email)
             _profileData.value = profile
             setEmail(email)
+            registerFcmTokenIfPermitted(email)
             _uiState.value = LoginUIState.Authenticated
         } catch (e: Exception) {
             _uiState.value = LoginUIState.Error("Sign in failed: ${e.message}")
@@ -518,21 +522,35 @@ class AuthPageViewModel(
         }
     }
 
-    private fun getAndRegisterFcmToken() {
+    /**
+     * Registers the browser's FCM token with Firestore ONLY if notification
+     * permission is already granted (never triggers a browser permission prompt).
+     */
+    private fun registerFcmTokenIfPermitted(emailAddr: String) {
+        if (emailAddr.isBlank()) return
+        if (!isNotificationPermissionGranted()) return
+        if (lastRegisteredFcmEmail == emailAddr && !_fcmToken.value.isNullOrBlank()) {
+            return
+        }
+        getAndRegisterFcmToken(emailAddr)
+    }
+
+    private fun getAndRegisterFcmToken(emailOverride: String? = null) {
         viewModelScope.launch {
-            val tokenJsAny: JsAny? = FirebaseBridge.getFcmToken().await<JsAny?>()
-            val token = tokenJsAny?.unsafeCast<JsAny>()
-            val tokenStr = token.toString()
-            if (token != null && tokenStr.isNotBlank()) {
-                _fcmToken.value = tokenStr
-                try {
-                    val currentEmail = email.value
+            try {
+                val tokenJsAny: JsAny? = FirebaseBridge.getFcmToken().await<JsAny?>()
+                val token = tokenJsAny?.unsafeCast<JsAny>()
+                val tokenStr = token?.toString()
+                if (token != null && !tokenStr.isNullOrBlank() && tokenStr != "null") {
+                    _fcmToken.value = tokenStr
+                    val currentEmail = emailOverride?.takeIf { it.isNotBlank() } ?: email.value
                     if (currentEmail.isNotBlank()) {
+                        lastRegisteredFcmEmail = currentEmail
                         registerFcmInstanceId(tokenStr, currentEmail)
                     }
-                } catch (e: Exception) {
-                    println("[AuthVM] FCM token registration failed: ${e.message}")
                 }
+            } catch (e: Exception) {
+                println("[AuthVM] FCM token registration failed: ${e.message}")
             }
         }
     }
@@ -689,6 +707,7 @@ class AuthPageViewModel(
         _profileData.value = null
         _blockedUsers.value = emptyList()
         _fcmToken.value = null
+        lastRegisteredFcmEmail = null
         _passkeys.value = emptyList()
         _passkeyError.value = null
         _showPasskeyPromotion.value = false

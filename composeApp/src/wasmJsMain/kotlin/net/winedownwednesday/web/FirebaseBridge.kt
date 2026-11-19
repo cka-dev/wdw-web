@@ -35,3 +35,16 @@ external interface FirebaseUser: JsAny {
     val uid: String
     val email: String?
 }
+
+/**
+ * Returns true if browser Notification permission is already "granted",
+ * without triggering a permission prompt.
+ */
+@JsFun(
+    """() => {
+    try {
+        return typeof Notification !== 'undefined' && Notification.permission === 'granted';
+    } catch (e) { return false; }
+}"""
+)
+external fun isNotificationPermissionGranted(): Boolean

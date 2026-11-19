@@ -74,6 +74,7 @@ import net.winedownwednesday.web.viewmodels.BlogPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import net.winedownwednesday.web.viewmodels.MembersPageViewModel
+import net.winedownwednesday.web.viewmodels.MessagingViewModel
 import net.winedownwednesday.web.viewmodels.WinePageViewModel
 import net.winedownwednesday.web.data.repositories.AppRepository
 import org.koin.compose.koinInject
@@ -156,6 +157,7 @@ fun AppNavigation(
     val wineViewModel: WinePageViewModel = koinInject()
     val membersViewModel: MembersPageViewModel = koinInject()
     val blogViewModel: BlogPageViewModel = koinInject()
+    val messagingViewModel: MessagingViewModel = koinInject()
     val appRepository: AppRepository = koinInject()
     val featureFlags by appRepository.featureFlags.collectAsState()
     val whatsNew by appRepository.whatsNew.collectAsState()
@@ -235,13 +237,23 @@ fun AppNavigation(
     }
 
     // --- Auth-driven redirects -------------------------------------------
+    val performLogout: () -> Unit = {
+        scope.launch {
+            messagingViewModel.disconnectAndAwait()
+            authViewModel.logout()
+        }
+    }
+
     LaunchedEffect(isLoggedIn) {
         val top = backStack.lastOrNull() as? Route
         if (isLoggedIn && top == Route.Login) {
             authViewModel.requestNotificationPermissionAndGetToken()
             replaceTop(Route.Profile)
-        } else if (!isLoggedIn && top == Route.Profile) {
-            replaceTop(Route.Home)
+        } else if (!isLoggedIn) {
+            messagingViewModel.disconnect()
+            if (top == Route.Profile) {
+                replaceTop(Route.Home)
+            }
         }
     }
 
@@ -431,7 +443,7 @@ fun AppNavigation(
                         currentRoute        = currentRoute,
                         uiState             = uiState,
                         onNavigate          = { navigateTo(it) },
-                        onLogout            = { scope.launch { authViewModel.logout() } },
+                        onLogout            = performLogout,
                         userProfileImageUrl = userProfileData?.profileImageUrl,
                         isCompactScreen     = sizeInfo.useCompactNav,
                         isDarkTheme         = isDarkTheme,
@@ -552,7 +564,7 @@ fun AppNavigation(
                                     FadeInPage {
                                         ProfilePage(
                                             isCompactScreen        = sizeInfo.useCompactNav,
-                                            onLogout               = { scope.launch { authViewModel.logout() } },
+                                            onLogout               = performLogout,
                                             isNewUser              = isNewUser,
                                             viewModel              = authViewModel,
                                             userEmail              = userEmail,
@@ -589,7 +601,7 @@ fun AppNavigation(
                                             SettingsPage(
                                                 isCompactScreen = sizeInfo.useCompactNav,
                                                 viewModel       = authViewModel,
-                                                onLogout        = { scope.launch { authViewModel.logout() } },
+                                                onLogout        = performLogout,
                                                 onNavigateBack  = {
                                                     if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                                                     else replaceTop(Route.Profile)

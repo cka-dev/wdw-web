@@ -277,7 +277,7 @@ class AppRepository (
         return remoteDataSource.sendPasswordResetEmail(email)
     }
 
-    suspend fun fetchStreamToken(): net.winedownwednesday.web.data.models.StreamTokenResponse? {
+    suspend fun fetchStreamToken(): net.winedownwednesday.web.data.network.ApiResult<net.winedownwednesday.web.data.models.StreamTokenResponse> {
         return remoteDataSource.fetchStreamToken()
     }
 
