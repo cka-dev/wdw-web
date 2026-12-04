@@ -11,8 +11,19 @@ fun main() {
     startKoin {
         modules(appModule)
     }
-    val body = document.body ?: return
-    ComposeViewport(body) {
-        App()
+    val mountApp = {
+        val body = document.body
+        if (body != null) {
+            ComposeViewport(body) {
+                App()
+            }
+        }
+    }
+    if (document.body != null) {
+        mountApp()
+    } else {
+        document.addEventListener("DOMContentLoaded", { _ ->
+            mountApp()
+        })
     }
 }

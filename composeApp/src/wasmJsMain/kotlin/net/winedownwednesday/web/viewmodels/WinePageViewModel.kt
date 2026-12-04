@@ -57,11 +57,21 @@ class WinePageViewModel(
         _selectedWine.value = wine
         if (wine != null) {
             loadReviewsForWine(wine.id)
-            loadMyReview(wine.id)
+            if (isSignedIn()) {
+                loadMyReview(wine.id)
+            } else {
+                _myReviewForSelectedWine.value = null
+            }
         } else {
             _reviewsForSelectedWine.value = emptyList()
             _myReviewForSelectedWine.value = null
         }
+    }
+
+    private fun isSignedIn(): Boolean = try {
+        FirebaseBridge.getCurrentUser() != null
+    } catch (_: Exception) {
+        false
     }
 
     fun clearSelectedWine() {
@@ -118,6 +128,10 @@ class WinePageViewModel(
     }
 
     fun loadMyReview(wineId: Long) {
+        if (!isSignedIn()) {
+            _myReviewForSelectedWine.value = null
+            return
+        }
         viewModelScope.launch {
             try {
                 _myReviewForSelectedWine.value = repository.getMyWineReview(wineId)

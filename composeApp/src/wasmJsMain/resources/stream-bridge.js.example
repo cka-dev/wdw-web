@@ -22,7 +22,7 @@ window.wdwStreamBridge = {
         try {
             if (!window.StreamChat) {
                 // console.log("StreamBridge: Downloading Stream SDK...");
-                const module = await import("https://cdn.jsdelivr.net/npm/stream-chat/+esm");
+                const module = await import("https://cdn.jsdelivr.net/npm/stream-chat@9.56.1/+esm");
                 window.StreamChat = module.StreamChat;
             }
 

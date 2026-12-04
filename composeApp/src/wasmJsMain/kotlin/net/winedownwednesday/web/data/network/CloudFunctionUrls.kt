@@ -25,12 +25,8 @@ object CloudFunctionUrls {
         "https://sendcontactemail-iktff5ztia-uc.a.run.app"
     const val GENERATE_PASSKEY_REGISTRATION =
         "https://generatepasskeyregistrationoptions-iktff5ztia-uc.a.run.app"
-    const val VERIFY_PASSKEY_REGISTRATION =
-        "https://verifypasskeyregistration-iktff5ztia-uc.a.run.app"
     const val GENERATE_PASSKEY_AUTH =
         "https://generatepasskeyauthenticationoptions-iktff5ztia-uc.a.run.app"
-    const val VERIFY_PASSKEY_AUTH =
-        "https://verifypasskeyauthentication-iktff5ztia-uc.a.run.app"
     const val VERIFY_PASSKEY_REGISTRATION_WITH_TOKEN =
         "https://verifypasskeyregistrationwithfirebaseauth-iktff5ztia-uc.a.run.app"
 

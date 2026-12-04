@@ -296,7 +296,8 @@ fun AutoScrollingEventDisplay(
         SingleEventOrEmptyHorizontal(title, events, onEventDetailsClick, sizeInfo, isLoaded, modifier)
         return
     }
-    val transition = updateTransition(targetState = currentIndex, label = "eventSlide")
+    val effectiveIndex = if (events.isNotEmpty()) currentIndex.mod(events.size) else 0
+    val transition = updateTransition(targetState = effectiveIndex, label = "eventSlide")
     val cardWidthMod = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> Modifier.fillMaxWidth()
         WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
@@ -314,7 +315,7 @@ fun AutoScrollingEventDisplay(
             .then(cardHeightMod)
             .hoverScale()
             .clickable {
-                onEventDetailsClick(events[currentIndex])
+                onEventDetailsClick(events[effectiveIndex])
             },
         elevation = cardElevation(defaultElevation = 16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -342,7 +343,7 @@ fun AutoScrollingEventDisplay(
                         },
                         label = "eventOffset"
                     ) { target ->
-                        val distance = (index - target + events.size) % events.size
+                        val distance = (index - target).mod(events.size)
                         when (distance) {
                             0 -> 0f
                             1 -> 1f
@@ -385,7 +386,8 @@ fun AutoScrollingWineListHorizontal(
         SingleWineOrEmptyHorizontal(title, description, wines, onWineDetailsClick, sizeInfo, isLoaded, modifier)
         return
     }
-    val transition = updateTransition(targetState = currentIndex, label = "wineSlide")
+    val effectiveIndex = if (wines.isNotEmpty()) currentIndex.mod(wines.size) else 0
+    val transition = updateTransition(targetState = effectiveIndex, label = "wineSlide")
     val wineCardWidthMod = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> Modifier.fillMaxWidth()
         WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
@@ -403,7 +405,7 @@ fun AutoScrollingWineListHorizontal(
             .then(wineCardHeightMod)
             .hoverScale()
             .clickable {
-                onWineDetailsClick(wines[currentIndex])
+                onWineDetailsClick(wines[effectiveIndex])
             },
         elevation = cardElevation(defaultElevation = 16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -438,7 +440,7 @@ fun AutoScrollingWineListHorizontal(
                         },
                         label = "wineOffset"
                     ) { target ->
-                        val distance = (index - target + wines.size) % wines.size
+                        val distance = (index - target).mod(wines.size)
                         when (distance) {
                             0 -> 0f
                             1 -> 1f

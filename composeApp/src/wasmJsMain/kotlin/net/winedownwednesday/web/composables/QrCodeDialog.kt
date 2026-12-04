@@ -47,72 +47,121 @@ import kotlinx.coroutines.delay
  * The callback receives the data URL string.
  */
 @JsFun("""
-(url, callback) => {
-    // Lazy-load qr-code-styling from CDN if not already loaded
-    if (typeof QRCodeStyling === 'undefined') {
-        const script = document.createElement('script');
-        script.src = 'https://cdn.jsdelivr.net/npm/qr-code-styling@1.6.0-rc.1/lib/qr-code-styling.js';
-        script.onload = () => generateQR(url, callback);
-        document.head.appendChild(script);
-    } else {
-        generateQR(url, callback);
+(url, onSuccess, onError) => {
+    const SCRIPT_ID = 'wdw-qr-code-styling-script';
+    const SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/qr-code-styling@1.9.2/lib/qr-code-styling.js';
+
+    function ensureLibraryLoaded() {
+        if (typeof QRCodeStyling !== 'undefined') {
+            return Promise.resolve();
+        }
+        if (window.__wdwQrCodeLoadPromise) {
+            return window.__wdwQrCodeLoadPromise;
+        }
+        window.__wdwQrCodeLoadPromise = new Promise((resolve, reject) => {
+            let script = document.getElementById(SCRIPT_ID);
+            if (!script) {
+                script = document.createElement('script');
+                script.id = SCRIPT_ID;
+                script.src = SCRIPT_URL;
+                script.crossOrigin = 'anonymous';
+                document.head.appendChild(script);
+            }
+            const handleLoad = () => {
+                if (typeof QRCodeStyling !== 'undefined') {
+                    resolve();
+                } else {
+                    window.__wdwQrCodeLoadPromise = null;
+                    reject(new Error('QRCodeStyling unavailable after load'));
+                }
+            };
+            const handleError = () => {
+                window.__wdwQrCodeLoadPromise = null;
+                if (script && script.parentNode) {
+                    script.parentNode.removeChild(script);
+                }
+                reject(new Error('Failed to load QR code library'));
+            };
+            script.addEventListener('load', handleLoad, { once: true });
+            script.addEventListener('error', handleError, { once: true });
+        });
+        return window.__wdwQrCodeLoadPromise;
     }
 
-    function generateQR(url, cb) {
-        const qr = new QRCodeStyling({
-            width: 280,
-            height: 280,
-            type: 'canvas',
-            data: url,
-            image: 'wdw_new_logo.png',
-            dotsOptions: {
-                color: '#FF7F33',
-                type: 'rounded'
-            },
-            cornersSquareOptions: {
-                color: '#333333',
-                type: 'extra-rounded'
-            },
-            cornersDotOptions: {
-                color: '#FF7F33',
-                type: 'dot'
-            },
-            backgroundOptions: {
-                color: '#1A1A1A'
-            },
-            imageOptions: {
-                crossOrigin: 'anonymous',
-                margin: 6,
-                imageSize: 0.35
-            },
-            qrOptions: {
-                errorCorrectionLevel: 'H'
+    ensureLibraryLoaded()
+        .then(() => {
+            const qr = new QRCodeStyling({
+                width: 280,
+                height: 280,
+                type: 'canvas',
+                data: url,
+                image: '/wdw_new_logo.png',
+                dotsOptions: {
+                    color: '#FF7F33',
+                    type: 'rounded'
+                },
+                cornersSquareOptions: {
+                    color: '#333333',
+                    type: 'extra-rounded'
+                },
+                cornersDotOptions: {
+                    color: '#FF7F33',
+                    type: 'dot'
+                },
+                backgroundOptions: {
+                    color: '#1A1A1A'
+                },
+                imageOptions: {
+                    crossOrigin: 'anonymous',
+                    margin: 6,
+                    imageSize: 0.35
+                },
+                qrOptions: {
+                    errorCorrectionLevel: 'H'
+                }
+            });
+            return qr.getRawData('png');
+        })
+        .then(blob => {
+            if (!blob) {
+                onError('Failed to render QR image');
+                return;
             }
-        });
-        qr.getRawData('png').then(blob => {
             const reader = new FileReader();
-            reader.onload = () => cb(reader.result);
+            reader.onload = () => onSuccess(String(reader.result || ''));
+            reader.onerror = () => onError('Failed to read QR image');
             reader.readAsDataURL(blob);
+        })
+        .catch(err => {
+            onError((err && err.message) ? err.message : 'Failed to generate QR code');
         });
-    }
 }
 """)
 private external fun generateQrCodeJs(
     url: JsString,
-    callback: (JsString) -> Unit
+    onSuccess: (JsString) -> Unit,
+    onError: (JsString) -> Unit
 )
 
 /**
  * Kotlin-friendly wrapper that generates a QR code data URL
- * via suspendCancellableCoroutine.
+ * via suspendCancellableCoroutine. Returns null if loading or generation fails.
  */
-suspend fun generateQrCode(url: String): String {
+suspend fun generateQrCode(url: String): String? {
     return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-        generateQrCodeJs(url.toJsString()) { dataUrl ->
-            cont.resumeWith(
-                Result.success(dataUrl.toString())
-            )
-        }
+        generateQrCodeJs(
+            url.toJsString(),
+            onSuccess = { dataUrl ->
+                if (cont.isActive) {
+                    cont.resumeWith(Result.success(dataUrl.toString().takeIf { it.isNotEmpty() }))
+                }
+            },
+            onError = { _ ->
+                if (cont.isActive) {
+                    cont.resumeWith(Result.success(null))
+                }
+            }
+        )
     }
 }
 
@@ -128,10 +177,14 @@ fun QrCodeDialog(
     onDismiss: () -> Unit
 ) {
     var qrDataUrl by remember { mutableStateOf<String?>(null) }
+    var qrFailed by remember { mutableStateOf(false) }
     var showCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(url) {
-        qrDataUrl = generateQrCode(url)
+        qrFailed = false
+        val result = generateQrCode(url)
+        qrDataUrl = result
+        qrFailed = result == null
     }
 
     Dialog(
@@ -182,6 +235,15 @@ fun QrCodeDialog(
                         model = qrDataUrl,
                         contentDescription = "QR code for $title",
                         modifier = Modifier.size(280.dp)
+                    )
+                } else if (qrFailed) {
+                    Text(
+                        text = "Unable to generate QR code.\nUse Copy Link below.",
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(16.dp)
                     )
                 } else {
                     Text(

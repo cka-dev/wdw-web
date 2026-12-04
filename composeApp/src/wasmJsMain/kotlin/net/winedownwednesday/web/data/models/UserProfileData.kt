@@ -24,6 +24,7 @@ data class UserProfileData(
     @Serializable(with = ImageBitmapSerializer::class)
     val profileImageBitmap: Bitmap? = null,
     val profileImageUrl: String? = null,
+    val removeProfileImage: Boolean? = null,
     val birthDate: String? = null,
     val isVerified: Boolean? = false,
     val isMember: Boolean? = false,

@@ -200,6 +200,7 @@ fun AppNavigation(
 
     // --- Auth state -------------------------------------------------------
     val uiState by authViewModel.uiState.collectAsState()
+    val isAuthReady by authViewModel.isAuthReady.collectAsState()
     val isLoggedIn = uiState is LoginUIState.Authenticated
     val userEmail by authViewModel.email.collectAsState()
     val userProfileData by authViewModel.profileData.collectAsState()
@@ -239,21 +240,22 @@ fun AppNavigation(
     // --- Auth-driven redirects -------------------------------------------
     val performLogout: () -> Unit = {
         scope.launch {
+            val top = backStack.lastOrNull() as? Route
+            if (top == Route.Profile || top == Route.Settings || top == Route.Messaging) {
+                replaceTop(Route.Home)
+            }
             messagingViewModel.disconnectAndAwait()
             authViewModel.logout()
         }
     }
 
-    LaunchedEffect(isLoggedIn) {
+    LaunchedEffect(isLoggedIn, isAuthReady) {
         val top = backStack.lastOrNull() as? Route
         if (isLoggedIn && top == Route.Login) {
             authViewModel.requestNotificationPermissionAndGetToken()
             replaceTop(Route.Profile)
-        } else if (!isLoggedIn) {
+        } else if (isAuthReady && !isLoggedIn) {
             messagingViewModel.disconnect()
-            if (top == Route.Profile) {
-                replaceTop(Route.Home)
-            }
         }
     }
 
@@ -561,55 +563,92 @@ fun AppNavigation(
                                     }
                                 }
                                 entry<Route.Profile>   {
-                                    FadeInPage {
-                                        ProfilePage(
-                                            isCompactScreen        = sizeInfo.useCompactNav,
-                                            onLogout               = performLogout,
-                                            isNewUser              = isNewUser,
-                                            viewModel              = authViewModel,
-                                            userEmail              = userEmail,
-                                            onNavigateToSettings   = { navigateTo(Route.Settings) },
-                                            onNavigateHome         = { replaceTop(Route.Home) }
-                                        )
+                                    when {
+                                        isLoggedIn -> {
+                                            FadeInPage {
+                                                ProfilePage(
+                                                    isCompactScreen        = sizeInfo.useCompactNav,
+                                                    onLogout               = performLogout,
+                                                    isNewUser              = isNewUser,
+                                                    viewModel              = authViewModel,
+                                                    userEmail              = userEmail,
+                                                    onNavigateToSettings   = { navigateTo(Route.Settings) },
+                                                    onNavigateHome         = { replaceTop(Route.Home) }
+                                                )
+                                            }
+                                        }
+                                        !isAuthReady -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(color = Color(0xFFFF7F33))
+                                            }
+                                        }
+                                        else -> {
+                                            LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                        }
                                     }
                                 }
                                 entry<Route.Blog>      { FadeInPage { BlogPage(sizeInfo = sizeInfo) } }
                                 entry<Route.Messaging> {
-                                    if (isLoggedIn) {
-                                        MessagingScreen(
-                                            isCompactScreen = sizeInfo.useCompactNav,
-                                            onNavigateToEvents = { eventName ->
-                                                if (eventName.isNotBlank()) {
-                                                    eventsViewModel.setPendingEventName(eventName)
-                                                }
-                                                navigateTo(Route.Events)
-                                            },
-                                            onNavigateToWines = { wineName ->
-                                                if (wineName.isNotBlank()) {
-                                                    wineViewModel.setPendingWineName(wineName)
-                                                }
-                                                navigateTo(Route.Wines)
-                                            }
-                                        )
-                                    } else {
-                                        LaunchedEffect(Unit) { replaceTop(Route.Login) }
-                                    }
-                                }
-                                entry<Route.Settings> {
-                                    if (isLoggedIn) {
-                                        FadeInPage {
-                                            SettingsPage(
+                                    when {
+                                        isLoggedIn -> {
+                                            MessagingScreen(
                                                 isCompactScreen = sizeInfo.useCompactNav,
-                                                viewModel       = authViewModel,
-                                                onLogout        = performLogout,
-                                                onNavigateBack  = {
-                                                    if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                                                    else replaceTop(Route.Profile)
+                                                onNavigateToEvents = { eventName ->
+                                                    if (eventName.isNotBlank()) {
+                                                        eventsViewModel.setPendingEventName(eventName)
+                                                    }
+                                                    navigateTo(Route.Events)
+                                                },
+                                                onNavigateToWines = { wineName ->
+                                                    if (wineName.isNotBlank()) {
+                                                        wineViewModel.setPendingWineName(wineName)
+                                                    }
+                                                    navigateTo(Route.Wines)
                                                 }
                                             )
                                         }
-                                    } else {
-                                        LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                        !isAuthReady -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(color = Color(0xFFFF7F33))
+                                            }
+                                        }
+                                        else -> {
+                                            LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                        }
+                                    }
+                                }
+                                entry<Route.Settings> {
+                                    when {
+                                        isLoggedIn -> {
+                                            FadeInPage {
+                                                SettingsPage(
+                                                    isCompactScreen = sizeInfo.useCompactNav,
+                                                    viewModel       = authViewModel,
+                                                    onLogout        = performLogout,
+                                                    onNavigateBack  = {
+                                                        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                                                        else replaceTop(Route.Profile)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        !isAuthReady -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(color = Color(0xFFFF7F33))
+                                            }
+                                        }
+                                        else -> {
+                                            LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                        }
                                     }
                                 }
                             }

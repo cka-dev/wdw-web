@@ -495,7 +495,7 @@ private fun SecuritySection(
     passkeyError: String?,
     onRegisterPasskey: (String) -> Unit,
     onLinkPassword: (String, (Boolean) -> Unit) -> Unit,
-    onChangePassword: (String, String, (Boolean) -> Unit) -> Unit,
+    onChangePassword: (String, String, (Boolean, String?) -> Unit) -> Unit,
     onDeletePasskey: (String, (Boolean) -> Unit) -> Unit,
     onRenamePasskey: (String, String, (Boolean) -> Unit) -> Unit,
     onAddPasskey: () -> Unit,
@@ -1020,22 +1020,47 @@ private fun LinkPasswordDialog(
 
 @Composable
 private fun ChangePasswordDialog(
-    onChangePassword: (String, String, (Boolean) -> Unit) -> Unit,
+    onChangePassword: (String, String, (Boolean, String?) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmNewPassword by remember { mutableStateOf("") }
     var isChanging by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val passwordsMismatch = confirmNewPassword.isNotEmpty() && newPassword != confirmNewPassword
+    val passwordTooShort = newPassword.isNotEmpty() && newPassword.length < 6
+    val canSubmit = !isChanging &&
+        currentPassword.isNotBlank() &&
+        newPassword.length >= 6 &&
+        newPassword == confirmNewPassword
 
     AlertDialog(
         onDismissRequest = { if (!isChanging) onDismiss() },
         title = { Text("Change Password") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage ?: "",
+                        color = Color(0xFFFF5252),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
                 OutlinedTextField(
                     value = currentPassword,
-                    onValueChange = { currentPassword = it },
+                    onValueChange = {
+                        currentPassword = it
+                        errorMessage = null
+                    },
                     label = { Text("Current Password") },
                     visualTransformation = PasswordVisualTransformation(),
                     enabled = !isChanging,
@@ -1043,17 +1068,31 @@ private fun ChangePasswordDialog(
                 )
                 OutlinedTextField(
                     value = newPassword,
-                    onValueChange = { newPassword = it },
+                    onValueChange = {
+                        newPassword = it
+                        errorMessage = null
+                    },
                     label = { Text("New Password") },
                     visualTransformation = PasswordVisualTransformation(),
+                    isError = passwordTooShort,
+                    supportingText = if (passwordTooShort) {
+                        { Text("Must be at least 6 characters", color = Color(0xFFFF5252)) }
+                    } else null,
                     enabled = !isChanging,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = confirmNewPassword,
-                    onValueChange = { confirmNewPassword = it },
+                    onValueChange = {
+                        confirmNewPassword = it
+                        errorMessage = null
+                    },
                     label = { Text("Confirm New Password") },
                     visualTransformation = PasswordVisualTransformation(),
+                    isError = passwordsMismatch,
+                    supportingText = if (passwordsMismatch) {
+                        { Text("Passwords do not match", color = Color(0xFFFF5252)) }
+                    } else null,
                     enabled = !isChanging,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1062,16 +1101,21 @@ private fun ChangePasswordDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (newPassword == confirmNewPassword && newPassword.isNotEmpty()) {
+                    if (canSubmit) {
                         isChanging = true
-                        onChangePassword(currentPassword, newPassword) { success ->
+                        errorMessage = null
+                        onChangePassword(currentPassword, newPassword) { success, err ->
                             isChanging = false
-                            if (success) onDismiss()
+                            if (success) {
+                                onDismiss()
+                            } else {
+                                errorMessage = err
+                                    ?: "Failed to update password. Please verify your current password and try again."
+                            }
                         }
                     }
                 },
-                enabled = !isChanging && newPassword.isNotEmpty()
-                        && newPassword == confirmNewPassword,
+                enabled = canSubmit,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF800020))
             ) {
                 if (isChanging) {

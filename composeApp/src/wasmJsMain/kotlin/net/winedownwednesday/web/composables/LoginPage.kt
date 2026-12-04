@@ -36,8 +36,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -142,6 +144,9 @@ fun LoginScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown) {
+                                                return@onKeyEvent false
+                                            }
                                             return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
                                                 if (isRegistering) {
                                                     viewModel.registerPasskeyV2(email = email)

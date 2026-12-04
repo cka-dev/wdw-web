@@ -545,6 +545,9 @@ fun ProfileEditSection(
     var profileImageUrl by remember(profile) {
         mutableStateOf(profile?.profileImageUrl)
     }
+    var removeProfileImage by remember(profile) {
+        mutableStateOf(false)
+    }
     var birthDate by remember(profile) { mutableStateOf(profile?.birthDate) }
     val isVerified by remember(profile) {
         mutableStateOf(profile?.isVerified ?: false)
@@ -580,13 +583,20 @@ fun ProfileEditSection(
         return if (enforced) "$label *" else label
     }
 
-    val updatedProfile = UserProfileData(
+    val baseProfile = profile ?: UserProfileData(
+        name = name,
+        email = email,
+        phone = phone.ifBlank { null },
+        aboutMe = aboutMe.ifBlank { null },
+    )
+    val updatedProfile = baseProfile.copy(
         name = name,
         email = email,
         phone = phone.ifBlank { null },
         aboutMe = aboutMe.ifBlank { null },
         profileImageBitmap = profileImageBitmap,
         profileImageUrl = profileImageUrl,
+        removeProfileImage = if (removeProfileImage) true else null,
         birthDate = birthDate,
         isVerified = isVerified,
         isMember = isMember,
@@ -621,11 +631,13 @@ fun ProfileEditSection(
                 onImageUploaded = {
                     profileImageBitmap = it
                     profileImageUrl = null  // Bitmap replaces URL
+                    removeProfileImage = false
                 },
                 profileImageUrl = profileImageUrl,
                 onImageRemoved = {
                     profileImageBitmap = null
                     profileImageUrl = null
+                    removeProfileImage = true
                 }
             )
 
@@ -651,7 +663,8 @@ fun ProfileEditSection(
 
             OutlinedTextField(
                 value = email,
-                onValueChange = { email = it },
+                onValueChange = {},
+                readOnly = true,
                 label = { Text("Email *", color = Color.White) },
                 colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )

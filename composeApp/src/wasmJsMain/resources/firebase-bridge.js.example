@@ -1,154 +1,319 @@
 // Template for firebase-bridge.js
 // Instructions: Copy this file to firebase-bridge.js and fill in your Firebase configuration keys.
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.2.0/firebase-app.js";
-import { getAuth, signInWithCustomToken, signOut, onAuthStateChanged, browserLocalPersistence, setPersistence } from "https://www.gstatic.com/firebasejs/11.2.0/firebase-auth.js";
-import { getMessaging, getToken, onMessage } from "https://www.gstatic.com/firebasejs/11.2.0/firebase-messaging.js";
-import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken as getAppCheckToken } from "https://www.gstatic.com/firebasejs/11.2.0/firebase-app-check.js";
-
-// REPLACE THE VALUES BELOW WITH YOUR PROJECT'S CONFIGURATION
-const firebaseConfig = {
-    apiKey: "YOUR_API_KEY",
-    authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-    projectId: "YOUR_PROJECT_ID",
-    storageBucket: "YOUR_PROJECT_ID.firebasestorage.app",
-    messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
-    appId: "YOUR_APP_ID",
-    measurementId: "YOUR_MEASUREMENT_ID"
-};
-
-let app;
-let auth;
-let messaging;
-let appCheck;
-let initialized = false;
-let resolveInit;
-const initPromise = new Promise(resolve => {
-    resolveInit = resolve;
-});
+// ── Monkey-patch fetch to auto-inject App Check token for project APIs ──
+(function() {
+    const _origFetch = window.fetch;
+    window.fetch = function(input, init) {
+        const url = typeof input === 'string'
+            ? input
+            : (input && input.url) || '';
+        let isApi = false;
+        try {
+            const parsed = new URL(url, window.location.origin);
+            const host = parsed.hostname;
+            isApi = (
+                host === 'us-central1-YOUR_PROJECT_ID.cloudfunctions.net'
+                || host.endsWith('-YOUR_PROJECT_ID.cloudfunctions.net')
+                || host.endsWith('-YOUR_CLOUD_RUN_HASH-uc.a.run.app')
+            );
+        } catch (_) {
+            isApi = false;
+        }
+        if (isApi) {
+            const token = window.wdwFirebaseBridge
+                && window.wdwFirebaseBridge._lastAppCheckToken;
+            if (token) {
+                const baseHeaders = (init && init.headers)
+                    ? init.headers
+                    : (typeof Request !== 'undefined' && input instanceof Request
+                        ? input.headers
+                        : undefined);
+                const h = new Headers(baseHeaders || {});
+                if (!h.has('X-Firebase-AppCheck')) {
+                    h.set('X-Firebase-AppCheck', token);
+                }
+                init = Object.assign({}, init || {}, { headers: h });
+            }
+        }
+        return _origFetch.call(this, input, init);
+    };
+})();
 
 window.wdwFirebaseBridge = {
+    // REPLACE THE VALUES BELOW WITH YOUR PROJECT'S CONFIGURATION
+    firebaseConfig: {
+        apiKey: "YOUR_API_KEY",
+        authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+        projectId: "YOUR_PROJECT_ID",
+        storageBucket: "YOUR_PROJECT_ID.firebasestorage.app",
+        messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
+        appId: "YOUR_APP_ID",
+        measurementId: "YOUR_MEASUREMENT_ID"
+    },
+
+    app: null,
+    messaging: null,
+    auth: null,
+    appCheck: null,
+    appCheckSettled: false,
+    _initFailed: false,
+    _initError: null,
+    _initPromise: null,
+    _getAppCheckTokenFn: null,
+    getTokenFn: null,
+    onMessageFn: null,
+    modularSignInWithCustomToken: null,
+    setPersistenceFunc: null,
+    browserLocalPersistence: null,
+    _onAuthStateChanged: null,
+
+    isAppCheckSettled: function() {
+        return this.appCheckSettled === true;
+    },
+
     initFirebase: async function() {
-        if (initialized) return;
+        if (this.app) return;
+        if (this._initPromise) return this._initPromise;
 
-        app = initializeApp(firebaseConfig);
-        auth = getAuth(app);
+        this._initFailed = false;
+        this._initError = null;
+        this.appCheckSettled = false;
 
-        // ── App Check (reCAPTCHA Enterprise) ────────────────
-        try {
-            appCheck = initializeAppCheck(app, {
-                provider: new ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
-                isTokenAutoRefreshEnabled: true
-            });
-        } catch (e) {
-            console.error("App Check initialization failed:", e);
-        }
+        this._initPromise = (async () => {
+            try {
+                const [appModule, authModule, appCheckModule] = await Promise.all([
+                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-app.js"),
+                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-auth.js"),
+                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-app-check.js")
+                ]);
 
-        try {
-            messaging = getMessaging(app);
-        } catch (e) {
-            console.error("Messaging not supported in this browser:", e);
-        }
+                this.app = appModule.initializeApp(this.firebaseConfig);
+                this.auth = authModule.getAuth(this.app);
+                this.modularSignInWithCustomToken = authModule.signInWithCustomToken;
+                this.setPersistenceFunc = authModule.setPersistence;
+                this.browserLocalPersistence = authModule.browserLocalPersistence;
+                this._onAuthStateChanged = authModule.onAuthStateChanged;
+                this._sendEmailVerification = authModule.sendEmailVerification;
 
-        initialized = true;
-        resolveInit();
+                // ── App Check (reCAPTCHA Enterprise) — initialized BEFORE Messaging ──
+                this._lastAppCheckToken = '';
+                try {
+                    this.appCheck = appCheckModule.initializeAppCheck(this.app, {
+                        provider: new appCheckModule.ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
+                        isTokenAutoRefreshEnabled: true
+                    });
+                    this._getAppCheckTokenFn = appCheckModule.getToken;
+                    this._onAppCheckTokenChanged = appCheckModule.onTokenChanged;
+
+                    try {
+                        const result = await this._getAppCheckTokenFn(this.appCheck, false);
+                        this._lastAppCheckToken = result.token;
+                    } catch (e) {
+                        console.warn("FirebaseBridge: Initial App Check token unavailable:", e);
+                    }
+
+                    if (this._onAppCheckTokenChanged) {
+                        this._onAppCheckTokenChanged(this.appCheck, (tokenResult) => {
+                            this._lastAppCheckToken = tokenResult.token;
+                        }, (err) => {
+                            console.warn("FirebaseBridge: App Check token refresh error:", err);
+                        });
+                    }
+                } catch (e) {
+                    console.error("FirebaseBridge: App Check init failed:", e);
+                } finally {
+                    this.appCheckSettled = true;
+                }
+
+                // ── Messaging (isolated so non-PWA iOS Safari / Firefox Private never abort init) ──
+                try {
+                    const messagingModule = await import(
+                        "https://www.gstatic.com/firebasejs/11.2.0/firebase-messaging.js"
+                    );
+                    const supported = typeof messagingModule.isSupported === 'function'
+                        ? await messagingModule.isSupported()
+                        : true;
+                    if (supported) {
+                        this.messaging = messagingModule.getMessaging(this.app);
+                        this.getTokenFn = messagingModule.getToken;
+                        this.deleteTokenFn = messagingModule.deleteToken;
+                        this.onMessageFn = messagingModule.onMessage;
+                    }
+                } catch (e) {
+                    console.warn("FirebaseBridge: Messaging not supported in this browser:", e);
+                    this.messaging = null;
+                }
+
+                if (this.messaging && 'serviceWorker' in navigator) {
+                    try {
+                        this.swRegistration = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+                    } catch (e) {
+                        console.error("FirebaseBridge: SW Registration failed", e);
+                    }
+                }
+
+                if (this.messaging && this.onMessageFn) {
+                    this.onMessageFn(this.messaging, (payload) => {
+                        let title = "New Message";
+                        let body = "You have a new message.";
+
+                        if (payload.notification) {
+                            title = payload.notification.title || title;
+                            body = payload.notification.body || body;
+                        } else if (payload.data) {
+                            title = payload.data.title || `New message from ${payload.data.sender || 'someone'}`;
+                            body = payload.data.body || payload.data.message || "Tap to view.";
+                        }
+
+                        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                            new Notification(title, {
+                                body: body,
+                                icon: '/favicon.ico'
+                            });
+                        }
+                    });
+                }
+            } catch (error) {
+                this._initFailed = true;
+                this._initError = error;
+                this.appCheckSettled = true;
+                this._initPromise = null;
+                console.error("FirebaseBridge: Error during init:", error);
+                throw error;
+            }
+        })();
+
+        return this._initPromise;
     },
 
-    waitUntilInitialized: function() {
-        return initPromise;
-    },
-
-    signInWithCustomToken: function(token) {
-        return signInWithCustomToken(auth, token);
-    },
-
-    signOut: function() {
-        return signOut(auth);
-    },
-
-    getCurrentUser: function() {
-        return auth?.currentUser;
-    },
-
-    getIdToken: async function() {
-        if (!auth?.currentUser) return null;
-        return await auth.currentUser.getIdToken();
-    },
-
-    observeAuthState: function(callback) {
-        if (!auth) return;
-        onAuthStateChanged(auth, (user) => {
-            callback(user);
-        });
+    signInWithCustomToken: async function(token) {
+        if (!this.modularSignInWithCustomToken) throw new Error("Auth not initialized");
+        return await this.modularSignInWithCustomToken(this.auth, token);
     },
 
     persistSession: async function() {
-        if (!auth) return;
-        return setPersistence(auth, browserLocalPersistence);
+        if (!this.setPersistenceFunc) throw new Error("Auth not initialized");
+        return await this.setPersistenceFunc(this.auth, this.browserLocalPersistence);
+    },
+
+    signOut: async function() {
+        if (!this.auth) throw new Error("Auth not initialized");
+        return await this.auth.signOut();
+    },
+
+    getCurrentUser: function() {
+        return this.auth?.currentUser;
+    },
+
+    getIdToken: async function(forceRefresh = false) {
+        if (!this.auth?.currentUser) return null;
+        return await this.auth.currentUser.getIdToken(!!forceRefresh);
+    },
+
+    observeAuthState: function(callback) {
+        if (!this._onAuthStateChanged) {
+            console.warn("FirebaseBridge: observeAuthState called before init");
+            setTimeout(() => this.observeAuthState(callback), 100);
+            return;
+        }
+        return this._onAuthStateChanged(this.auth, (user) => {
+            callback(user ? { uid: user.uid, email: user.email } : null);
+        });
+    },
+
+    waitUntilInitialized: async function(timeoutMs = 15000) {
+        const deadline = Date.now() + timeoutMs;
+        while (!this.auth) {
+            if (this._initFailed) {
+                throw this._initError || new Error("Firebase initialization failed");
+            }
+            if (Date.now() >= deadline) {
+                throw new Error("Firebase initialization timed out");
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        return true;
     },
 
     requestNotificationPermission: async function() {
-        if (!messaging) return "unsupported";
         return await Notification.requestPermission();
     },
 
     getFcmToken: async function() {
-        if (!messaging) return null;
+        if (!this.messaging || !this.getTokenFn) return null;
         try {
-            return await getToken(messaging, {
+            return await this.getTokenFn(this.messaging, {
                 vapidKey: 'YOUR_VAPID_KEY' // REPLACE WITH YOUR VAPID KEY
             });
         } catch (error) {
-            console.error("Error getting FCM token:", error);
-            throw error;
-        }
-    },
-
-    /**
-     * Sets up foreground notification handling.
-     * When the app tab is open, Firebase delivers messages to onMessage
-     * instead of the service worker's onBackgroundMessage.
-     * We must manually show a browser notification here.
-     */
-    setupForegroundNotifications: function() {
-        if (!messaging) return;
-        onMessage(messaging, (payload) => {
-            console.log("FirebaseBridge: Foreground message received:", payload);
-
-            let title = "New Message";
-            let body = "You have a new message.";
-
-            if (payload.notification) {
-                title = payload.notification.title || title;
-                body = payload.notification.body || body;
-            } else if (payload.data) {
-                title = payload.data.title || `New message from ${payload.data.sender || 'someone'}`;
-                body = payload.data.body || payload.data.message || "Tap to view.";
-            }
-
-            // Show browser notification manually
-            if (Notification.permission === 'granted') {
-                new Notification(title, {
-                    body: body,
-                    icon: '/favicon.ico'
-                });
-            }
-        });
-        console.log("FirebaseBridge: Foreground notification handler set up");
-    },
-
-    /**
-     * Returns a current App Check token for attaching
-     * to outgoing API requests.
-     */
-    getAppCheckToken: async function() {
-        if (!appCheck) return null;
-        try {
-            const result = await getAppCheckToken(appCheck, /* forceRefresh */ false);
-            return result.token;
-        } catch (e) {
-            console.warn("App Check token unavailable:", e);
+            console.error("FirebaseBridge: Error getting FCM token:", error);
             return null;
         }
+    },
+
+    setupForegroundNotifications: function() {
+        // Already set up in initFirebase
+    },
+
+    sendEmailVerification: async function() {
+        if (!this.auth?.currentUser) throw new Error("No user signed in");
+        if (!this._sendEmailVerification) throw new Error("Auth not initialized");
+        return await this._sendEmailVerification(this.auth.currentUser);
+    },
+
+    searchTenorGifs: function(query, callback) {
+        const TENOR_API_KEY = "YOUR_TENOR_API_KEY";
+        const url = "https://tenor.googleapis.com/v2/search?q=" +
+            encodeURIComponent(query) +
+            "&key=" + TENOR_API_KEY +
+            "&client_key=wdw_web&limit=20";
+        fetch(url)
+            .then(r => r.json())
+            .then(data => {
+                const results = (data.results || []).map(g => [
+                    g.media_formats.tinygif.url,
+                    g.media_formats.gif.url,
+                    g.content_description || g.title || "GIF"
+                ]);
+                callback(results);
+            })
+            .catch(e => {
+                console.error("GIF search error:", e);
+                callback([]);
+            });
+    },
+
+    getAppCheckToken: async function() {
+        if (!this.appCheck || !this._getAppCheckTokenFn) return null;
+        try {
+            const result = await this._getAppCheckTokenFn(this.appCheck, /* forceRefresh */ false);
+            this._lastAppCheckToken = result.token;
+            return result.token;
+        } catch (e) {
+            console.warn("FirebaseBridge: App Check token unavailable:", e);
+            return null;
+        }
+    },
+
+    getBrowserName: function() {
+        var ua = navigator.userAgent || "";
+        if (ua.indexOf("Edg") > -1) return "Edge";
+        if (ua.indexOf("OPR") > -1 || ua.indexOf("Opera") > -1) return "Opera";
+        if (ua.indexOf("Chrome") > -1) return "Chrome";
+        if (ua.indexOf("Safari") > -1) return "Safari";
+        if (ua.indexOf("Firefox") > -1) return "Firefox";
+        return "Unknown";
+    },
+
+    getOsName: function() {
+        var ua = navigator.userAgent || "";
+        if (ua.indexOf("iPhone") > -1 || ua.indexOf("iPad") > -1) return "iOS";
+        if (ua.indexOf("Android") > -1) return "Android";
+        if (ua.indexOf("Mac OS") > -1) return "macOS";
+        if (ua.indexOf("Windows") > -1) return "Windows";
+        if (ua.indexOf("Linux") > -1) return "Linux";
+        if (ua.indexOf("CrOS") > -1) return "ChromeOS";
+        return "Unknown";
     }
 };

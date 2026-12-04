@@ -85,6 +85,7 @@ fun OnboardingWizard(
     var favoriteWinesText by remember { mutableStateOf(profile?.favoriteWines?.joinToString(", ") ?: "") }
     var profileImageBitmap by remember { mutableStateOf(profile?.profileImageBitmap) }
     var profileImageUrl by remember { mutableStateOf(profile?.profileImageUrl) }
+    var removeProfileImage by remember { mutableStateOf(false) }
 
     // isVerified is the one value we DO want to update reactively
     // when refreshVerificationStatus returns, but we update only
@@ -516,11 +517,13 @@ fun OnboardingWizard(
                                 onImageUploaded = {
                                     profileImageBitmap = it
                                     profileImageUrl = null
+                                    removeProfileImage = false
                                 },
                                 profileImageUrl = profileImageUrl,
                                 onImageRemoved = {
                                     profileImageBitmap = null
                                     profileImageUrl = null
+                                    removeProfileImage = true
                                 }
                             )
                         }
@@ -620,6 +623,36 @@ fun OnboardingWizard(
                 
                 if (currentStep != OnboardingStep.COMPLETE) {
                     val isSkip = nextButtonText.startsWith("Skip")
+                    val buildUpdatedProfile: () -> UserProfileData = {
+                        val baseProfile = profile ?: UserProfileData(
+                            name = name,
+                            email = email,
+                            phone = phone.ifBlank { null },
+                            aboutMe = null,
+                        )
+                        baseProfile.copy(
+                            name = name,
+                            email = email,
+                            phone = phone.ifBlank { null },
+                            aboutMe = profile?.aboutMe,
+                            profileImageBitmap = profileImageBitmap,
+                            profileImageUrl = profileImageUrl,
+                            removeProfileImage = if (removeProfileImage) true else null,
+                            birthDate = profile?.birthDate,
+                            isVerified = isVerified,
+                            isMember = profile?.isMember ?: false,
+                            hasPassword = profile?.hasPassword ?: false,
+                            hasPasskey = profile?.hasPasskey ?: false,
+                            eventRsvps = profile?.eventRsvps ?: emptyMap(),
+                            blockedEmails = profile?.blockedEmails ?: emptyList(),
+                            profession = profession.ifBlank { null },
+                            company = company.ifBlank { null },
+                            interests = interestsText.split(",")
+                                .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
+                            favoriteWines = favoriteWinesText.split(",")
+                                .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
+                        )
+                    }
                     
                     if (isSkip) {
                         androidx.compose.material3.OutlinedButton(
@@ -629,26 +662,7 @@ fun OnboardingWizard(
                                 } else if (currentIndex < steps.size - 2) {
                                     currentStep = steps[currentIndex + 1]
                                 } else if (currentStep == OnboardingStep.PHOTO) {
-                                    val updatedProfile = UserProfileData(
-                                        name = name,
-                                        email = email,
-                                        phone = phone.ifBlank { null },
-                                        aboutMe = profile?.aboutMe,
-                                        profileImageBitmap = profileImageBitmap,
-                                        profileImageUrl = profileImageUrl,
-                                        birthDate = profile?.birthDate,
-                                        isVerified = isVerified,
-                                        isMember = profile?.isMember ?: false,
-                                        hasPassword = profile?.hasPassword ?: false,
-                                        hasPasskey = profile?.hasPasskey ?: false,
-                                        eventRsvps = profile?.eventRsvps ?: emptyMap(),
-                                        blockedEmails = profile?.blockedEmails ?: emptyList(),
-                                        profession = profession.ifBlank { null },
-                                        company = company.ifBlank { null },
-                                        interests = interestsText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                                        favoriteWines = favoriteWinesText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                                    )
-                                    onComplete(updatedProfile)
+                                    onComplete(buildUpdatedProfile())
                                     currentStep = OnboardingStep.COMPLETE
                                 }
                             },
@@ -670,26 +684,7 @@ fun OnboardingWizard(
                                 } else if (currentIndex < steps.size - 2) {
                                     currentStep = steps[currentIndex + 1]
                                 } else if (currentStep == OnboardingStep.PHOTO) {
-                                    val updatedProfile = UserProfileData(
-                                        name = name,
-                                        email = email,
-                                        phone = phone.ifBlank { null },
-                                        aboutMe = profile?.aboutMe,
-                                        profileImageBitmap = profileImageBitmap,
-                                        profileImageUrl = profileImageUrl,
-                                        birthDate = profile?.birthDate,
-                                        isVerified = isVerified,
-                                        isMember = profile?.isMember ?: false,
-                                        hasPassword = profile?.hasPassword ?: false,
-                                        hasPasskey = profile?.hasPasskey ?: false,
-                                        eventRsvps = profile?.eventRsvps ?: emptyMap(),
-                                        blockedEmails = profile?.blockedEmails ?: emptyList(),
-                                        profession = profession.ifBlank { null },
-                                        company = company.ifBlank { null },
-                                        interests = interestsText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                                        favoriteWines = favoriteWinesText.split(",").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                                    )
-                                    onComplete(updatedProfile)
+                                    onComplete(buildUpdatedProfile())
                                     currentStep = OnboardingStep.COMPLETE
                                 }
                             },

@@ -100,9 +100,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextRange
@@ -121,12 +123,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import net.winedownwednesday.web.JsChannelMember
 import net.winedownwednesday.web.JsChatChannel
 import net.winedownwednesday.web.JsChatMessage
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.data.Member
+import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.getDroppedFile
 import net.winedownwednesday.web.isDraggingOver
 import net.winedownwednesday.web.setupDragDrop
@@ -3899,6 +3906,9 @@ fun MessageInput(
                     modifier = Modifier
                         .weight(1f)
                         .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) {
+                                return@onPreviewKeyEvent false
+                            }
                             if (event.key == Key.Enter) {
                                 // If mention popup is showing,
                                 // Enter selects the top suggestion
@@ -4307,6 +4317,14 @@ private fun openImagePicker(onImagePicked: (org.w3c.files.File?) -> Unit) {
     input.click()
 }
 
+private fun openSafeUrl(url: String) {
+    val trimmed = url.trim()
+    val lower = trimmed.lowercase()
+    if (lower.startsWith("https://") || lower.startsWith("http://")) {
+        kotlinx.browser.window.open(trimmed, "_blank", "noopener,noreferrer")
+    }
+}
+
 @Composable
 fun FileAttachmentCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
     val ext = attachment.title.substringAfterLast(
@@ -4328,7 +4346,7 @@ fun FileAttachmentCard(attachment: ChatAttachment, modifier: Modifier = Modifier
             .padding(vertical = 2.dp)
             .clickable {
                 if (attachment.fileUrl.isNotEmpty()) {
-                    kotlinx.browser.window.open(attachment.fileUrl, "_blank")
+                    openSafeUrl(attachment.fileUrl)
                 }
             }
     ) {
@@ -4476,7 +4494,7 @@ fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
             .padding(vertical = 4.dp)
             .clickable {
                 if (attachment.titleLink.isNotEmpty()) {
-                    kotlinx.browser.window.open(attachment.titleLink, "_blank")
+                    openSafeUrl(attachment.titleLink)
                 }
             }
     ) {
@@ -4555,59 +4573,40 @@ fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
 private fun parseAttachments(jsonString: String): List<ChatAttachment> {
     if (jsonString.isBlank() || jsonString == "[]") return emptyList()
 
-    val attachments = mutableListOf<ChatAttachment>()
+    val objects = runCatching {
+        JsonInstanceProvider.json.decodeFromString<List<JsonObject>>(jsonString)
+    }.getOrElse { return emptyList() }
 
-    try {
-        val objects = jsonString.split("},{", "}, {")
-        for (obj in objects) {
-            val type = Regex(""""type"\s*:\s*"([^"]+)"""")
-                .find(obj)?.groupValues?.get(1) ?: ""
-            val title = Regex(""""title"\s*:\s*"([^"]+)"""")
-                .find(obj)?.groupValues?.get(1) ?: ""
-            val text = Regex(""""text"\s*:\s*"([^"]+)"""")
-                .find(obj)?.groupValues?.get(1) ?: ""
-            val titleLink =
-                Regex(""""title_link"\s*:\s*"([^"]+)"""")
-                    .find(obj)?.groupValues?.get(1) ?: Regex(
-                    """"og_scrape_url"\s*:\s*"([^"]+)""""
-                ).find(obj)?.groupValues?.get(1) ?: ""
-            val thumbUrl =
-                Regex(""""thumb_url"\s*:\s*"([^"]+)"""")
-                    .find(obj)?.groupValues?.get(1) ?: ""
-            val imageUrl =
-                Regex(""""image_url"\s*:\s*"([^"]+)"""")
-                    .find(obj)?.groupValues?.get(1) ?: ""
-            val assetUrl =
-                Regex(""""asset_url"\s*:\s*"([^"]+)"""")
-                    .find(obj)?.groupValues?.get(1) ?: ""
-            val fileSize =
-                Regex(""""file_size"\s*:\s*(\d+)""")
-                    .find(obj)?.groupValues?.get(1)?.toLongOrNull()
-                    ?: 0L
-            val mimeType =
-                Regex(""""mime_type"\s*:\s*"([^"]+)"""")
-                    .find(obj)?.groupValues?.get(1) ?: ""
+    return objects.mapNotNull { obj ->
+        fun str(key: String): String =
+            (obj[key] as? JsonPrimitive)?.contentOrNull ?: ""
 
-            if (type.isNotEmpty() || title.isNotEmpty()) {
-                attachments.add(
-                    ChatAttachment(
-                        type = type,
-                        title = title,
-                        text = text,
-                        titleLink = titleLink,
-                        thumbUrl = thumbUrl,
-                        imageUrl = imageUrl.ifEmpty { if (type != "file") assetUrl else "" },
-                        fileUrl = if (type == "file") assetUrl else "",
-                        fileSize = fileSize,
-                        mimeType = mimeType
-                    )
-                )
-            }
+        val type = str("type")
+        val title = str("title")
+        val text = str("text")
+        val titleLink = str("title_link").ifEmpty { str("og_scrape_url") }
+        val thumbUrl = str("thumb_url")
+        val imageUrl = str("image_url")
+        val assetUrl = str("asset_url")
+        val fileSize = (obj["file_size"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val mimeType = str("mime_type")
+
+        if (type.isNotEmpty() || title.isNotEmpty()) {
+            ChatAttachment(
+                type = type,
+                title = title,
+                text = text,
+                titleLink = titleLink,
+                thumbUrl = thumbUrl,
+                imageUrl = imageUrl.ifEmpty { if (type != "file") assetUrl else "" },
+                fileUrl = if (type == "file") assetUrl else "",
+                fileSize = fileSize,
+                mimeType = mimeType
+            )
+        } else {
+            null
         }
-    } catch (e: Exception) {
     }
-
-    return attachments
 }
 
 @Composable

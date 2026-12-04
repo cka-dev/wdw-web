@@ -20,6 +20,7 @@ external object FirebaseBridge {
     fun setupForegroundNotifications()
     fun sendEmailVerification(): Promise<JsAny?>
     fun getAppCheckToken(): Promise<JsString?>
+    fun isAppCheckSettled(): Boolean
 
     fun getBrowserName(): String
     fun getOsName(): String

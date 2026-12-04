@@ -85,6 +85,8 @@ class MessagingViewModel(
     private var _lastRefreshTime: Long = 0L
     private var _connectJob: Job? = null
     private var _refreshJob: kotlinx.coroutines.Job? = null
+    private var _pendingRefreshJob: Job? = null
+    private var _pendingRefreshMessages: Boolean = false
     private var _threadRefreshJob: kotlinx.coroutines.Job? = null
     private var _vinoReplyRefreshJob: kotlinx.coroutines.Job? = null
     private val REFRESH_THROTTLE_MS = 3000L
@@ -835,7 +837,8 @@ class MessagingViewModel(
 
     private fun throttledRefresh(refreshMessages: Boolean) {
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-        val withinThrottle = now - _lastRefreshTime < REFRESH_THROTTLE_MS
+        val elapsed = now - _lastRefreshTime
+        val withinThrottle = elapsed < REFRESH_THROTTLE_MS
 
         // Always refresh thread replies on a dedicated job — never throttled, never canceled
         if (refreshMessages && _threadParentMessage.value != null) {
@@ -853,9 +856,31 @@ class MessagingViewModel(
             }
         }
 
-        // Main channel refresh — throttled
-        if (withinThrottle) return
-        _lastRefreshTime = now
+        // Main channel refresh — leading + trailing-edge throttle so incoming
+        // messages within the 3s window are flushed instead of silently dropped.
+        if (withinThrottle) {
+            _pendingRefreshMessages = _pendingRefreshMessages || refreshMessages
+            if (_pendingRefreshJob?.isActive != true) {
+                val remainingMs = (REFRESH_THROTTLE_MS - elapsed).coerceAtLeast(50L)
+                _pendingRefreshJob = viewModelScope.launch {
+                    delay(remainingMs)
+                    val shouldRefreshMessages = _pendingRefreshMessages
+                    _pendingRefreshMessages = false
+                    _pendingRefreshJob = null
+                    executeRefresh(shouldRefreshMessages)
+                }
+            }
+            return
+        }
+
+        _pendingRefreshJob?.cancel()
+        _pendingRefreshJob = null
+        _pendingRefreshMessages = false
+        executeRefresh(refreshMessages)
+    }
+
+    private fun executeRefresh(refreshMessages: Boolean) {
+        _lastRefreshTime = kotlin.time.Clock.System.now().toEpochMilliseconds()
         _refreshJob?.cancel()
         _refreshJob = viewModelScope.launch {
             loadChannels()
@@ -870,6 +895,9 @@ class MessagingViewModel(
         _connectJob = null
         _refreshJob?.cancel()
         _refreshJob = null
+        _pendingRefreshJob?.cancel()
+        _pendingRefreshJob = null
+        _pendingRefreshMessages = false
         _threadRefreshJob?.cancel()
         _threadRefreshJob = null
         _vinoReplyRefreshJob?.cancel()
@@ -1591,7 +1619,15 @@ class MessagingViewModel(
                     functionUrl = CloudFunctionUrls.SUMMARIZE_THREAD
                 ).await<JsString>().toString()
 
-                val parsed = JsonInstanceProvider.json.decodeFromString<CatchUpSummary>(result)
+                val element = JsonInstanceProvider.json.parseToJsonElement(result)
+                val summaryElement = (element as? kotlinx.serialization.json.JsonObject)
+                    ?.get("summary")
+                    ?.takeIf { it is kotlinx.serialization.json.JsonObject }
+                    ?: element
+                val parsed = JsonInstanceProvider.json.decodeFromJsonElement(
+                    CatchUpSummary.serializer(),
+                    summaryElement
+                )
                 _catchUpState.value = CatchUpState.Ready(parsed)
             } catch (e: Exception) {
                 _catchUpState.value = CatchUpState.Error(

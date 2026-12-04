@@ -44,6 +44,9 @@ class AuthPageViewModel(
     private val _uiState = MutableStateFlow<LoginUIState>(LoginUIState.Idle)
     val uiState = _uiState.asStateFlow()
 
+    private val _isAuthReady = MutableStateFlow(false)
+    val isAuthReady: StateFlow<Boolean> = _isAuthReady.asStateFlow()
+
     private val _isNewUser = MutableStateFlow(false)
     val isNewUser = _isNewUser.asStateFlow()
 
@@ -84,14 +87,20 @@ class AuthPageViewModel(
 
     init {
         viewModelScope.launch {
+            var bridgeReady = false
             try {
                 FirebaseBridge.waitUntilInitialized().await<JsAny?>()
-            } catch (e: Exception) {
+                bridgeReady = true
+            } catch (_: Exception) {
+                _isAuthReady.value = true
             }
+
+            if (!bridgeReady) return@launch
 
             try {
                 observeAuthState()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
+                _isAuthReady.value = true
             }
 
             try {
@@ -103,9 +112,10 @@ class AuthPageViewModel(
                         fetchProfile(userEmail = userEmail)
                         registerFcmTokenIfPermitted(userEmail)
                         _uiState.value = LoginUIState.Authenticated
+                        _isAuthReady.value = true
                     }
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
         }
     }
@@ -129,6 +139,7 @@ class AuthPageViewModel(
                         clearSessionState()
                     }
                 }
+                _isAuthReady.value = true
             }
         }
     }
@@ -151,9 +162,36 @@ class AuthPageViewModel(
         viewModelScope.launch {
             _isSavingProfile.value = true
             try {
+                val imageChanged = userProfileData.profileImageBitmap != null ||
+                    userProfileData.removeProfileImage == true
                 val success = repository.saveProfileToServer(userProfileData)
                 if (success) {
-                    _profileData.value = userProfileData
+                    val cleanedLocal = userProfileData.copy(
+                        profileImageBitmap = null,
+                        removeProfileImage = null,
+                        profileImageUrl = if (userProfileData.removeProfileImage == true) {
+                            null
+                        } else {
+                            userProfileData.profileImageUrl
+                        },
+                    )
+                    _profileData.value = cleanedLocal
+                    if (imageChanged) {
+                        val targetEmail = userProfileData.email
+                            ?.takeIf { it.isNotBlank() }
+                            ?: _email.value
+                        if (targetEmail.isNotBlank()) {
+                            val refreshed = try {
+                                repository.fetchProfileFromServer(targetEmail)
+                            } catch (_: Exception) { null }
+                            if (refreshed != null) {
+                                _profileData.value = refreshed.copy(
+                                    profileImageBitmap = null,
+                                    removeProfileImage = null,
+                                )
+                            }
+                        }
+                    }
                 }
                 onResult(success)
             } catch (e: Exception) {
@@ -346,15 +384,35 @@ class AuthPageViewModel(
         }
     }
 
-    fun changePassword(currentPassword: String?, newPassword: String, onResult: (Boolean) -> Unit) {
+    fun changePassword(
+        currentPassword: String?,
+        newPassword: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
         viewModelScope.launch {
             val email = _email.value
-            if (email.isBlank() || newPassword.isBlank()) {
-                onResult(false)
+            if (email.isBlank()) {
+                onResult(false, "Unable to identify your account email.")
                 return@launch
             }
-            val success = repository.changePassword(ChangePasswordRequest(email, currentPassword, newPassword))
-            onResult(success)
+            if (currentPassword.isNullOrBlank()) {
+                onResult(false, "Current password is required.")
+                return@launch
+            }
+            if (newPassword.length < 6) {
+                onResult(false, "New password must be at least 6 characters.")
+                return@launch
+            }
+            when (val result = repository.changePassword(
+                ChangePasswordRequest(
+                    email = email,
+                    oldPassword = currentPassword,
+                    newPassword = newPassword,
+                )
+            )) {
+                is ApiResult.Success -> onResult(true, null)
+                is ApiResult.Error -> onResult(false, result.message)
+            }
         }
     }
 

@@ -40,23 +40,11 @@ interface ApiService {
 
     suspend fun fetchMemberSpotlight(): List<Member>
 
-    suspend fun postRSVP(rsvp: RSVPRequest): Boolean
-
     suspend fun generatePasskeyRegistrationOptions(email: String):
             ApiResult<PublicKeyCredentialCreationOptions>
 
-    suspend fun verifyPasskeyRegistration(
-        credential: RegistrationResponse,
-        email: String,
-    ): Boolean
-
     suspend fun generatePasskeyAuthenticationOptions(email: String):
             ApiResult<PublicKeyCredentialRequestOptions>
-
-    suspend fun verifyPasskeyAuthentication(
-        credential: AuthenticationResponse,
-        email: String,
-    ): Boolean
 
     suspend fun fetchUserProfile(userEmail: String): UserProfileData?
 
@@ -86,7 +74,7 @@ interface ApiService {
 
     suspend fun linkPasswordToAccount(request: EmailPasswordRequest): Boolean
 
-    suspend fun changePassword(request: ChangePasswordRequest): Boolean
+    suspend fun changePassword(request: ChangePasswordRequest): ApiResult<Unit>
 
     suspend fun sendPasswordResetEmail(email: String): Boolean
     suspend fun fetchStreamToken(): ApiResult<net.winedownwednesday.web.data.models.StreamTokenResponse>

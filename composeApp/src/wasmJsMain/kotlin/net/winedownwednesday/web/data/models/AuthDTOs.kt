@@ -1,5 +1,6 @@
 package net.winedownwednesday.web.data.models
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -148,7 +149,8 @@ data class EmailPasswordRequest(
 @Serializable
 data class ChangePasswordRequest(
     val email: String,
-    val currentPassword: String? = null,
+    @SerialName("oldPassword")
+    val oldPassword: String? = null,
     val newPassword: String,
 )
 

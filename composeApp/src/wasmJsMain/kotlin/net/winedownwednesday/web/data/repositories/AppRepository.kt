@@ -195,19 +195,9 @@ class AppRepository (
         return remoteDataSource.generatePasskeyRegistrationOptions(email)
     }
 
-    suspend fun verifyPasskeyRegistration(credential: RegistrationResponse, email: String):
-            Boolean {
-        return remoteDataSource.verifyPasskeyRegistration(credential, email)
-    }
-
     suspend fun generatePasskeyAuthenticationOptions(email: String):
             ApiResult<PublicKeyCredentialRequestOptions> {
         return remoteDataSource.generatePasskeyAuthenticationOptions(email)
-    }
-
-    suspend fun verifyPasskeyAuthentication(credential:
-                                            AuthenticationResponse,email: String): Boolean {
-        return remoteDataSource.verifyPasskeyAuthentication(credential, email)
     }
 
     suspend fun fetchProfileFromServer(userEmail: String):
@@ -269,7 +259,7 @@ class AppRepository (
         return remoteDataSource.linkPasswordToAccount(request)
     }
 
-    suspend fun changePassword(request: ChangePasswordRequest): Boolean {
+    suspend fun changePassword(request: ChangePasswordRequest): ApiResult<Unit> {
         return remoteDataSource.changePassword(request)
     }
 

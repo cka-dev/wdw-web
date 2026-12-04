@@ -300,7 +300,7 @@ window.wdwAiBridge = {
         }
 
         const data = await response.json();
-        return JSON.stringify(data);
+        return JSON.stringify(data.summary || data);
     },
     // ─── Public API: Generic Authenticated POST ─────────────────────────────
 

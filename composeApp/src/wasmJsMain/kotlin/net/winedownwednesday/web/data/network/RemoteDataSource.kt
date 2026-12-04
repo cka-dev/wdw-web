@@ -42,7 +42,6 @@ import net.winedownwednesday.web.data.models.StreamTokenResponse
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.UserProfileRequest
 import net.winedownwednesday.web.data.models.VerifyAuthenticationRequest
-import net.winedownwednesday.web.data.models.VerifyRegistrationRequest
 import net.winedownwednesday.web.data.models.PasskeysResponse
 import net.winedownwednesday.web.data.models.DeletePasskeyResponse
 import kotlinx.serialization.json.buildJsonObject
@@ -67,6 +66,20 @@ private external fun consoleError(msg: JsString)
 )
 private external fun jsGetCachedAppCheckToken(): JsString
 
+@JsFun(
+    """() => {
+    try {
+        const bridge = window.wdwFirebaseBridge;
+        if (!bridge) return false;
+        if (typeof bridge.isAppCheckSettled === 'function') {
+            return bridge.isAppCheckSettled() === true;
+        }
+        return bridge.appCheckSettled === true;
+    } catch(e) { return false; }
+}"""
+)
+private external fun jsIsAppCheckSettled(): Boolean
+
 class RemoteDataSource (
     private val client: HttpClient
 ): ApiService {
@@ -78,9 +91,24 @@ class RemoteDataSource (
     }
 
     /**
+     * Returns a valid Firebase ID token, or null if not signed in
+     * or if the bridge returns null / blank / literal "null".
+     */
+    private suspend fun validIdToken(): String? {
+        return try {
+            FirebaseBridge.getIdToken()
+                .await<JsAny?>()?.toString()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Returns the cached App Check token. If the token isn't
      * available yet (initFirebase still in progress), polls
-     * with short delays for up to ~2 s before giving up.
+     * with short delays for up to ~2 s, exiting immediately
+     * once App Check initialization settles (success or failure).
      *
      * We cannot use Promise.await() here because the WASM
      * compiler crashes on it.  Polling + coroutine delay
@@ -88,15 +116,17 @@ class RemoteDataSource (
      * complete.
      */
     private suspend fun appCheckToken(): String? {
-        // Fast path — token already cached
+        // Fast path — token already cached or App Check already settled
         val immediate = jsGetCachedAppCheckToken().toString()
         if (immediate.isNotEmpty()) return immediate
+        if (jsIsAppCheckSettled()) return null
 
-        // Slow path — wait for initFirebase to finish
+        // Slow path — wait for initFirebase App Check to settle
         repeat(10) {
             kotlinx.coroutines.delay(200)
             val t = jsGetCachedAppCheckToken().toString()
             if (t.isNotEmpty()) return t
+            if (jsIsAppCheckSettled()) return null
         }
         return null
     }
@@ -264,33 +294,13 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun postRSVP(rsvp: RSVPRequest): Boolean {
-        return try {
-            val act = appCheckToken()
-            val response: HttpResponse = client.post("$SERVER_URL/postRsvp") {
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
-                }
-                setBody(rsvp)
-            }
-            response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("postRSVP", e)
-            false
-        }
-    }
-
     override suspend fun generatePasskeyRegistrationOptions(email: String):
             ApiResult<PublicKeyCredentialCreationOptions> {
         return try {
             val act = appCheckToken()
             // Include auth header if user is logged in
             // (needed for adding additional passkeys)
-            val idToken = try {
-                FirebaseBridge.getIdToken()
-                    .await<JsAny?>()?.toString()
-            } catch (_: Exception) { null }
+            val idToken = validIdToken()
 
             val response: HttpResponse = client.post(
                 CloudFunctionUrls.GENERATE_PASSKEY_REGISTRATION) {
@@ -321,23 +331,6 @@ class RemoteDataSource (
         } catch (e: Exception) {
             logError("generatePasskeyRegistrationOptions", e)
             ApiResult.Error("Unknown error occurred")
-        }
-    }
-
-    override suspend fun verifyPasskeyRegistration(
-        credential: RegistrationResponse, email: String): Boolean {
-        return try {
-            val act = appCheckToken()
-            val response: HttpResponse = client.post(
-                CloudFunctionUrls.VERIFY_PASSKEY_REGISTRATION) {
-                act?.let { header(APP_CHECK_HEADER, it) }
-                contentType(ContentType.Application.Json)
-                setBody(VerifyRegistrationRequest(credential, email))
-            }
-            response.body<Map<String, Boolean>>()["verified"] ?: false
-        } catch (e: Exception) {
-            logError("verifyPasskeyRegistration", e)
-            false
         }
     }
 
@@ -388,29 +381,13 @@ class RemoteDataSource (
         }
     }
 
-
-    override suspend fun verifyPasskeyAuthentication(
-        credential: AuthenticationResponse, email: String): Boolean {
-        return try {
-            val act = appCheckToken()
-            val response: HttpResponse = client.post(
-                CloudFunctionUrls.VERIFY_PASSKEY_AUTH) {
-                act?.let { header(APP_CHECK_HEADER, it) }
-                contentType(ContentType.Application.Json)
-                setBody(VerifyAuthenticationRequest(credential, email))
-            }
-            response.body<Map<String, Boolean>>()["verified"] ?: false
-        } catch (e: Exception) {
-            logError("verifyPasskeyAuthentication", e)
-            false
-        }
-    }
-
     override suspend fun fetchUserProfile(userEmail: String): UserProfileData? {
         return try {
             val act = appCheckToken()
+            val idToken = validIdToken()
             val response = client.post("$SERVER_URL/fetchUserProfile"){
                 act?.let { header(APP_CHECK_HEADER, it) }
+                idToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
                 contentType(ContentType.Application.Json)
                 header("x-user-email", userEmail)
                 url { parameters.append("email", userEmail) }
@@ -437,8 +414,10 @@ class RemoteDataSource (
     override suspend fun updateProfile(profileData: UserProfileData): Boolean {
         return try {
             val act = appCheckToken()
+            val idToken = validIdToken()
             val response: HttpResponse = client.post("$SERVER_URL/updateUserProfile") {
                 act?.let { header(APP_CHECK_HEADER, it) }
+                idToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
                 contentType(ContentType.Application.Json)
                 setBody(profileData)
             }
@@ -452,11 +431,7 @@ class RemoteDataSource (
     override suspend fun addRsvpToEvent(rsvp: RSVPRequest): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = try {
-                FirebaseBridge.getIdToken()
-                    .await<JsAny?>()?.toString()
-                    ?.takeIf { it.isNotBlank() }
-            } catch (_: Exception) { null }
+            val idToken = validIdToken()
             val response: HttpResponse = client.post("$SERVER_URL/addRsvpToEvent") {
                 act?.let { header(APP_CHECK_HEADER, it) }
                 idToken?.let {
@@ -475,11 +450,7 @@ class RemoteDataSource (
     override suspend fun cancelRsvp(eventId: Long, email: String): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = try {
-                FirebaseBridge.getIdToken()
-                    .await<JsAny?>()?.toString()
-                    ?.takeIf { it.isNotBlank() }
-            } catch (_: Exception) { null }
+            val idToken = validIdToken()
             val response: HttpResponse = client.post("$SERVER_URL/cancelRsvp") {
                 act?.let { header(APP_CHECK_HEADER, it) }
                 idToken?.let {
@@ -499,11 +470,7 @@ class RemoteDataSource (
     {
         try {
             val act = appCheckToken()
-            val idToken = try {
-                FirebaseBridge.getIdToken()
-                    .await<JsAny?>()?.toString()
-                    ?.takeIf { it.isNotBlank() && it != "null" }
-            } catch (_: Exception) { null }
+            val idToken = validIdToken()
             val response = client.post("$SERVER_URL/registerFcmInstanceId") {
                 act?.let { header(APP_CHECK_HEADER, it) }
                 idToken?.let {
@@ -525,11 +492,7 @@ class RemoteDataSource (
     {
         try {
             val act = appCheckToken()
-            val idToken = try {
-                FirebaseBridge.getIdToken()
-                    .await<JsAny?>()?.toString()
-                    ?.takeIf { it.isNotBlank() && it != "null" }
-            } catch (_: Exception) { null }
+            val idToken = validIdToken()
             val response = client.post("$SERVER_URL/unRegisterFcmInstanceId") {
                 act?.let { header(APP_CHECK_HEADER, it) }
                 idToken?.let {
@@ -573,11 +536,7 @@ class RemoteDataSource (
             // adding an additional passkey (server requiresToken=true).
             // Safe to omit for the very first passkey registration
             // (server createToken internally in that path).
-            val idToken = try {
-                FirebaseBridge.getIdToken()
-                    .await<JsAny?>()?.toString()
-                    ?.takeIf { it.isNotBlank() }
-            } catch (_: Exception) { null }
+            val idToken = validIdToken()
 
             val response: HttpResponse = client.post(
                 CloudFunctionUrls.VERIFY_PASSKEY_REGISTRATION_WITH_TOKEN
@@ -700,9 +659,11 @@ class RemoteDataSource (
     override suspend fun linkPasswordToAccount(request: EmailPasswordRequest): Boolean {
         return try {
             val act = appCheckToken()
+            val idToken = validIdToken()
             val response: HttpResponse = client
                 .post("$SERVER_URL/linkPasswordToAccount") {
                     act?.let { header(APP_CHECK_HEADER, it) }
+                    idToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
                     contentType(ContentType.Application.Json)
                     setBody(request)
             }
@@ -713,18 +674,32 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun changePassword(request: ChangePasswordRequest): Boolean {
+    override suspend fun changePassword(request: ChangePasswordRequest): ApiResult<Unit> {
         return try {
             val act = appCheckToken()
+            val idToken = validIdToken()
             val response: HttpResponse = client.post("$SERVER_URL/changePassword") {
                 act?.let { header(APP_CHECK_HEADER, it) }
+                idToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
                 contentType(ContentType.Application.Json)
                 setBody(request)
             }
-            response.status.isSuccess()
+            if (response.status.isSuccess()) {
+                ApiResult.Success(Unit)
+            } else {
+                val msg = try {
+                    JsonInstanceProvider.json
+                        .decodeFromString<Map<String, String>>(
+                            response.bodyAsText()
+                        )["error"]
+                } catch (_: Exception) { null }
+                ApiResult.Error(
+                    msg ?: "Failed to update password. Please verify your current password and try again."
+                )
+            }
         } catch (e: Exception) {
             logError("changePassword", e)
-            false
+            ApiResult.Error("Unable to update password right now. Please try again.")
         }
     }
 
@@ -747,9 +722,7 @@ class RemoteDataSource (
     override suspend fun fetchStreamToken(): ApiResult<StreamTokenResponse> {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken()
-                .await<JsAny?>()?.toString()
-                ?.takeIf { it.isNotBlank() && it != "null" }
+            val idToken = validIdToken()
                 ?: return ApiResult.Error("Please sign in again to connect to chat.")
             val response: HttpResponse = client
                 .post("https://generatestreamtoken-iktff5ztia-uc.a.run.app") {
@@ -794,7 +767,7 @@ class RemoteDataSource (
     override suspend fun blockUser(targetEmail: String): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "https://blockuser-iktff5ztia-uc.a.run.app"
             ) {
@@ -813,7 +786,7 @@ class RemoteDataSource (
     override suspend fun unblockUser(targetEmail: String): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "https://unblockuser-iktff5ztia-uc.a.run.app"
             ) {
@@ -836,7 +809,7 @@ class RemoteDataSource (
     ): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "https://flaguser-iktff5ztia-uc.a.run.app"
             ) {
@@ -863,7 +836,7 @@ class RemoteDataSource (
     ): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "https://flagmessage-iktff5ztia-uc.a.run.app"
             ) {
@@ -886,7 +859,7 @@ class RemoteDataSource (
     override suspend fun getBlockedUsers(): List<String> {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return emptyList()
             val response: HttpResponse = client.get(
                 "https://getblockedusers-iktff5ztia-uc.a.run.app"
             ) {
@@ -915,8 +888,7 @@ class RemoteDataSource (
     ): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken()
-                .await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "https://deleteaccount-iktff5ztia-uc.a.run.app"
             ) {
@@ -964,7 +936,7 @@ class RemoteDataSource (
             net.winedownwednesday.web.data.models.WineReview? {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return null
             val response: HttpResponse = client.get(
                 "$SERVER_URL/getMyWineReview?wineId=$wineId"
             ) {
@@ -987,7 +959,7 @@ class RemoteDataSource (
     ): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "$SERVER_URL/submitWineReview"
             ) {
@@ -1006,7 +978,7 @@ class RemoteDataSource (
     override suspend fun deleteMyWineReview(wineId: Long): Boolean {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+            val idToken = validIdToken() ?: return false
             val response: HttpResponse = client.post(
                 "$SERVER_URL/deleteMyWineReview"
             ) {
@@ -1026,7 +998,8 @@ class RemoteDataSource (
         request: net.winedownwednesday.web.data.models.FlagReviewRequest
     ): Boolean {
         val act = appCheckToken()
-        val idToken = FirebaseBridge.getIdToken().await<JsAny?>().toString()
+        val idToken = validIdToken()
+            ?: throw Exception("Please sign in to flag a review.")
         val response: HttpResponse = client.post(
             "$SERVER_URL/flagWineReview"
         ) {
@@ -1055,8 +1028,8 @@ class RemoteDataSource (
             ApiResult<PasskeysResponse> {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken()
-                .await<JsAny?>().toString()
+            val idToken = validIdToken()
+                ?: return ApiResult.Error("Please sign in to manage passkeys.")
             val response: HttpResponse = client.get(
                 CloudFunctionUrls.GET_PASSKEYS
             ) {
@@ -1090,8 +1063,8 @@ class RemoteDataSource (
     ): ApiResult<DeletePasskeyResponse> {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken()
-                .await<JsAny?>().toString()
+            val idToken = validIdToken()
+                ?: return ApiResult.Error("Please sign in to manage passkeys.")
             val response: HttpResponse = client.post(
                 CloudFunctionUrls.DELETE_PASSKEY
             ) {
@@ -1127,8 +1100,8 @@ class RemoteDataSource (
     ): ApiResult<Unit> {
         return try {
             val act = appCheckToken()
-            val idToken = FirebaseBridge.getIdToken()
-                .await<JsAny?>().toString()
+            val idToken = validIdToken()
+                ?: return ApiResult.Error("Please sign in to manage passkeys.")
             val response: HttpResponse = client.post(
                 CloudFunctionUrls.RENAME_PASSKEY
             ) {
