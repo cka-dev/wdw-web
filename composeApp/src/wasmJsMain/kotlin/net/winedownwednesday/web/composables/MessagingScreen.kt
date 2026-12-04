@@ -4419,8 +4419,7 @@ private fun openImagePicker(onImagePicked: (org.w3c.files.File?) -> Unit) {
 
 private fun openSafeUrl(url: String) {
     val trimmed = url.trim()
-    val lower = trimmed.lowercase()
-    if (lower.startsWith("https://") || lower.startsWith("http://")) {
+    if (net.winedownwednesday.web.isSafeExternalUrl(trimmed)) {
         kotlinx.browser.window.open(trimmed, "_blank", "noopener,noreferrer")
     }
 }

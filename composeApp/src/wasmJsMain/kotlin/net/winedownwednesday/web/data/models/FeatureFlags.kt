@@ -44,7 +44,6 @@ data class FeatureFlags(
     val memberInfoGating: Boolean = true,
 
     // ── New / experimental (default OFF — hidden until ready) ──
-    val vinoWelcomePosts: Boolean = false,
     val onboardingEnforcement: Boolean = false,
     val notificationPreferences: Boolean = false,
     val rsvpCancellation: Boolean = false,

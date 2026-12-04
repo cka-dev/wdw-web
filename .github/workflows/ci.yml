@@ -1,0 +1,60 @@
+name: WDW Web CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: wdw-web-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify static code hygiene (0 !!, 0 GlobalScope, 0 hardcoded API keys)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Checking for non-null assertions (!!) in Kotlin sources..."
+          if grep -rn '!!' composeApp/src/ --include='*.kt'; then
+            echo "::error::Non-null assertion (!!) found in Kotlin sources."
+            exit 1
+          fi
+
+          echo "Checking for GlobalScope usages in Kotlin sources..."
+          if grep -rn 'GlobalScope' composeApp/src/ --include='*.kt'; then
+            echo "::error::GlobalScope usage found in Kotlin sources."
+            exit 1
+          fi
+
+          echo "Scanning tracked files for hardcoded Google API keys..."
+          KEY_PREFIX="AI""za"
+          if git grep -n "${KEY_PREFIX}" -- .; then
+            echo "::error::Potential hardcoded Google API key found in tracked files."
+            exit 1
+          fi
+
+          echo "Static hygiene and secret checks passed."
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile, test, and build WasmJs production bundle
+        run: |
+          chmod +x gradlew
+          ./gradlew \
+            :composeApp:compileKotlinWasmJs \
+            :composeApp:compileTestKotlinWasmJs \
+            :composeApp:wasmJsTest \
+            :composeApp:wasmJsBrowserProductionWebpack

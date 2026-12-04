@@ -287,6 +287,20 @@ fun HomePage(
     }
 }
 
+internal fun carouselEffectiveIndex(currentIndex: Int, size: Int): Int =
+    if (size > 0) currentIndex.mod(size) else 0
+
+internal fun carouselItemOffset(index: Int, target: Int, size: Int): Float {
+    if (size <= 0) return 0f
+    val distance = (index - target).mod(size)
+    return when (distance) {
+        0 -> 0f
+        1 -> 1f
+        size - 1 -> -1f
+        else -> 2f
+    }
+}
+
 @Composable
 fun AutoScrollingEventDisplay(
     title: String = "Upcoming Gatherings",
@@ -301,7 +315,7 @@ fun AutoScrollingEventDisplay(
         SingleEventOrEmptyHorizontal(title, events, onEventDetailsClick, sizeInfo, isLoaded, modifier)
         return
     }
-    val effectiveIndex = if (events.isNotEmpty()) currentIndex.mod(events.size) else 0
+    val effectiveIndex = carouselEffectiveIndex(currentIndex, events.size)
     val transition = updateTransition(targetState = effectiveIndex, label = "eventSlide")
     val cardWidthMod = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> Modifier.fillMaxWidth()
@@ -348,13 +362,7 @@ fun AutoScrollingEventDisplay(
                         },
                         label = "eventOffset"
                     ) { target ->
-                        val distance = (index - target).mod(events.size)
-                        when (distance) {
-                            0 -> 0f
-                            1 -> 1f
-                            events.size - 1 -> -1f
-                            else -> 2f
-                        }
+                        carouselItemOffset(index, target, events.size)
                     }
                     Box(
                         modifier = Modifier
@@ -391,7 +399,7 @@ fun AutoScrollingWineListHorizontal(
         SingleWineOrEmptyHorizontal(title, description, wines, onWineDetailsClick, sizeInfo, isLoaded, modifier)
         return
     }
-    val effectiveIndex = if (wines.isNotEmpty()) currentIndex.mod(wines.size) else 0
+    val effectiveIndex = carouselEffectiveIndex(currentIndex, wines.size)
     val transition = updateTransition(targetState = effectiveIndex, label = "wineSlide")
     val wineCardWidthMod = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> Modifier.fillMaxWidth()
@@ -445,13 +453,7 @@ fun AutoScrollingWineListHorizontal(
                         },
                         label = "wineOffset"
                     ) { target ->
-                        val distance = (index - target).mod(wines.size)
-                        when (distance) {
-                            0 -> 0f
-                            1 -> 1f
-                            wines.size - 1 -> -1f
-                            else -> 2f
-                        }
+                        carouselItemOffset(index, target, wines.size)
                     }
                     Box(
                         modifier = Modifier

@@ -76,3 +76,12 @@ class NanpVisualTransformation : VisualTransformation {
         return TransformedText(AnnotatedString(formatted), offsetTranslator)
     }
 }
+
+/**
+ * Returns true only for HTTP(S) URLs, blocking javascript:, data:, vbscript:,
+ * protocol-relative, and blank URLs before passing to window.open().
+ */
+fun isSafeExternalUrl(url: String): Boolean {
+    val lower = url.trim().lowercase()
+    return lower.startsWith("https://") || lower.startsWith("http://")
+}

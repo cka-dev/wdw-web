@@ -8,53 +8,72 @@ This document provides a detailed overview of the architecture, features, and te
 ## 2. Architecture
 
 ### Technology Stack
-- **Language**: Kotlin 2.3.20
-- **UI Framework**: Compose Multiplatform 1.10.3 (WasmJs target)
-- **Navigation**: Jetpack Navigation 3 (`org.jetbrains.androidx.navigation3:navigation3-ui:1.0.0-alpha06`) — Alpha multiplatform support via CMP 1.10.3
-- **Dependency Injection**: Koin (manual wiring in `KoinModules.kt`; KSP annotations are not used)
-- **Networking**: Ktor Client
-- **Authentication**: Hybrid Model (Passkeys/WebAuthn + Server-Side Password Validation)
-- **Messaging**: Stream Chat SDK (with custom Cloud Function token generation)
+- **Build Tool**: Gradle `8.14.2`
+- **Language**: Kotlin `2.5.0`
+- **UI Framework**: Compose Multiplatform `1.13.0` (WasmJs target) — native `HtmlElementView` DOM embedding, `enableBrowserWindowInsets = true` (`ComposeViewport` config in `main.kt`), and `preloadFont()` (`App.kt`)
+- **Navigation**: Jetpack Navigation 3 (`org.jetbrains.androidx.navigation3:navigation3-ui:1.2.0` Stable) with `rememberSaveableStateHolderNavEntryDecorator()`
+- **Lifecycle**: `androidx.lifecycle` `2.11.1` (ViewModel + Compose runtime)
+- **Icons**: `material-icons-core` + custom vector icons in `ui/icons/WdwIcons.kt` (`material-icons-extended`, Material 2, and KSP are not used)
+- **Dependency Injection**: Koin `4.2.2` (manual wiring in `KoinModules.kt`; KSP annotations are not used)
+- **Networking & Serialization**: Ktor Client `3.6.2` + `kotlinx-serialization` `1.13.0` (`JsonInstanceProvider` with `ignoreUnknownKeys = true`, `coerceInputValues = true`, `isLenient = true`, `encodeDefaults = true`)
+- **Authentication**: Hybrid Model (Multi-Passkey WebAuthn + Server-Side Password Validation + Firebase ID Token Bearer auth)
+- **Messaging**: Stream Chat SDK (with custom Cloud Function token generation and `isTestUser` channel/user isolation)
 - **Emoji Rendering**: Emoji.kt (Noto vector images for Wasm, where system emoji fonts are unavailable)
-- **Image Loading**: Coil 3 (`setSingletonImageLoaderFactory` configured with 25% memory cache + crossfade)
+- **Image Loading**: Coil `3.6.3` (`setSingletonImageLoaderFactory` configured with 25% memory cache + crossfade)
 - **Image Serialization**: `ImageBitmapSerializer` encodes bitmaps as JPEG (quality 80) for upload payloads
-- **Backend**: Firebase Cloud Functions (Node.js) with `sharp` for server-side image optimisation (resize, WebP conversion, immutable cache headers). Core read endpoints use `minInstances: 1` for warm starts.
+- **Backend**: Firebase Cloud Functions (Node.js 22) with `sharp` for server-side image optimisation (resize, WebP conversion, immutable cache headers). Latency-critical endpoints (`getInitialData`, `fetchUserProfile`, `streamWebhook`) use `minInstances: 1` for warm starts.
+- **Startup Experience**: Inline dark (`#0B0708`) burgundy/gold HTML splash screen (`#wdw-splash` in `index.html`) shown while the Wasm bundle downloads; dismissed smoothly via `main.kt` `LaunchedEffect` calling `window.__wdwDismissSplash()` with a `MutationObserver` fallback (`<noscript>` hides the splash for crawlers/non-JS visitors).
 - **State Management**: MVVM (Model-View-ViewModel) using Kotlin Coroutines and Flow
 
 ### Project Structure
-The project follows a clean architecture approach, though currently heavily concentrated in the `wasmJsMain` source set.
+The project follows a clean architecture approach concentrated in the `wasmJsMain` source set, with unit tests in `wasmJsTest`:
 
-- **`composeApp/src/wasmJsMain/kotlin`**:
-    - **`composables/`**: UI components and screen layouts.
+- **`composeApp/src/wasmJsMain/kotlin/net/winedownwednesday/web/`**:
+    - **`composables/`**: UI components, dialogs (`EventPromoDialog.kt`, `WhatsNewDialog.kt`, `QrCodeDialog.kt`), navigation (`AppNavigation.kt`), and screen layouts.
     - **`viewmodels/`**: Business logic and UI state management.
-    - **`data/`**:
-        - **`models/`**: Data Transfer Objects (DTOs) and domain models.
-        - **`network/`**: Ktor client configuration and Remote Data Source.
-        - **`repositories/`**: Main data access point (AppRepository).
+    - **`data/`**: Core domain models (`Event.kt`, `Wine.kt`, `Member.kt`, `Episode.kt`, `AboutItem.kt`, `MediaItem.kt`, `EventType.kt`, `MediaType.kt`).
+        - **`models/`**: Request/response DTOs and feature models (`InitialDataResponse.kt`, `UserProfileData.kt`, `FeatureFlags.kt`, `BlogPost.kt`, `AuthDTOs.kt`, `EventPromo.kt`, `WhatsNew.kt`, `PasskeyInfo.kt`, `RSVPRequest.kt`, `WineReview.kt`, `StreamTokenResponse.kt`).
+        - **`network/`**: Ktor client configuration (`KtorClientInstance.kt`), `ApiService.kt`, `RemoteDataSource.kt`, and `CloudFunctionUrls.kt`.
+        - **`repositories/`**: Main data access point (`AppRepository.kt`).
+    - **`ui/icons/`**: `WdwIcons.kt` custom vector icons (replacing `material-icons-extended`).
+    - **`utils/`**: Date parsing & formatting (`EventDateUtils.kt`), plus `utils.kt` (`NanpVisualTransformation`, `formatPhoneNumber`, `isSafeExternalUrl`).
     - **`di/`**: Koin module definitions.
     - **`FirebaseBridge.kt`**: Kotlin external declarations for JavaScript Firebase interop.
     - **`WebAuthn.kt`**: Kotlin wrapper for the WebAuthn JavaScript bridge.
     - **`AiBridge.kt`**: Kotlin external declarations for the AI bridge (on-device + cloud inference).
-- **`StreamBridge.kt`**: Kotlin external declarations for Stream Chat JS SDK.
+    - **`StreamBridge.kt`**: Kotlin external declarations for Stream Chat JS SDK.
+    - **`YoutubeBridge.kt`**: Kotlin external declarations for the positioned YouTube iframe player.
+- **`composeApp/src/wasmJsTest/kotlin/net/winedownwednesday/web/`**:
+    - **`ContractSerializationTest.kt`**: Backend JSON contract & round-trip tests (`Event`, `Wine`, `UserProfileData`, `BlogPost`, `ChangePasswordRequest`, `CatchUpSummary`, `InitialDataResponse`).
+    - **`UtilsAndMathTest.kt`**: Pure utility tests (`NanpVisualTransformation`, `CalendarUtils`, `EventDateUtils`, carousel modulo bounds, `isSafeExternalUrl`).
 
 ### JS Interop & Security
-Since the project runs on Wasm, it interacts with JavaScript libraries for Firebase and WebAuthn.
+Since the project runs on Wasm, it interacts with JavaScript libraries via bridge scripts in `composeApp/src/wasmJsMain/resources/`.
 
-#### Sensitive Configuration
-To prevent leaking project identifiers, some JavaScript files are excluded from version control. Templates are provided for development:
-- **`firebase-bridge.js`**: Bridges Kotlin to Firebase JS SDK. Template: `firebase-bridge.js.example`.
-- **`firebase-messaging-sw.js`**: Firebase Messaging Service Worker. Template: `firebase-messaging-sw.js.example`.
+#### Gitignored Bridges (Contain Config/Secrets — `.example` Templates Committed)
+To prevent leaking project identifiers and credentials, four JS files are excluded from version control and provisioned locally from `.example` templates:
+- **`firebase-bridge.js`**: Bridges Kotlin to Firebase JS SDK (Auth, App Check, FCM). Template: `firebase-bridge.js.example`.
+- **`firebase-messaging-sw.js`**: Firebase Messaging Service Worker for background web push. Template: `firebase-messaging-sw.js.example`.
 - **`webauthn-bridge.js`**: Utility functions for WebAuthn cryptography. Template: `webauthn-bridge.js.example`.
-- **`stream-bridge.js`**: Bridges Kotlin to Stream JS SDK. Template: `stream-bridge.js.example`.
+- **`stream-bridge.js`**: Bridges Kotlin to Stream JS SDK (channels, messages, presence, `isTestUser` isolation). Template: `stream-bridge.js.example`.
+
+#### Tracked Bridges (No Secrets — Committed Directly in Git)
 - **`ai-bridge.js`**: AI inference bridge implementing three-tier hybrid architecture (on-device Chrome Prompt API → server-side Gemini 3.1 Flash Lite fallback → dedicated bot/summarization endpoints). Powers the Vino AI bot, smart replies, message drafting, translation, and thread summarization.
+- **`youtube-bridge.js`**: Manages the positioned YouTube iframe player for `PodcastsPage.kt` (`showPlayer`, `updatePosition`, `hidePlayer`).
+- **Native DOM Video (`HtmlElementView`)**: Event gallery videos in `EventsPage.kt` (`KmpVideoPlayer`) render directly via Compose Multiplatform `HtmlElementView` (`<video>` element with explicit `factory`, `update`, and `onRelease` cleanup).
 
 ## 3. Key Features
 
 ### Authentication & Identity (Unified Strategy)
 - **Shared Backend Logic**: All authentication and credential management (except Passkey verification) happens server-side via Cloud Functions. Both the main web client and the Admin Dashboard share the same endpoints for `changePassword` and `linkPasswordToAccount`.
 - **Custom Token Pattern**: Upon successful validation (Password or Passkey), the backend returns a Firebase Custom Token. The client uses `signInWithCustomToken` to establish the Firebase session.
-- **Passkeys (WebAuthn)**: Biometric/Hardware key login scoped to the production domain. **Whitelisting Requirement**: For passkeys to function on the Admin Dashboard, the origin `https://admin.winedownwednesday.net` must be explicitly whitelisted in the backend's `expectedOrigins`.
-- **Universal Credential Management**: Both Web and Admin clients offer a dynamic "Settings/Profile" UI that adapts based on user capabilities (e.g., "Add Passkey" only shows if missing; password change only shows if a password exists).
+- **Bearer Auth Enforcement**: Authenticated endpoints attach `Authorization: Bearer <idToken>` (alongside `X-Firebase-AppCheck` when available), including Profile (`fetchUserProfile`, `updateUserProfile`), FCM (`registerFcmInstanceId`, `unRegisterFcmInstanceId`), Password management (`linkPasswordToAccount`, `changePassword`), RSVP (`addRsvpToEvent`, `cancelRsvp`), Passkeys (`generatePasskeyRegistrationOptions`, `verifyPasskeyRegistrationWithToken`, `getPasskeys`, `deletePasskey`, `renamePasskey`), Stream token (`generateStreamToken`), Moderation (`blockUser`, `unblockUser`, `flagUser`, `flagMessage`, `getBlockedUsers`), Wine Reviews, and `deleteAccount`.
+- **Multi-Passkey Support (`passkeyEnhancements` flag)** & **Auto Passkey Prompt (`autoPasskeyPrompt` flag)**:
+    - Biometric/Hardware key login scoped to the production domain. **Whitelisting Requirement**: For passkeys to function on the Admin Dashboard, the origin `https://admin.winedownwednesday.net` must be explicitly whitelisted in the backend's `expectedOrigins`.
+    - Users can register multiple passkeys across devices, view saved passkeys with platform-specific icons (`PasskeyInfo` via `GET /getPasskeys`), rename passkeys (`POST /renamePasskey`), and delete passkeys (`POST /deletePasskey`).
+    - When `autoPasskeyPrompt` is enabled, `PasskeyPromotionDialog` in `AppNavigation.kt` prompts authenticated password-only users to set up a passkey (participating in the modal priority chain: `WhatsNew > Passkey > EventPromo`).
+- **Device Tracking**: `fetchUserProfile` (`UserProfileRequest`) and `generateStreamToken` send explicit `{ platform: "web", appVersion: BuildConfig.VERSION }` metadata, and web FCM devices are registered via `registerFcmInstanceId` whenever notification permission is already granted or enabled from Chat (no uninvited browser permission prompts).
+- **Universal Credential Management**: Both Web and Admin clients offer a dynamic "Settings/Profile" UI that adapts based on user capabilities (e.g., "Add Passkey", passkey list management, password linking for passkey-only accounts, and password change when a password exists).
 - **Password Support**: Standard email/password login, registration, and management via Ktor/React API calls.
 
 ### Firebase Cloud Messaging (Web Push)
@@ -66,35 +85,38 @@ To prevent leaking project identifiers, some JavaScript files are excluded from 
 - **Cleanup**: Tokens are automatically unregistered from the backend upon logout.
 
 ### Content Modules
-- **Event Management**: List view with RSVP capability for authenticated users, featuring strict admin-side validation and chronological descending default sorts.
-- **Content Sharing & Deep Linking**: All major content types (Events, Wines, Members, Blog) support sharing via `ShareUtils.kt`:
-    - **Share URLs**: Path-based format (`/share/event/123`) routed through the `serveOgPreview` Cloud Function for dynamic OG meta tags (social media link previews). Real browsers are 302-redirected to the SPA hash deep link (`/#events?eventId=123`).
+- **Event Management & RSVP**: List view with server-first RSVP submission (`addRsvpToEvent` returning `ApiResult<Unit>` with `Authorization: Bearer <idToken>`) and **RSVP Cancellation** (`cancelRsvp` with Bearer auth, gated by `rsvpCancellation` flag) for authenticated users, featuring strict admin-side validation, `rsvpDeadline` enforcement, chronological descending default sorts, and native `HtmlElementView` `<video>` playback in event galleries (`KmpVideoPlayer`).
+- **Content Sharing & Deep Linking**: All major content types (Events, Wines, Members, Blog, Podcasts) support sharing via `ShareUtils.kt`:
+    - **Share URLs**: Path-based format (`/share/event/123`) routed through the `serveOgPreview` Cloud Function, which responds with **HTTP `200` HTML** containing dynamic Open Graph / Twitter Card meta tags plus a `<meta http-equiv="refresh">` redirect to the SPA hash deep link (`/#events?eventId=123`). Returning `200` HTML with meta-refresh works reliably across both social link crawlers and real browsers.
     - **Desktop**: Copies bare URL to clipboard via `navigator.clipboard.writeText()`. Native `navigator.share()` is restricted to mobile devices (touch + narrow viewport) to avoid macOS share sheet UX issues.
-    - **Deep-link resolution**: `AppNavigation` captures `window.location.hash` synchronously at composition time (before any `LaunchedEffect` can strip query params), parses `eventId`/`wineId`/`memberId`/`postId`, and sets `pending*Id` StateFlows on the respective ViewModels. Each page's `LaunchedEffect` watches both the data list and the pending ID, auto-selecting the matching item once data arrives.
+    - **Deep-link resolution**: `AppNavigation` captures `window.location.hash` synchronously at composition time (before any `LaunchedEffect` can strip query params), parses `eventId`/`wineId`/`memberId`/`postId`/`podcastId`, and sets `pending*Id` StateFlows on the respective ViewModels. Each page's `LaunchedEffect` watches both the data list and the pending ID, auto-selecting the matching item once data arrives, and clears stale query params via section-guarded `replaceState` on dispose.
     - **QR Codes**: `QrCodeDialog.kt` generates branded QR codes (orange dots, WDW logo, dark background) via the `qr-code-styling` CDN library.
-    - **Calendar Integration**: `CalendarUtils.kt` generates Google Calendar links and `.ics` file downloads for events via JS interop.
+    - **Calendar Integration**: `CalendarUtils.kt` generates Google Calendar links and RFC 5545 `.ics` file downloads (CRLF line endings, `UID`, `DTSTAMP`, midnight rollover for ≥ 10 PM events, exclusive `+1 day` all-day `DTEND`).
     - **Member sharing**: Gated behind authentication — share button only visible to logged-in users.
 - **Member Directory & Spotlight**: Directory of community members, highlighting a carousel of spotlighted members. The spotlight system (v2) is driven by weekly ISO-week keys, automated birthday prioritization with 30-day retroactive grace period for new members, a round-robin fallback queue, and manual admin override. Supports multiple simultaneous spotlights — when two or more members qualify (e.g., same-month birthdays), all are shown in an auto-scrolling carousel with dot indicators. Selection is handled by a daily Cloud Scheduler function (`rotateSpotlightScheduled`, 9:05 AM ET); the public `getMemberSpotlight` endpoint is read-only. Core logic lives in `functions/src/apis/spotlight.ts`.
     - **Contact Info Gating**: Email, phone, and birthday fields are gated behind confirmed membership status (`userProfileData?.isMember == true && LoginUIState.Authenticated`). Non-members see an italic placeholder: "Contact details visible to members only". Name, role, profession, company, interests, and wines remain public.
     - **`MemberAvatar` Composable** (`MembersPage.kt`): Reusable avatar with initials fallback. Displays `AsyncImage` when `profilePictureUrl` is present; falls back to a `CircleShape` box with the member's initials (first letter of each name word, max 2 chars) on a translucent `WdwOrange` background. Font size scales at 35% of the avatar diameter. Used in both `MemberCard` (80dp) and `MemberDetailPane` (160dp), and also in chat @mention suggestion rows (28dp). Handles image load failures via `onError` callback.
     - **Emeritus Section**: Members with `isEmeritus: true` (set via admin CRUD) are partitioned into a dedicated "Emeritus" section at the bottom of the Members page, after Guests. Emeritus members are separated from their regular membership type (Leader/Member/Guest). Cards use the same visual style with a `🎖 Emeritus` badge (WdwOrange accent on translucent background). The section is only rendered if emeritus members exist. Model: `Member.kt` includes `val isEmeritus: Boolean = false` (defaults to false for backward compatibility). Logic: `MembersPageViewModel.loadMembers()` checks `isEmeritus` before `memberType`.
-- **Blog Engine**: A rich-text publishing system where content is served from Firebase as structured JSON `ContentBlock` arrays, rather than HTML or MD files. This permitting flawless native UI rendering (without WebViews) optimized for Compose reading modes across devices.
-    - **Multi-Client Support Requirement**: While fully implemented on Web/Admin, the **Android client must be updated** to consume these structured payloads natively to maintain parity. See [android_blog_implementation_guide.md] for details.
+- **Blog Engine**: A rich-text publishing system where content is served from Firebase as structured JSON `ContentBlock` arrays (including `paragraph`, `heading`, `image`, `quote`, `list`, `divider`, `code`, and forward-compatible `Unknown` fallback), rather than raw HTML, permitting native Compose UI rendering across platforms.
     - **Blog TL;DR Summarizer**: When a blog post is opened, the client silently extracts all text blocks (Paragraph, Heading, Quote, ListBlock) and calls `aiInfer` with `task: "summarize"`. If the post has ≥50 chars of content, a collapsed "✨ TL;DR" pill appears below the author line. Expanding it reveals a 3-bullet summary with WdwOrange left-accent card. Requires authentication. Results cached per post ID for the session.
 - **Wine Catalog & Ratings**: A catalog of featured wines with aggregated ratings and user reviews.
     - **Review System**: Authenticated users can leave 1-5 star ratings and written reviews (max 500 chars). The system pins the logged-in user's own review to the top, allowing for edits and deletions.
     - **Soft-Delete Moderation**: Admins can remove inappropriate reviews. Instead of hard deletion, removed reviews are flagged (`flagged: true`) and hidden from the public feed. The original author still sees their review but with editing disabled and a red warning banner containing a `moderationNote` from the admin.
     - **User Flagging**: Community members can flag inappropriate reviews for admin attention. The system guards against duplicate reports and utilizes the shared `moderation_flags` collection to feed the admin dashboard.
     - **Vino Wine Recommendations** (`recommendWines` Cloud Function): On The Cellar page, a collapsed "✨ Vino's Picks" pill is silently auto-fetched on login via `LaunchedEffect`. Expands to compact `surfaceVariant` cards with WdwOrange left accent, capped at `widthIn(max=500dp)`. **Zero-signal guard**: returns empty if the user has no wine reviews *and* no attended events — prevents hallucinated preferences for new members.
-    - **Multi-Client Support Requirement**: The Android client must implement the review API endpoints (`submitWineReview`, `flagWineReview`, etc.) and the corresponding UI components to reach parity. See `~/Documents/wdw-feature-docs/wdw-web/wine-reviews/mobile-client-prompt.md`.
 
 ### Messaging (Real-time Chat)
 - **Stream Chat Integration**: Real-time communication for members via Stream Chat SDK.
-- **Token Infrastructure**: Secure authentication using a dedicated `generateStreamToken` Cloud Function that verifies Firebase ID tokens. Profile image URLs are sanitized before being passed to Stream to filter out CORS-unfriendly sources (e.g., Google's default avatar `google.com/images/branding/`).
-- **Tiered Channel Access**: The `generateStreamToken` function looks up the user's `memberType` from the `members` Firestore collection and assigns channels accordingly:
-  - **Community Lounge** (`wdw-community`): All authenticated users (GUEST, MEMBER, LEADER).
+- **Token Infrastructure**: Secure authentication using a dedicated `generateStreamToken` Cloud Function that verifies Firebase ID tokens, receives `{ platform: "web", appVersion: BuildConfig.VERSION }`, and returns `{ token, isTestUser }`. Profile image URLs are sanitized before being passed to Stream to filter out CORS-unfriendly sources (e.g., Google's default avatar `google.com/images/branding/`).
+- **Tiered Channel Access & Test/Prod Isolation (`isTestUser`)**: The `generateStreamToken` function looks up the user's `memberType` and `isTestUser` status from Firestore and assigns channels accordingly:
+  - **Community Lounge** (`wdw-community`): All authenticated production users (GUEST, MEMBER, LEADER).
+  - **Test Community Lounge** (`wdw-community-test`, subtitle "Test Users"): All authenticated test users (`isTestUser == true`). `StreamBridge.joinCommunityChannel` gates strictly on `client.user.isTestUser` (no dual-channel watching or 403 errors), and `searchUsers`/`queryAllUsers` isolate test users to test users and production users to production users.
   - **Members Circle** (`wdw-members`): MEMBER and LEADER only.
   - **Leaders Room** (`wdw-leaders`): LEADER only.
+- **Logout Disconnect**: Every logout / sign-out path disconnects Stream Chat (`StreamBridge.disconnectUser()`) and resets `MessagingViewModel` singleton state (channels, messages, unread counts, and active listeners) so subsequent logins never inherit stale sessions.
+- **Smart Chat Timestamps & `@all` Mentions**:
+  - **`chatTimestamps` flag**: Enables smart contextual timestamps in both the main message feed and thread replies.
+  - **`mentionAll` flag**: Synced to `StreamBridge.mentionAllEnabled` in `AppNavigation.kt`, enabling `@all` autocomplete and broadcast mention extraction in community channels.
 - **Admin Role Syncing**: Firebase `isAdmin` flag from the `users` Firestore collection is synced to Stream's role system. Admin users receive the Stream `admin` role, granting moderation powers (ban, remove members, delete messages).
 - **JS Bridge (Web)**: Leverages the established JS interop pattern to maintain a lightweight Wasm bundle while utilizing the full Stream Browser SDK.
 - **Bot-Aware DM Detection**: The `_mapChannelData` function in `stream-bridge.js` uses a bot-filtered member count (`_botUserIds: ['vino-bot']`) to correctly identify DMs. A channel is classified as a DM when it has no explicit name AND either `allMembers.length === 2` (user+human or user+bot) OR `humanMembers.length === 2` (human DM where a bot was added later). For the "other user" display (name, avatar, online), it prefers a human member and falls back to the bot.
@@ -113,7 +135,7 @@ To prevent leaking project identifiers, some JavaScript files are excluded from 
 - **Image Lightbox**: Clicking any image or GIF attachment opens a full-screen dark overlay (`ImageLightboxDialog`) with the image displayed at full resolution. Includes a close button (X) and click-outside-to-dismiss.
 - **Link Preview Polish**: URL attachments are rendered as styled OG cards with a blue accent bar on the left, extracted domain name with 🔗 icon, 140dp OG image, bold title, muted description, and a max width of 300dp.
 - **File Attachment Cards**: File attachments render as compact cards with a color-coded accent bar (red=PDF, blue=DOC, green=XLS, orange=PPT, purple=ZIP), file extension badge, file name, size, file type label, and download icon.
-- **Drag & Drop File Upload**: Files can be dropped directly into the chat area. JS event listeners (`dragover`/`dragleave`/`drop`) handle browser drag events; Kotlin polls for dropped files via `getDroppedFile()`. A "📎 Drop file here" overlay with an orange dashed border appears during drag.
+- **Drag & Drop File Upload**: Files can be dropped directly into the chat area. Callback-driven JS event listeners (`setupDragDrop` / `clearDragDropCallbacks`) handle `dragover`/`dragleave`/`drop` events idempotently with zero polling. A "📎 Drop file here" overlay with an orange dashed border appears during drag.
 - **User Profile Popover**: Clicking a user's avatar in the message list opens a `UserProfilePopover` dialog. If the user is a registered member, it shows their profile picture, role badge (LEADER/MEMBER/GUEST), profession/company, interests, and favorite wines via `LocalMembers` CompositionLocal. Falls back to basic chat info for non-members.
 - **Channel Info Panel**: An ℹ️ button in the chat header toggles a panel showing the channel name, member count, and a scrollable list of members with avatars, online status indicators, and role badges (admin/owner).
 - **Message Forwarding**: A ↪️ button in the message action row opens a dialog with a searchable list of channels. Selecting a channel forwards the message text with a "↪️ Forwarded:" prefix.
@@ -148,7 +170,7 @@ To prevent leaking project identifiers, some JavaScript files are excluded from 
         - **Tier 1 (On-Device)**: Chrome Prompt API (Gemini Nano) for smart replies, message drafting, and translation. Zero cost, zero latency, private.
         - **Tier 2 (Server Lightweight)**: `aiInfer` Cloud Function using Gemini 3.1 Flash Lite for browsers without Prompt API (Safari, Firefox, iOS). Same prompts as on-device, served from server.
         - **Tier 3 (Server Heavy)**: `chatWithBot` and `summarizeThread` Cloud Functions for Vino Q&A and thread catch-up features, grounded in Firestore data.
-    - **Bot Q&A**: Users mention `@Vino` or `@bot` in any channel (DM or community). The message is sent normally, then `chatWithBot` Cloud Function processes it via Gemini 3.1 Flash Lite with WDW context (wines, events, members, spotlight), and Vino responds in-thread. Rate limited to 20 queries/hour per user (server) + 3-second client-side cooldown.
+    - **Bot Q&A**: Users mention `@Vino` or `@bot` in any channel (DM or community). The message is sent normally, then `chatWithBot` Cloud Function processes it via Gemini 3.1 Flash Lite with WDW context (wines, events, members, spotlight), and Vino responds in-thread. Rate limited to 30 queries/hour per user (Firestore-backed across instances) + 3-second client-side cooldown.
     - **Vino Auto-Response Rules**:
         - **Vino DM**: Every message auto-triggers Vino — no @mention needed. Responses are flat (no threading), `parentMessageId = null`.
         - **Community channels**: Requires explicit `@Vino` mention. Vino replies as a top-level message.
@@ -168,16 +190,16 @@ To prevent leaking project identifiers, some JavaScript files are excluded from 
         - **Type-specific accents**: Wine cards use a terracotta accent (`#E07B5F`); event cards use purple (`#9C6ADE`).
     - **Domain-Aware Smart Replies**: `chatWithBot` returns `detectedTopic` in the response. The client stores it in `_lastVinoTopic` and injects it into the smart reply context so the AI generates on-topic suggestions (wine-focused after wine Qs, event-focused after event Qs).
     - **Rate Limiting**:
-        - **Server**: In-memory `rateLimitMap` — 20 queries/hour per user. Returns `{ rateLimited: true, retryAfter: 3600 }` on 429.
+        - **Server**: Firestore-backed distributed rate limiter — **30 queries/hour** per user across AI endpoints (`chatWithBot`, `aiInfer`, `summarizeThread`, `recommendWines`, `recommendEvents`). Returns HTTP 429 on limit exhaustion.
         - **Client**: 3-second cooldown between @Vino messages. Rapid-fire sends are blocked with a toast: "Give Vino a moment to think... 🍷".
         - **Gemini quota (503)**: If Google’s Gemini API itself returns a 429/quota error, `chatWithBot` catches it and returns 503 with a Vino-voiced message: "I’m getting a lot of questions right now — give me a moment! 🍷"
     - **Clear Chat**: A 🗑️ trash icon in the Vino DM header lets users wipe the conversation. Triggers Stream’s `truncateChannel()` server-side and clears `_messages`, `_vinoCardsByMessageId`, and `_pendingVinoCards` client-side. Guarded by a confirmation `AlertDialog`.
     - **Community Lounge**: `@Vino` mentions in any channel (not just DM) trigger `chatWithBot`. In community/team channels, Vino’s reply is a top-level message (not threaded) so all members see it.
     - **Vino Avatar**: Stored in Firebase Storage at `vino_avatar.png`, served via public GCS URL (`storage.googleapis.com/wdw-app-52a3c.firebasestorage.app/vino_avatar.png`). Set to `publicRead` ACL via `gsutil acl ch`. Firebase Storage security rules (`allow read: if false`) block the REST API URL; the public GCS URL bypasses these rules.
     - **Birthday & Wineversary Bot**: Scheduled Cloud Function (`checkBirthdaysAndWineversaries`) runs daily at 9 AM ET. Scans `members` collection for today’s birthdays and membership anniversaries (“Wineversary”). Posts Gemini-generated personalized greetings to Community Lounge only. Duplicate prevention via `bot_greetings` Firestore collection.
-    - **JS Bridge**: `ai-bridge.js` (`window.wdwAiBridge`) with `AiBridge.kt` Kotlin external declarations.
+    - **JS Bridge**: `ai-bridge.js` (`window.wdwAiBridge`, tracked in git) with `AiBridge.kt` Kotlin external declarations.
     - **Cloud Model**: Gemini 3.1 Flash Lite (`gemini-3.1-flash-lite-preview`) — $0.25/1M input tokens, $1.50/1M output tokens.
-    - **Beyond-Chat AI Functions** (all on `beyond-chat-ai` branch, deployed):
+    - **Beyond-Chat AI Functions** (deployed):
         - **`recommendWines`**: Personalized wine recommendations. Takes user's review history and attended events from Firestore; feeds to Gemini for top-3 picks with rationale. Zero-signal guard returns `[]` if user has no reviews and no attendance history.
         - **`recommendEvents`**: Event suggestions based on past attendance patterns. Infrastructure deployed; UI intentionally removed from web client (club is small enough that all-events attendance is the norm). Can be re-enabled in a single PR.
         - **`aiInfer` (summarize task)**: Called for Blog TL;DR. Context body `{ text, maxBullets }`. Returns `{ result: "• Bullet1\n• Bullet2\n• Bullet3" }`.
@@ -202,11 +224,12 @@ To prevent leaking project identifiers, some JavaScript files are excluded from 
 ### Settings Page (`SettingsPage.kt`)
 A dedicated **Settings** page accessible via a button on the Profile page (navigates to `Route.Settings`).
 
-- **Layout**: Sidebar + detail pane on wide screens (GitHub/Google settings pattern), stacked cards on compact. Categories: Security, Privacy & Moderation, Danger Zone.
-- **Security Section**: Shows password/passkey status with ✓/✗ indicators. Actions: Change Password, Link Password (passkey-only users), Add Passkey.
+- **Layout**: Sidebar + detail pane on wide screens (GitHub/Google settings pattern), stacked cards on compact. Categories: **Notifications** (when `notificationPreferences` flag is enabled), **Security**, **Privacy & Moderation**, and **Danger Zone**.
+- **Notifications Section** (`SettingsCategory.NOTIFICATIONS`, gated by `notificationPreferences` flag): Per-category toggles backed by `UserProfileData.notificationPreferences` (`eventReminders`, `chatMessages`, `communityUpdates`, `rsvpConfirmations`, `marketing`), saved to Firestore via `updateUserProfile`.
+- **Security Section**: Shows password/passkey status with ✓/✗ indicators. Actions: Change Password, Link Password (passkey-only users), Add Passkey, and (when `passkeyEnhancements` is enabled) full multi-passkey management listing registered devices with platform icons (`WdwIcons.PhoneAndroid`, `PhoneIphone`, `Computer`, `Key`), inline rename, and delete.
 - **Privacy & Moderation Section**: Displays blocked users with count badge, initial-letter avatar fallback, and per-user Unblock button with confirmation dialog. Loading states during async operations.
 - **Danger Zone Section**: Account deletion with typed confirmation (moved from Profile page).
-- **Email Verification**: Uses Firebase client-side `sendEmailVerification()` SDK directly (via `FirebaseBridge`) instead of the broken `/sendEmailVerification` server endpoint.
+- **Email Verification**: Uses Firebase client-side `sendEmailVerification()` SDK directly (via `FirebaseBridge`) instead of the legacy `/sendEmailVerification` server endpoint.
 
 ### Profile Picture UX
 Enhanced profile picture management in `ProfilePage.kt`:
@@ -221,15 +244,21 @@ Enhanced profile picture management in `ProfilePage.kt`:
 - `ProfileEditSection` now carries `eventRsvps`, `blockedEmails`, and `profileImageUrl` through when constructing `updatedProfile`, preventing silent field drops on save.
 - Empty `phone` and `aboutMe` fields send `null` instead of `""` to avoid server-side fallback issues.
 
-### What's New (Release Highlights)
-Server-driven release highlights dialog shown once per version after deployment. Content is managed via the admin dashboard and delivered through `getInitialData`.
+### What's New & Event Promo Interstitials
+Server-driven launch modals delivered through `getInitialData?platform=web` and coordinated via a strict priority chain in `AppNavigation.kt`: **`WhatsNew > Passkey Promotion > Event Promo`** (at most one modal appears per session).
 
+#### What's New (`WhatsNewDialog.kt`)
 - **Data Flow**: `getInitialData?platform=web` returns `whatsNew: { version, title, items[] }` (or `null`). Deserialized into `WhatsNew` / `WhatsNewItem` models. Stored in `AppRepository._whatsNew` StateFlow.
 - **Gating**: Two conditions: (1) `featureFlags.whatsNew == true`, (2) `whatsNew != null && items.isNotEmpty() && localStorage seen version != whatsNew.version`.
 - **Dialog**: `WhatsNewDialog.kt` — Material3 `BasicAlertDialog` with sparkle header, title, scrollable items list (emoji + title + description), and "Got it!" dismiss button. AccentOrange theme.
 - **Seen Tracking**: `localStorage` key `wdw_whats_new_seen_version`. Written on both button dismiss and backdrop dismiss. Once marked, dialog won't re-show until the server version changes.
 - **No version guard needed**: Unlike mobile, web always serves the latest deployed code, so the version in `whatsNew` always matches.
-- **Source**: `WhatsNewDialog.kt`, integration in `AppNavigation.kt`.
+
+#### Event Promo (`EventPromoDialog.kt`)
+- **Data Flow**: `getInitialData?platform=web` returns nullable `eventPromo: EventPromo` (`eventId`, `heroImageUrl`, `tagline`, `ctaText`, `promoEndDate`, `eventName`, `eventDate`, `eventLocation`, `eventImageUrl`). Stored in `AppRepository.eventPromo` StateFlow.
+- **Gating**: Requires `featureFlags.eventPromo == true`, non-expired `promoEndDate`, user has not already RSVP'd to `eventId`, and no higher-priority modal (`WhatsNew` or `autoPasskeyPrompt`) is active.
+- **UI & Urgency**: Full-bleed hero image with gradient overlay, event details, urgency badge when ≤ 2 days remain, primary RSVP CTA navigating directly to the event, and "Maybe Later" dismiss.
+- **Seen Tracking**: Persisted in `localStorage` under `event_promo_seen_<eventId>` and `event_promo_urgency_seen_<eventId>`.
 
 
 ## 4. Technical Implementation Details
@@ -244,8 +273,8 @@ To ensure compatibility with various backend configurations, sensitive identifie
 For Firebase Functions v2 (e.g., Passkey Auth, Messaging), the application uses explicit Cloud Run URLs (e.g., `https://function-name-iktff5ztia-uc.a.run.app`) instead of the legacy `cloudfunctions.net` proxy. This ensures consistent routing for functions with project secrets and mitigates 404 errors during proxy propagation.
 
 ### API Performance Optimisations
-- **Batch Initial Data** (`getInitialData`): A single endpoint returns `members`, `events`, `episodes`, `wines`, `aboutItems`, `memberSpotlight` (array of `Member`), `featuredWines`, and `blogPosts` in one gzip-compressed response. Uses `Promise.all` for parallel Firestore reads. The web client calls this at startup (via `AppRepository.init`), falling back to individual endpoints on failure. Mobile clients still use individual endpoints until their next App Store release.
-- **Cold-Start Mitigation**: All core read endpoints (`getInitialData`, `fetchUserProfile`, `getMembers`, `getEvents`, `getWines`, `getEpisodes`, `getAboutItems`, `getMemberSpotlight`, `getFeaturedWines`) use `minInstances: 1` to keep one container warm.
+- **Batch Initial Data** (`getInitialData`): A single endpoint returns `members`, `events`, `episodes`, `wines`, `aboutItems`, `memberSpotlight` (array of `Member`), `featuredWines`, `blogPosts`, `featureFlags`, `whatsNew`, and `eventPromo` in one gzip-compressed response. Uses `Promise.all` for parallel Firestore reads. The web client calls this at startup (via `AppRepository.init`), falling back to individual endpoints on failure.
+- **Cold-Start Mitigation**: Only latency-critical endpoints — **`getInitialData`**, **`fetchUserProfile`**, and **`streamWebhook`** — use `minInstances: 1` to keep a warm container ready; individual fallback read endpoints scale to zero.
 - **Scheduled Spotlight Rotation**: `rotateSpotlightScheduled` runs daily at 9:05 AM ET via Cloud Scheduler. The `getMemberSpotlight` public endpoint is now strictly read-only (no side-effect writes). Selection logic in `spotlight.ts` uses ISO-week period keys with 30-day TTL.
 - **Gzip Compression**: A shared `sendCompressed()` helper gzips JSON payloads > 1KB when the client sends `Accept-Encoding: gzip`. Ktor auto-decompresses.
 - **Parallelised Reads**: `fetchUserProfile` reads `userProfiles`, `members`, and `users` collections in parallel via `Promise.all` (previously 3 sequential awaits).
@@ -277,20 +306,20 @@ Mobile compact layouts use the browser [Vibration API](https://developer.mozilla
 Uses `Material3WindowSizeClass` to adapt layouts between mobile (Compact) and desktop screens. The top navigation bar shows the user's profile picture (from `UserProfileData.profileImageUrl`) as a circular avatar instead of the generic account icon when logged in.
 
 ### Navigation
-Top-level navigation uses **Jetpack Navigation 3** (`NavDisplay` + `rememberNavBackStack`). Routes are defined as a `@Serializable sealed interface Route : NavKey`. A polymorphic `SerializersModule` registered in `SavedStateConfiguration` enables Nav3's saved-state serialization for all route subtypes on Wasm.
+Top-level navigation uses **Jetpack Navigation 3 (`1.2.0` Stable)** (`NavDisplay` + `rememberNavBackStack` + `rememberSaveableStateHolderNavEntryDecorator()`). Routes are defined as a `@Serializable sealed interface Route : NavKey`. A polymorphic `SerializersModule` registered in `SavedStateConfiguration` enables Nav3's saved-state serialization for all route subtypes on Wasm, while `rememberSaveableStateHolderNavEntryDecorator()` preserves per-route UI state across back-stack navigation.
 
 **Browser history integration** (custom JS interop via `kotlinx.browser`):
 - `LaunchedEffect(currentRoute)` pushes `window.history.pushState()` whenever the active route changes, keeping the URL hash (e.g. `#about`) in sync.
-- `LaunchedEffect(Unit)` reads the initial hash on first load to support bookmarked / deep-linked URLs. **Query parameters** on hash fragments (e.g. `#events?eventId=123`) are supported: `routeFromHash()` strips params before matching, and `extractHashParam()` extracts individual values. Currently used for event deep-linking.
+- Initial `window.location.hash` is captured synchronously on first load to support bookmarked / deep-linked URLs. **Query parameters** on hash fragments (`#events?eventId=123`, `#wines?wineId=456`, `#members?memberId=789`, `#blog?postId=abc`, `#podcasts?podcastId=xyz`) are supported: `routeFromHash()` strips params before matching, and `extractHashParam()` extracts individual values; each page cleans up consumed params via section-guarded `replaceState` on dispose.
 - `DisposableEffect(Unit)` attaches a `popstate` listener so the browser Back/Forward buttons update the back stack.
 
 > **Note**: Full browser address-bar integration (path-based URLs rather than hash fragments) is postponed to a future CMP release per JetBrains roadmap.
 
 On desktop, a horizontal `TopNavBar` shows all tabs. On compact/mobile screens, a hybrid pattern (matching the Android app) is used:
 - **Bottom bar** (`MobileBottomNavBar`): 5 primary tabs — Home, Podcasts, Gatherings, The Cellar, Bubbly Chat
-- **Hamburger drawer** (`NavDrawerContent`): secondary tabs — Members, Tasting Notes (labeled "More")
-- **Top bar**: ☰ hamburger + logo (40dp height) + profile avatar/login icon
-- Footer is hidden on compact screens (bottom bar replaces it)
+- **Hamburger drawer** (`NavDrawerContent`): secondary routes (`Route.About` / Our Story, Members, Tasting Notes), Contact Us, Privacy Policy, Theme Toggle, and Haptic Settings
+- **Top bar**: ☰ hamburger + logo (40dp height) + profile avatar/login icon (visible outside `Idle` as well)
+- Footer is hidden on compact screens (replaced by `CompactFooter` + bottom bar)
 
 **Wine-Themed Nav Labels** (desktop top nav):
 - About → **Our Story** | Blog → **Tasting Notes** | Events → **Gatherings**
@@ -309,7 +338,7 @@ A slim single-row 4-column dark-themed footer rendered below all desktop page co
 A `CompactFooter` strip is shown on mobile above the `MobileBottomNavBar`.
 
 ### Typography
-- **Welcome Headline** (`HomePage`): Rendered in **Cormorant Garamond** (Bold, 30sp) via `displayFontFamily()` in `Typography.kt`. Font files (`CormorantGaramond_Regular.ttf`, `CormorantGaramond_Bold.ttf`) are bundled in `commonMain/composeResources/font/`. Playfair Display files are also present as an alternative.
+- **Welcome Headline** (`HomePage`): Rendered in **Cormorant Garamond** (Bold, 30sp) via memoized `displayFontFamily()` in `Typography.kt`. Font files (`CormorantGaramond_Regular.ttf`, `CormorantGaramond_Bold.ttf`) are bundled in `commonMain/composeResources/font/` and preloaded at startup via Compose Multiplatform `preloadFont()` in `App.kt` to avoid web font swap flash.
 - **Subtitle + body**: System default sans-serif (intentional serif/sans pairing for premium feel).
 
 ### Contact Form (`ContactFormDialog.kt`)
@@ -317,7 +346,7 @@ A `BasicAlertDialog` modal triggered by clicking the email address in the footer
 - Fields: Name, reply-to email, message (multiline)
 - Inline field validation before submit
 - HTTP POST to `sendContactEmail` Cloud Function
-- **WASM JS interop pattern**: Uses `@JsFun` with callbacks (`onSuccess`/`onError`) + `suspendCancellableCoroutine` to bridge async JS fetch to Kotlin coroutines. `Promise<T>` cannot be used as a `@JsFun` return type in Kotlin/WASM 2.1; the callback pattern is the correct approach.
+- **WASM JS interop pattern**: Uses `@JsFun` with callbacks (`onSuccess`/`onError`) + `suspendCancellableCoroutine` to bridge async JS fetch to Kotlin coroutines (`Promise<T>` cannot be used directly as a `@JsFun` return type in Kotlin/Wasm `2.5.0`; the callback pattern avoids JS promise boxing issues).
 - Loading spinner during submit; success screen with `Icons.Default.CheckCircle` on completion
 
 ### Logo
@@ -333,14 +362,14 @@ All animation primitives live in `composables/AnimationUtils.kt` for consistent,
 | `shimmerBrush()` | Animated diagonal shimmer `Brush` for loading skeleton placeholders. |
 | `SlideInCard(delayMs)` | Right-to-left slide entrance (60dp offset → 0). Staggered delays on HomePage cards. |
 | `FadeInPage()` | Page-level alpha fade via `graphicsLayer`. Used on all 10 nav routes. |
-| `GridItemReveal(index)` | Bottom-up 40dp entrance for grid items with 60ms/index stagger (cap 360ms, 500ms EaseOut). Used on EventsPage. |
+| `GridItemReveal(index)` | Bottom-up 24dp entrance for grid items with staggered delay (max 150ms stagger, 300ms EaseOut). Used on EventsPage. |
 
 **Page-level highlights:**
 - **HomePage**: Typewriter hero text, post-title subtitle fade, 3-card staggered slide-in, inner carousel delayed 1800ms
 - **EventsPage**: Bottom-up staggered grid reveal, toggle color animation, gallery dot size animation
 - **WinePage / PodcastsPage**: Selection highlight `animateColorAsState`
-- **TopNavItem**: Active tab underline pulse + glow bloom (`InfiniteTransition`)
-- **All routes**: `FadeInPage` transition wrapper
+- **TopNavItem**: Active tab underline pulse + memoized glow bloom gated to `isHovered && isSelected` via `graphicsLayer`
+- **All routes**: `FadeInPage` transition wrapper (uses `graphicsLayer` alpha so `HtmlElementView` video players stay aligned)
 
 > **Note on dialog animations**: Compose Multiplatform's `Dialog` uses a browser-level popup whose backdrop cannot be animated via Compose. `DialogReveal` (available in `AnimationUtils.kt`) was evaluated but removed — the system animation and Compose animation conflict caused jarring results.
 
@@ -405,7 +434,10 @@ Top-level `@Composable` that uses `LocalWindowInfo.containerSize` + `LocalDensit
     - **Web Client**: Source of truth is `gradle.properties` → `appVersion`. A Gradle task (`generateBuildConfig`) auto-generates `BuildConfig.kt` with a `VERSION` constant at compile time. Displayed in the footer (desktop: Legal column, mobile: compact footer).
     - **Admin Dashboard**: Source of truth is `admin/package.json` → `"version"`. Injected at build time via Vite `define` → `__APP_VERSION__`. Displayed in sidebar footer, logged to console on mount.
     - **Bump Policy**: Versions are only bumped at deploy time, not on every commit. Git tags use `wdw-web@X.Y.Z` / `wdw-admin@X.Y.Z` prefixes.
-    - **Update Banner**: A `version.json` file (auto-generated from `gradle.properties` by the `generateVersionJson` Gradle task) is deployed alongside the app. An inline script in `index.html` polls this file on tab focus (throttled to once per 5 min) and every 2 hours. If the deployed version differs from the loaded version, a branded toast banner slides up from the bottom prompting the user to refresh. The banner injects into `document.body.shadowRoot` to be visible above the Compose/Skiko canvas. Firebase Hosting serves `version.json` with `Cache-Control: no-cache, no-store, must-revalidate`.
+    - **Update Banner**: A `version.json` file (auto-generated from `gradle.properties` by the `generateVersionJson` Gradle task) is deployed alongside the app. An inline script in `index.html` polls this file on tab focus (throttled to once per 5 min) and every 2 hours. If the deployed version differs from the loaded version (and hasn't already been dismissed via `dismissedVersion`), a branded toast banner slides up from the bottom prompting the user to refresh; dismissing one release still allows subsequent newer releases to prompt. The banner injects into `document.body.shadowRoot` to be visible above the Compose/Skiko canvas. Firebase Hosting serves `version.json` with `Cache-Control: no-cache, no-store, must-revalidate`.
+- **Testing & CI**:
+    - **Unit Tests (`wasmJsTest`)**: `ContractSerializationTest.kt` and `UtilsAndMathTest.kt` run in Karma `ChromeHeadlessNoSandbox` via `./gradlew :composeApp:wasmJsTest`.
+    - **GitHub Actions (`.github/workflows/ci.yml`)**: Runs on every push and pull request with JDK 17 + Gradle caching, enforcing `0` `!!` non-null assertions, `0` `GlobalScope` usages, `0` hardcoded Google API keys in tracked files, WasmJs main + test compilation, `:composeApp:wasmJsTest`, and `:composeApp:wasmJsBrowserProductionWebpack`.
 
 ---
 
@@ -616,10 +648,10 @@ Toggle via the 🔒/🔓 button in the admin dashboard.
 ## Onboarding Enforcement & Welcome System
 
 ### Overview
-A four-pillar system for onboarding new users, gated behind the `onboardingEnforcement` and `vinoWelcomePosts` feature flags.
+A four-pillar system for onboarding new users. Enforcement gating on the client is controlled by the `onboardingEnforcement` flag in `FeatureFlags.kt`; Vino welcome posts are controlled by the **server-only** `vinoWelcomePosts` flag (removed from client `FeatureFlags.kt`, ignored safely via `ignoreUnknownKeys = true`).
 
 ### Pillar 1 — Enforcement Gating
-When `onboardingEnforcement` is ON, users with incomplete profiles (missing `name`, `phone`, or `isVerified`) are blocked from:
+When `onboardingEnforcement` is ON, users with incomplete profiles (missing `name`, `email`, `phone`, or `isVerified`) are blocked from:
 
 | Surface | Behavior |
 |---------|----------|
@@ -671,7 +703,7 @@ A 7-step guided wizard shown to new users (where `isOnboardingComplete != true`)
 | `favoriteWines` | `List<String>?` | User-editable, comma-separated input |
 | `profileComplete` | `Boolean?` | Server-computed (name + phone + isVerified) |
 
-`isOnboardingComplete` is a **client-computed** property: `!name.isNullOrEmpty() && !phone.isNullOrEmpty() && isVerified == true`.
+`isOnboardingComplete` is a **client-computed** property: `!name.isNullOrBlank() && !email.isNullOrBlank() && !phone.isNullOrBlank() && isVerified == true`.
 
 ### Profile Edit UI
 `ProfileEditSection` now has two grouped sections:

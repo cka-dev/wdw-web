@@ -25,6 +25,11 @@ kotlin {
                     }
                 }
             }
+            testTask {
+                useKarma {
+                    useChromeHeadlessNoSandbox()
+                }
+            }
         }
         binaries.executable()
         compilerOptions {
@@ -77,6 +82,9 @@ kotlin {
         }
         wasmJsMain.dependencies {
             implementation(libs.kotlinx.browser)
+        }
+        wasmJsTest.dependencies {
+            implementation(libs.kotlin.test)
         }
     }
 }

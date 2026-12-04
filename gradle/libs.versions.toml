@@ -58,6 +58,9 @@ markdown-renderer-m3 = { module = "com.mikepenz:multiplatform-markdown-renderer-
 filekit-core = { module = "io.github.vinceglb:filekit-core", version.ref = "filekit" }
 filekit-compose = { module = "io.github.vinceglb:filekit-compose", version.ref = "filekit" }
 
+# Kotlin Test
+kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+
 # Emoji
 kodein-emoji-compose-m3 = { module = "org.kodein.emoji:emoji-compose-m3", version.ref = "kodein-emoji" }
 
