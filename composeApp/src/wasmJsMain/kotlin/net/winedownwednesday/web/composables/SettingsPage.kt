@@ -26,11 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,6 +57,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -69,11 +68,8 @@ import net.winedownwednesday.web.viewmodels.BlockedUserInfo
 import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.PasskeyInfo
 import net.winedownwednesday.web.composables.LocalFeatureFlags
-import androidx.compose.material.icons.filled.Computer
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PhoneIphone
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -81,8 +77,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 enum class SettingsCategory(val label: String, val icon: ImageVector) {
     NOTIFICATIONS("Notifications", Icons.Default.Notifications),
     SECURITY("Security", Icons.Default.Lock),
-    PRIVACY("Privacy & Moderation", Icons.Default.Shield),
-    DANGER_ZONE("Danger Zone", Icons.Default.DeleteForever)
+    PRIVACY("Privacy & Moderation", WdwIcons.Shield),
+    DANGER_ZONE("Danger Zone", WdwIcons.DeleteForever)
 }
 
 @Composable
@@ -157,7 +153,8 @@ fun SettingsPage(
                         style = MaterialTheme.typography.headlineMedium,
                         color = if (isDark) MaterialTheme.colorScheme.onBackground
                             else LightOnPrimaryContainer,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.semantics { heading() }
                     )
                 }
 
@@ -563,7 +560,7 @@ private fun SecuritySection(
                 ) {
                     Text("Password", color = Color.White, modifier = Modifier.width(80.dp))
                     Icon(
-                        if (hasPassword) Icons.Default.Check else Icons.Default.Cancel,
+                        if (hasPassword) Icons.Default.Check else WdwIcons.Cancel,
                         contentDescription = if (hasPassword) "Linked" else "Not linked",
                         tint = if (hasPassword) Color(0xFF4CAF50) else Color(0xFFFF5252),
                         modifier = Modifier.size(18.dp)
@@ -695,7 +692,7 @@ private fun SecuritySection(
                     ) {
                         Text("Passkey", color = Color.White, modifier = Modifier.width(80.dp))
                         Icon(
-                            if (hasPasskey) Icons.Default.Check else Icons.Default.Cancel,
+                            if (hasPasskey) Icons.Default.Check else WdwIcons.Cancel,
                             contentDescription = if (hasPasskey) "Registered" else "Not registered",
                             tint = if (hasPasskey) Color(0xFF4CAF50) else Color(0xFFFF5252),
                             modifier = Modifier.size(18.dp)
@@ -730,10 +727,10 @@ private fun SecuritySection(
 
 private fun platformIcon(platform: String): ImageVector =
     when (platform) {
-        "android" -> Icons.Default.PhoneAndroid
-        "ios" -> Icons.Default.PhoneIphone
-        "web" -> Icons.Default.Computer
-        else -> Icons.Default.Key
+        "android" -> WdwIcons.PhoneAndroid
+        "ios" -> WdwIcons.PhoneIphone
+        "web" -> WdwIcons.Computer
+        else -> WdwIcons.Key
     }
 
 @Composable

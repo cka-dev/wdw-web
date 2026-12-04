@@ -48,14 +48,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
-import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Notifications
@@ -109,7 +105,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle.Companion.Italic
@@ -1089,7 +1090,7 @@ fun ChannelSidebar(
                                             )
                                         }
                                         Icon(
-                                            Icons.Default.Block,
+                                            WdwIcons.Block,
                                             contentDescription = "Blocked",
                                             tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                                             modifier = Modifier.size(16.dp)
@@ -2020,7 +2021,7 @@ fun MessageBubble(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.AutoMirrored.Filled.Reply,
+                            WdwIcons.Reply,
                             contentDescription = "Reply",
                             tint = MaterialTheme.colorScheme.onSurface.copy(alpha = progress),
                             modifier = Modifier.size(16.dp * progress)
@@ -2537,6 +2538,10 @@ fun MessageBubble(
                                                                 )
                                                             } else Modifier
                                                         )
+                                                        .semantics {
+                                                            contentDescription = "Toggle $type reaction (${data.first})"
+                                                            role = Role.Button
+                                                        }
                                                         .clickable {
                                                             hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
                                                             onReaction(type)
@@ -2606,7 +2611,7 @@ fun MessageBubble(
                         val receiptIcon = if (message.readStatus == "read" ||
                             message.readStatus == "delivered"
                         ) {
-                            Icons.Default.DoneAll
+                            WdwIcons.DoneAll
                         } else {
                             Icons.Default.Done
                         }
@@ -2628,6 +2633,10 @@ fun MessageBubble(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontSize = 10.sp,
                             modifier = Modifier
+                                .semantics {
+                                    contentDescription = "Reply to message"
+                                    role = Role.Button
+                                }
                                 .clickable { onReply() }
                                 .padding(horizontal = 4.dp)
                         )
@@ -2635,6 +2644,10 @@ fun MessageBubble(
                             "\uD83D\uDE00",
                             fontSize = 14.sp,
                             modifier = Modifier
+                                .semantics {
+                                    contentDescription = "React to message"
+                                    role = Role.Button
+                                }
                                 .clickable {
                                     val wasOpen = isEmojiPickerOpen
                                     onToggleEmojiPicker()
@@ -2649,6 +2662,10 @@ fun MessageBubble(
                             "✏️",
                             fontSize = 14.sp,
                             modifier = Modifier
+                                .semantics {
+                                    contentDescription = "Edit message"
+                                    role = Role.Button
+                                }
                                 .clickable { onEdit() }
                                 .padding(horizontal = 2.dp)
                         )
@@ -2658,6 +2675,10 @@ fun MessageBubble(
                         Box(
                             modifier = Modifier
                                 .size(14.dp)
+                                .semantics {
+                                    contentDescription = "Delete message"
+                                    role = Role.Button
+                                }
                                 .clickable { onDelete() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -2678,6 +2699,10 @@ fun MessageBubble(
                             color = if (message.pinned) WdwOrange else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontSize = 14.sp,
                             modifier = Modifier
+                                .semantics {
+                                    contentDescription = if (message.pinned) "Unpin message" else "Pin message"
+                                    role = Role.Button
+                                }
                                 .clickable {
                                     if (message.pinned) onUnpin() else onPin()
                                 }
@@ -2692,6 +2717,10 @@ fun MessageBubble(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontSize = 14.sp,
                             modifier = Modifier
+                                .semantics {
+                                    contentDescription = "Forward message"
+                                    role = Role.Button
+                                }
                                 .clickable { onForward() }
                                 .padding(horizontal = 2.dp)
                         )
@@ -2705,6 +2734,10 @@ fun MessageBubble(
                             "🌐",
                             fontSize = 14.sp,
                             modifier = Modifier
+                                .semantics {
+                                    contentDescription = if (hasTranslation) "Hide translation" else "Translate message"
+                                    role = Role.Button
+                                }
                                 .clickable {
                                     if (hasTranslation) {
                                         aiLocal.onClearTranslation(message.id)
@@ -3459,7 +3492,7 @@ fun ReplyBanner(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            Icons.AutoMirrored.Filled.Reply,
+                            WdwIcons.Reply,
                             contentDescription = null,
                             tint = Color(0xFFFF7F33),
                             modifier = Modifier.size(14.dp)
@@ -3931,6 +3964,10 @@ fun MessageInput(
                     color = if (isGifPanelOpen) Color(0xFFFF7F33) else Color.Transparent,
                     shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
+                        .semantics {
+                            contentDescription = if (isGifPanelOpen) "Close GIF picker" else "Open GIF picker"
+                            role = Role.Button
+                        }
                         .clickable { onToggleGifPanel() }
                         .padding(horizontal = 4.dp)
                 ) {
@@ -4017,7 +4054,11 @@ fun MessageInput(
 
                 // Emoji picker toggle button
                 IconButton(
-                    onClick = { onToggleEmojiPicker() }
+                    onClick = { onToggleEmojiPicker() },
+                    modifier = Modifier.semantics {
+                        contentDescription = "Open emoji picker"
+                        role = Role.Button
+                    }
                 ) {
                     TextWithNotoImageEmoji(
                         "😊",
@@ -4040,7 +4081,12 @@ fun MessageInput(
                                 Color(0xFF9C6ADE).copy(alpha = 0.2f)
                             else Color(0xFF9C6ADE).copy(alpha = 0.1f),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.padding(horizontal = 2.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .semantics {
+                                    contentDescription = "AI rewrite options"
+                                    role = Role.Button
+                                }
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -5551,7 +5597,7 @@ fun UserProfilePopover(
                                     )
                                 } else {
                                     Icon(
-                                        Icons.Default.Block,
+                                        WdwIcons.Block,
                                         contentDescription = if (isBlocked) "Unblock" else "Block",
                                         tint = if (isBlocked) MaterialTheme.colorScheme.onSurface else Color(0xFFe54545),
                                         modifier = Modifier.size(14.dp)
@@ -5581,7 +5627,7 @@ fun UserProfilePopover(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    Icons.Default.Flag,
+                                    WdwIcons.Flag,
                                     contentDescription = "Report",
                                     tint = Color(0xFFFF7F33),
                                     modifier = Modifier.size(14.dp)

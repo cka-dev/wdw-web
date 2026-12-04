@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,10 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
 import kotlinx.browser.window
@@ -69,6 +67,7 @@ import kotlinx.serialization.modules.subclass
 import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.loadThemePreference
 import net.winedownwednesday.web.saveThemePreference
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
@@ -454,7 +453,7 @@ fun AppNavigation(
 
         val mainContent: @Composable () -> Unit = {
             Surface(modifier = Modifier.fillMaxSize()) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize().imePadding()) {
                     TopNavBar(
                         currentRoute        = currentRoute,
                         uiState             = uiState,
@@ -511,6 +510,14 @@ fun AppNavigation(
                     Box(modifier = Modifier.weight(1f)) {
                         NavDisplay(
                             backStack = backStack,
+                            entryDecorators = listOf(
+                                rememberSaveableStateHolderNavEntryDecorator()
+                            ),
+                            onBack = {
+                                if (backStack.size > 1) {
+                                    backStack.removeAt(backStack.lastIndex)
+                                }
+                            },
                             entryProvider = entryProvider {
                                 entry<Route.Home> {
                                     FadeInPage {
@@ -804,7 +811,7 @@ private fun PasskeyPromotionDialog(
                         }
                         else -> {
                             Icon(
-                                Icons.Default.Fingerprint,
+                                WdwIcons.Fingerprint,
                                 contentDescription = null,
                                 tint = WdwOrange,
                                 modifier = Modifier.size(34.dp),
@@ -854,17 +861,17 @@ private fun PasskeyPromotionDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         PasskeyBenefitRow(
-                            icon = Icons.Default.Speed,
+                            icon = WdwIcons.Speed,
                             title = "Faster",
                             desc = "Sign in with a quick fingerprint, face scan, or screen lock",
                         )
                         PasskeyBenefitRow(
-                            icon = Icons.Default.Shield,
+                            icon = WdwIcons.Shield,
                             title = "Safer",
                             desc = "Protected by your device — nothing to remember or type",
                         )
                         PasskeyBenefitRow(
-                            icon = Icons.Default.Devices,
+                            icon = WdwIcons.Devices,
                             title = "Works everywhere",
                             desc = "Synced across your devices via your Google or Apple account",
                         )

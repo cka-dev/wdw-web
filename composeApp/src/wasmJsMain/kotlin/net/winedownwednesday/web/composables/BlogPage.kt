@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ContentBlock
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
@@ -212,7 +214,7 @@ fun BlogPage(
                                 ) {
                                     androidx.compose.material3.Icon(
                                         imageVector =
-                                            Icons.Default.QrCode2,
+                                            WdwIcons.QrCode2,
                                         contentDescription =
                                             "Show QR code",
                                         tint = WdwOrange
@@ -254,7 +256,8 @@ fun BlogPage(
                                 style = MaterialTheme.typography.displayMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground,
-                                lineHeight = 48.sp
+                                lineHeight = 48.sp,
+                                modifier = Modifier.semantics { heading() }
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
@@ -364,7 +367,9 @@ fun BlogPage(
                                     text = "Tasting Notes",
                                     style = MaterialTheme.typography.displaySmall,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(bottom = 8.dp),
+                                    modifier = Modifier
+                                        .padding(bottom = 8.dp)
+                                        .semantics { heading() },
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(

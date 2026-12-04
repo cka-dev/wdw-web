@@ -151,8 +151,8 @@ fun SlideInCard(delayMs: Int = 0, content: @Composable () -> Unit) {
 }
 
 /**
- * Page-level fade: uses graphicsLayer alpha (NOT AnimatedVisibility) so that HtmlView
- * elements (YouTube iframes, etc.) remain correctly positioned during the fade.
+ * Page-level fade: uses graphicsLayer alpha (NOT AnimatedVisibility) so that HtmlElementView
+ * elements (embedded video/iframes, etc.) remain correctly positioned during the fade.
  * AnimatedVisibility's slideInVertically clips content which mispositions HTML elements.
  */
 @Composable

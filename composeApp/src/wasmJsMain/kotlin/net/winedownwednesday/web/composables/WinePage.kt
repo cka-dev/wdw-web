@@ -35,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -58,12 +57,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
 import net.winedownwednesday.web.data.Wine
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.WinePageViewModel
 import net.winedownwednesday.web.viewmodels.WineRecommendation
 import net.winedownwednesday.web.viewmodels.matchesQuery
@@ -286,7 +288,8 @@ fun WineDetail(
         Text(
             text = wine.name,
             style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() }
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -569,7 +572,7 @@ fun WineDetailContent(
             }
             IconButton(onClick = { showQrDialog = true }) {
                 Icon(
-                    imageVector = Icons.Default.QrCode2,
+                    imageVector = WdwIcons.QrCode2,
                     contentDescription = "Show QR code",
                     tint = WdwOrange
                 )
@@ -723,7 +726,9 @@ fun CompactScreenWinePage(
             Text(
                 text = "Our Favorites",
                 style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.padding(16.dp)
+                modifier = Modifier
+                    .padding(16.dp)
+                    .semantics { heading() }
             )
         }
 
@@ -838,7 +843,9 @@ fun LargeScreenWinePage(
                         text = "Our Favorite Wine List",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(16.dp)
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .semantics { heading() }
                     )
                     val wineListState = rememberLazyListState()
                     Box(modifier = Modifier.fillMaxSize()) {

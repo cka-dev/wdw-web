@@ -583,7 +583,7 @@ class AuthPageViewModel(
         viewModelScope.launch {
             try {
                 val permissionResultJsAny: JsAny? =
-                    FirebaseBridge.requestNotificationPermission().await<JsString?>()
+                    FirebaseBridge.requestNotificationPermission().await<JsAny?>()
                 val permissionResult = permissionResultJsAny?.unsafeCast<JsAny>()
 
                 if (permissionResult.toString() == "granted") {

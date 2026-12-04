@@ -22,8 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Check
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -440,7 +440,7 @@ fun ProfileReadSection(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.Cancel,
+                        imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Verified",
                         tint = Color(0xFFFF0000)
                     )
@@ -465,7 +465,7 @@ fun ProfileReadSection(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.Cancel,
+                        imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Member",
                         tint = Color(0xFFFF0000)
                     )
@@ -774,7 +774,7 @@ fun ProfileEditSection(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.Cancel,
+                        imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Verified",
                         tint = Color(0xFFFF0000)
                     )
@@ -821,7 +821,7 @@ fun ProfileEditSection(
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.Cancel,
+                        imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Member",
                         tint = Color(0xFFFF0000)
                     )

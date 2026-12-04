@@ -34,7 +34,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -58,6 +57,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +72,7 @@ import coil3.compose.AsyncImage
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.MemberSection
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import net.winedownwednesday.web.viewmodels.MembersPageViewModel
 import net.winedownwednesday.web.viewmodels.matchesQuery
@@ -530,6 +532,7 @@ private fun MemberDetailPane(
                     color     = MaterialTheme.colorScheme.onSurface,
                     maxLines  = 2,
                     overflow  = TextOverflow.Ellipsis,
+                    modifier  = Modifier.semantics { heading() },
                 )
                 if (member.isEmeritus) {
                     Surface(
@@ -585,7 +588,7 @@ private fun MemberDetailPane(
                     onClick = { showQrDialog = true }
                 ) {
                     Icon(
-                        imageVector = Icons.Default.QrCode2,
+                        imageVector = WdwIcons.QrCode2,
                         contentDescription = "Show QR code",
                         tint = WdwOrange
                     )
@@ -721,7 +724,9 @@ private fun MemberSectionHeader(title: String) {
         style    = MaterialTheme.typography.titleLarge,
         fontWeight = FontWeight.Bold,
         color    = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+        modifier = Modifier
+            .padding(top = 16.dp, bottom = 4.dp)
+            .semantics { heading() },
     )
 }
 

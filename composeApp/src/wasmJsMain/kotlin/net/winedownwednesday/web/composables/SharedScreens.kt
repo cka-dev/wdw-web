@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,22 +28,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.Icon
+import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Article
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Podcasts
-import androidx.compose.material.icons.filled.Policy
-import androidx.compose.material.icons.filled.WineBar
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -86,8 +78,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
-import net.winedownwednesday.web.getSafeAreaInsetBottom
-import net.winedownwednesday.web.isIOS
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import org.jetbrains.compose.resources.painterResource
 import wdw_web.composeapp.generated.resources.Res
@@ -229,23 +220,17 @@ fun TopNavBar(
                 }
             },
             title = {
-                val logoReady by remember { mutableStateOf(false) }.let { state ->
-                    LaunchedEffect(Unit) { delay(300); state.value = true }
-                    state
-                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Start,
                     modifier = Modifier.clickable { onNavigate(Route.Home) }
                 ) {
-                    if (logoReady) {
-                        Image(
-                            painter = painterResource(Res.drawable.wdw_new_logo),
-                            contentDescription = "Wine Down Wednesday Logo",
-                            modifier = Modifier.height(40.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
+                    Image(
+                        painter = painterResource(Res.drawable.wdw_new_logo),
+                        contentDescription = "Wine Down Wednesday Logo",
+                        modifier = Modifier.height(40.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Wine Down Wednesday",
                         fontWeight = FontWeight.Bold,
@@ -387,8 +372,8 @@ fun ThemeTogglePill(
                 pressedElevation = 10.dp
             )
         ) {
-            androidx.compose.material3.Icon(
-                imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+            Icon(
+                imageVector = if (isDarkTheme) WdwIcons.LightMode else WdwIcons.DarkMode,
                 contentDescription = if (isDarkTheme) "Switch to light mode" else "Switch to dark mode"
             )
         }
@@ -402,11 +387,11 @@ fun MobileBottomNavBar(
     onNavigate: (Route) -> Unit
 ) {
     val bottomTabs = listOf(
-        Triple("Home",         Icons.Default.Home,                  Route.Home),
-        Triple("Podcasts",     Icons.Default.Podcasts,              Route.Podcasts),
-        Triple("Gatherings",   Icons.Default.Event,                 Route.Events),
-        Triple("The Cellar",   Icons.Default.WineBar,               Route.Wines),
-        Triple("Bubbly Chat",  Icons.AutoMirrored.Filled.Chat,      Route.Messaging)
+        Triple("Home",         Icons.Default.Home,    Route.Home),
+        Triple("Podcasts",     WdwIcons.Podcasts,     Route.Podcasts),
+        Triple("Gatherings",   WdwIcons.Event,        Route.Events),
+        Triple("The Cellar",   WdwIcons.WineBar,      Route.Wines),
+        Triple("Bubbly Chat",  WdwIcons.Chat,         Route.Messaging)
     )
 
     val isDark = LocalIsDarkTheme.current
@@ -421,21 +406,12 @@ fun MobileBottomNavBar(
                 if (navBgBrush != null) m.background(navBgBrush)
                 else m.background(MaterialTheme.colorScheme.primary)
             }
+            .navigationBarsPadding()
     ) {
-        var safeAreaBottom by remember { mutableStateOf(0) }
-        LaunchedEffect(Unit) {
-            val inset = getSafeAreaInsetBottom()
-            // Chrome on iOS may report 0 even when a home indicator
-            // or browser toolbar is present. Use a sensible fallback.
-            safeAreaBottom = if (inset == 0 && isIOS()) 20 else inset
-        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    top = 8.dp,
-                    bottom = 8.dp + safeAreaBottom.dp
-                ),
+                .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -489,9 +465,9 @@ fun NavDrawerContent(
     }
 
     val drawerItems = listOf(
-        Triple("Our Story",     Icons.Default.Info,                Route.About),
-        Triple("Members",       Icons.Default.People,              Route.Members),
-        Triple("Tasting Notes", Icons.AutoMirrored.Filled.Article, Route.Blog)
+        Triple("Our Story",     Icons.Default.Info,  Route.About),
+        Triple("Members",       WdwIcons.People,     Route.Members),
+        Triple("Tasting Notes", WdwIcons.Article,    Route.Blog)
     )
 
     Column(
@@ -577,7 +553,7 @@ fun NavDrawerContent(
                 .padding(vertical = 12.dp, horizontal = 12.dp)
         ) {
             Icon(
-                imageVector = Icons.Default.Policy,
+                imageVector = WdwIcons.Policy,
                 contentDescription = "Privacy Policy",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(24.dp)
@@ -611,8 +587,8 @@ fun NavDrawerContent(
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyLarge
             )
-            androidx.compose.material3.Icon(
-                imageVector = if (isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
+            Icon(
+                imageVector = if (isDarkTheme) WdwIcons.DarkMode else WdwIcons.LightMode,
                 contentDescription = null,
                 tint = WdwOrange,
                 modifier = Modifier.size(22.dp)

@@ -51,8 +51,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,7 +64,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,15 +74,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.HtmlElementView
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import coil3.compose.rememberAsyncImagePainter
@@ -97,10 +99,7 @@ import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import kotlinx.dom.appendElement
-import net.winedownwednesday.web.HtmlView
 import net.winedownwednesday.web.vibrate
-import net.winedownwednesday.web.LocalLayerContainer
 import net.winedownwednesday.web.NanpVisualTransformation
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.MediaItem
@@ -108,6 +107,7 @@ import net.winedownwednesday.web.data.MediaType
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.ApiResult
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.utils.toDisplayString
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.utils.toEventLocalDate
@@ -116,6 +116,7 @@ import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
+import org.w3c.dom.HTMLVideoElement
 import wdw_web.composeapp.generated.resources.Res
 import wdw_web.composeapp.generated.resources.placeholder
 
@@ -207,7 +208,11 @@ fun EventsPage(
             Text(
                 text = "",
                 style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semantics {
+                    heading()
+                    contentDescription = if (showUpcoming) "Upcoming Events" else "Past Events"
+                }
             )
 
         val upcomingColor by animateColorAsState(
@@ -969,7 +974,7 @@ fun EventDetailContent(
                     onClick = { showQrDialog = true }
                 ) {
                     Icon(
-                        imageVector = Icons.Default.QrCode2,
+                        imageVector = WdwIcons.QrCode2,
                         contentDescription = "Show QR code",
                         tint = WdwOrange
                     )
@@ -1194,141 +1199,141 @@ fun GalleryViewer(
         onDispose { window.removeEventListener("keydown", listener) }
     }
 
-    val body = document.body ?: return
-    CompositionLocalProvider(LocalLayerContainer provides body) {
-        Dialog(onDismissRequest = onDismissRequest) {
-            Card {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                ) {
-                    // Main pager
-                    HorizontalPager(
-                        state = pagerState,
-                        pageSpacing = 16.dp,
-                        modifier = Modifier.fillMaxSize()
-                    ) { page ->
-                        val mediaItem = mediaItems[page]
-                        when {
-                            mediaItem.type == MediaType.IMAGE &&
-                                    !mediaItem.contentUrl.isNullOrEmpty() -> {
-                                AsyncImage(
-                                    model = mediaItem.contentUrl,
-                                    contentDescription = "Image ${mediaItem.contentUrl}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-
-                            mediaItem.type == MediaType.VIDEO &&
-                                    !mediaItem.contentUrl.isNullOrEmpty() -> {
-                                KmpVideoPlayer(mediaItem.contentUrl)
-                            }
-
-                            else -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Gray),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("Unable to load media", color = Color.White)
-                                }
-                            }
-                        }
-                    }
-
-                    // Image counter (e.g. "3 / 12")
-                    if (mediaItems.size > 1) {
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 16.dp)
-                        ) {
-                            Text(
-                                text = "${pagerState.currentPage + 1} / ${mediaItems.size}",
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+    Dialog(onDismissRequest = onDismissRequest) {
+        Card {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                // Main pager
+                HorizontalPager(
+                    state = pagerState,
+                    pageSpacing = 16.dp,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val mediaItem = mediaItems[page]
+                    when {
+                        mediaItem.type == MediaType.IMAGE &&
+                                !mediaItem.contentUrl.isNullOrEmpty() -> {
+                            AsyncImage(
+                                model = mediaItem.contentUrl,
+                                contentDescription = "Image ${mediaItem.contentUrl}",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
-                    }
 
-                    // Close button
-                    IconButton(
-                        onClick = onDismissRequest,
+                        mediaItem.type == MediaType.VIDEO &&
+                                !mediaItem.contentUrl.isNullOrEmpty() -> {
+                            KmpVideoPlayer(
+                                url = mediaItem.contentUrl,
+                                isVisible = pagerState.currentPage == page
+                            )
+                        }
+
+                        else -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Gray),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("Unable to load media", color = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                // Image counter (e.g. "3 / 12")
+                if (mediaItems.size > 1) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(16.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(top = 16.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = Color.White
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${mediaItems.size}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                         )
                     }
+                }
 
-                    // Previous arrow
-                    if (pagerState.currentPage > 0) {
-                        IconButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(pagerState.currentPage - 1)
-                                }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(8.dp)
-                                .background(
-                                    Color.Black.copy(alpha = 0.4f),
-                                    CircleShape
-                                )
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Previous",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
-
-                    // Next arrow
-                    if (pagerState.currentPage < mediaItems.size - 1) {
-                        IconButton(
-                            onClick = {
-                                coroutineScope.launch {
-                                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
-                                }
-                            },
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(8.dp)
-                                .background(
-                                    Color.Black.copy(alpha = 0.4f),
-                                    CircleShape
-                                )
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Next",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
-
-                    // Pager indicator
-                    CustomPagerIndicator(
-                        pagerState = pagerState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(16.dp)
+                // Close button
+                IconButton(
+                    onClick = onDismissRequest,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = Color.White
                     )
                 }
+
+                // Previous arrow
+                if (pagerState.currentPage > 0) {
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(8.dp)
+                            .background(
+                                Color.Black.copy(alpha = 0.4f),
+                                CircleShape
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+
+                // Next arrow
+                if (pagerState.currentPage < mediaItems.size - 1) {
+                    IconButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(8.dp)
+                            .background(
+                                Color.Black.copy(alpha = 0.4f),
+                                CircleShape
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+
+                // Pager indicator
+                CustomPagerIndicator(
+                    pagerState = pagerState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(16.dp)
+                )
             }
         }
     }
@@ -1401,28 +1406,47 @@ fun MediaItemThumbnail(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun KmpVideoPlayer(url: String) {
+fun KmpVideoPlayer(
+    url: String,
+    isVisible: Boolean = true,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 56.dp, vertical = 56.dp),
         contentAlignment = Alignment.Center
     ) {
-        HtmlView(
-            modifier = Modifier.fillMaxWidth().height(300.dp),
-            factory = {
-                val video = createElement("video")
-                video.setAttribute("controls", "")
-                video.setAttribute("preload", "auto")
-                video.setAttribute("data-setup", "{}")
-                video.appendElement("source") {
-                    setAttribute("src", url)
-                    setAttribute("type", "video/mp4")
+        if (isVisible) {
+            HtmlElementView(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(300.dp),
+                factory = {
+                    (document.createElement("video") as HTMLVideoElement).apply {
+                        controls = true
+                        preload = "metadata"
+                        style.width = "100%"
+                        style.height = "100%"
+                        style.objectFit = "contain"
+                        style.backgroundColor = "#000000"
+                        src = url
+                    }
+                },
+                update = { video ->
+                    if (video.src != url) {
+                        video.src = url
+                    }
+                },
+                onRelease = { video ->
+                    video.pause()
+                    video.removeAttribute("src")
+                    video.load()
                 }
-                video
-            }
-        )
+            )
+        }
     }
 }
 
@@ -1844,7 +1868,7 @@ fun CompactScreenReservationFields(
                         }
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Remove,
+                            imageVector = WdwIcons.Remove,
                             contentDescription = "Decrease guests count",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2086,7 +2110,7 @@ fun NonCompactReservationFields(
                     }
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Remove,
+                        imageVector = WdwIcons.Remove,
                         contentDescription = "Decrease guests count",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -7,7 +7,7 @@ import kotlinx.browser.document
 import net.winedownwednesday.web.di.appModule
 import org.koin.core.context.GlobalContext.startKoin
 
-private fun jsDismissSplash(): Unit = js("if (window.__wdwDismissSplash) { window.__wdwDismissSplash(); }")
+private fun jsDismissSplash(): Unit = js("{ if (window.__wdwDismissSplash) { window.__wdwDismissSplash(); } }")
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
@@ -17,7 +17,12 @@ fun main() {
     val mountApp = {
         val body = document.body
         if (body != null) {
-            ComposeViewport(body) {
+            ComposeViewport(
+                viewportContainer = body,
+                configure = {
+                    enableBrowserWindowInsets = true
+                }
+            ) {
                 LaunchedEffect(Unit) {
                     jsDismissSplash()
                 }

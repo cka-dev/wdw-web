@@ -14,12 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material.Icon
+import androidx.compose.material3.Icon
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.browser.window
-import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.painterResource
 import wdw_web.composeapp.generated.resources.Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917
 import wdw_web.composeapp.generated.resources.Google_Play_App
@@ -62,12 +60,6 @@ fun Footer(modifier: Modifier = Modifier) {
         ContactFormDialog(onDismiss = { showContactForm = false })
     }
 
-    var assetsReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(300)
-        assetsReady = true
-    }
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -92,25 +84,23 @@ fun Footer(modifier: Modifier = Modifier) {
             // ── Col 1 · Connect (social icons) ───────────────────────
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FooterLabel("Connect")
-                if (assetsReady) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(
-                            painter = painterResource(Res.drawable.ig_logo_96),
-                            contentDescription = "Instagram",
-                            tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clickable { window.open(INSTAGRAM_URL) }
-                        )
-                        Icon(
-                            painter = painterResource(Res.drawable.yt_logo_96),
-                            contentDescription = "YouTube",
-                            tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clickable { window.open(YOUTUBE_URL) }
-                        )
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(
+                        painter = painterResource(Res.drawable.ig_logo_96),
+                        contentDescription = "Instagram",
+                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable { window.open(INSTAGRAM_URL) }
+                    )
+                    Icon(
+                        painter = painterResource(Res.drawable.yt_logo_96),
+                        contentDescription = "YouTube",
+                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clickable { window.open(YOUTUBE_URL) }
+                    )
                 }
             }
 
@@ -140,31 +130,29 @@ fun Footer(modifier: Modifier = Modifier) {
             // ── Col 3 · Get our Apps ──────────────────────────────────
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FooterLabel("Get our Apps")
-                if (assetsReady) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Image(
-                            painter = painterResource(Res.drawable.Google_Play_App),
-                            contentDescription = "Get it on Google Play",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .height(34.dp)
-                                .widthIn(max = 105.dp)
-                                .clickable { window.open(PLAY_STORE_URL) }
-                        )
-                        Image(
-                            painter = painterResource(Res.drawable
-                                .Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917),
-                            contentDescription = "Download on the App Store",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .height(34.dp)
-                                .widthIn(max = 105.dp)
-                                .clickable { window.open(APP_STORE_URL) }
-                        )
-                    }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        painter = painterResource(Res.drawable.Google_Play_App),
+                        contentDescription = "Get it on Google Play",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .widthIn(max = 105.dp)
+                            .clickable { window.open(PLAY_STORE_URL) }
+                    )
+                    Image(
+                        painter = painterResource(Res.drawable
+                            .Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917),
+                        contentDescription = "Download on the App Store",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .height(34.dp)
+                            .widthIn(max = 105.dp)
+                            .clickable { window.open(APP_STORE_URL) }
+                    )
                 }
             }
 
@@ -210,11 +198,6 @@ fun CompactFooter(modifier: Modifier = Modifier) {
     if (showContactForm) {
         ContactFormDialog(onDismiss = { showContactForm = false })
     }
-    var badgesReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(300)
-        badgesReady = true
-    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -239,24 +222,22 @@ fun CompactFooter(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (badgesReady) {
-                    Icon(
-                        painter = painterResource(Res.drawable.ig_logo_96),
-                        contentDescription = "Instagram",
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clickable { window.open(INSTAGRAM_URL) }
-                    )
-                    Icon(
-                        painter = painterResource(Res.drawable.yt_logo_96),
-                        contentDescription = "YouTube",
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clickable { window.open(YOUTUBE_URL) }
-                    )
-                }
+                Icon(
+                    painter = painterResource(Res.drawable.ig_logo_96),
+                    contentDescription = "Instagram",
+                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { window.open(INSTAGRAM_URL) }
+                )
+                Icon(
+                    painter = painterResource(Res.drawable.yt_logo_96),
+                    contentDescription = "YouTube",
+                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { window.open(YOUTUBE_URL) }
+                )
                 Icon(
                     imageVector = androidx.compose.material.icons.Icons.Default.Email,
                     contentDescription = "Contact Us",
@@ -268,28 +249,26 @@ fun CompactFooter(modifier: Modifier = Modifier) {
             }
 
             // Store badges
-            if (badgesReady) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Image(
-                        painter = painterResource(Res.drawable.Google_Play_App),
-                        contentDescription = "Google Play",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .height(22.dp)
-                            .widthIn(max = 74.dp)
-                            .clickable { window.open(PLAY_STORE_URL) }
-                    )
-                    Image(
-                        painter = painterResource(Res.drawable
-                            .Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917),
-                        contentDescription = "App Store",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .height(22.dp)
-                            .widthIn(max = 74.dp)
-                            .clickable { window.open(APP_STORE_URL) }
-                    )
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Image(
+                    painter = painterResource(Res.drawable.Google_Play_App),
+                    contentDescription = "Google Play",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .height(22.dp)
+                        .widthIn(max = 74.dp)
+                        .clickable { window.open(PLAY_STORE_URL) }
+                )
+                Image(
+                    painter = painterResource(Res.drawable
+                        .Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917),
+                    contentDescription = "App Store",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .height(22.dp)
+                        .widthIn(max = 74.dp)
+                        .clickable { window.open(APP_STORE_URL) }
+                )
             }
 
             // Privacy Policy & version

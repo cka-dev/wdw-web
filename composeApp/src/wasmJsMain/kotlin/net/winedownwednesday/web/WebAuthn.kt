@@ -22,7 +22,7 @@ external object myWebAuthnBridge {
         residentKey: String?,
         requireResidentKey: Boolean?,
         userVerification: String?,
-    ): Promise<JsAny>
+    ): Promise<PublicKeyCredential>
 
     fun startAuthentication(
         challenge: String,
@@ -30,7 +30,7 @@ external object myWebAuthnBridge {
         timeout: Int,
         userVerification: String?,
         allowCredentialIds: String,
-    ): Promise<JsAny>
+    ): Promise<PublicKeyCredential>
 
     fun isSecureContext(): Boolean
 

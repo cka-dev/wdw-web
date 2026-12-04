@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
+import net.winedownwednesday.web.ui.icons.WdwIcons
 
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -277,7 +277,7 @@ fun QrCodeDialog(
                 }
             ) {
                 Icon(
-                    imageVector = Icons.Default.ContentCopy,
+                    imageVector = WdwIcons.ContentCopy,
                     contentDescription = null,
                     tint = WdwOrange,
                     modifier = Modifier.size(18.dp)
