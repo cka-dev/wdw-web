@@ -41,6 +41,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import net.winedownwednesday.web.vibrate
@@ -121,19 +123,11 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
         submitErr = ""
         scope.launch {
             try {
-                val nameEsc = name
-                    .replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                val emailEsc = email
-                    .replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                val msgEsc = message
-                    .replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                val json = """{"name":"$nameEsc","email":"$emailEsc","message":"$msgEsc"}"""
+                val json = buildJsonObject {
+                    put("name", name)
+                    put("email", email)
+                    put("message", message)
+                }.toString()
                 postContactForm(CloudFunctionUrls.SEND_CONTACT_EMAIL, json)
                 success = true
                 hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)

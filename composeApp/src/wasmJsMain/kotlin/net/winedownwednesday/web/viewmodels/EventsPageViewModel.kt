@@ -17,6 +17,7 @@ import net.winedownwednesday.web.AiBridgeExt
 import net.winedownwednesday.web.FirebaseBridge
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.models.RSVPRequest
+import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.data.network.CloudFunctionUrls
 import net.winedownwednesday.web.utils.toEventLocalDate
@@ -112,13 +113,13 @@ class EventsPageViewModel(
         _pendingEventId.value = null
     }
 
-    fun addRsvpToEvent(rsvp: RSVPRequest, onResult: (Boolean) -> Unit) {
+    fun addRsvpToEvent(rsvp: RSVPRequest, onResult: (ApiResult<Unit>) -> Unit) {
         viewModelScope.launch {
             try {
-                val success = repository.addRsvpToEvent(rsvp)
-                onResult(success)
+                val result = repository.addRsvpToEvent(rsvp)
+                onResult(result)
             } catch (_: Exception) {
-                onResult(false)
+                onResult(ApiResult.Error("Unable to submit RSVP. Please try again."))
             }
         }
     }
@@ -176,6 +177,11 @@ class EventsPageViewModel(
                 _isFetchingEventRecs.value = false
             }
         }
+    }
+
+    fun clearUserState() {
+        _vinoEventSuggestions.value = emptyList()
+        _isFetchingEventRecs.value = false
     }
 
     fun refresh(onComplete: () -> Unit) {

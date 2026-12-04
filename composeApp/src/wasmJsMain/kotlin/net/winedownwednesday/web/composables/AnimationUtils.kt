@@ -265,24 +265,24 @@ fun AnimatedScrimOverlay(
 
 /**
  * Bottom-up staggered reveal for grid items.
- * Each card rises from 40dp below with a stagger of 60ms per index (capped at 360ms).
- * Fade + translationY animate together over 500ms EaseOut.
+ * Each card rises subtly from 24dp below with a compact stagger (capped at 150ms).
+ * Fade + translationY animate together over 300ms EaseOut.
  * Usage: GridItemReveal(index = index) { YourCard(...) }
  */
 @Composable
 fun GridItemReveal(index: Int, animationKey: Any? = Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val delayMs = 120L + minOf((index * (index + 1) / 2) * 70L, 600L)
+    val delayMs = minOf(index * 25L, 150L)
     var appeared by remember(animationKey) { mutableStateOf(false) }
     LaunchedEffect(animationKey) {
         appeared = false   // reset on key change before stagger delay
-        delay(delayMs)
+        if (delayMs > 0L) delay(delayMs)
         appeared = true
     }
     val density = LocalDensity.current
-    val offsetPx = remember(density) { with(density) { 800.dp.toPx() } }
+    val offsetPx = remember(density) { with(density) { 24.dp.toPx() } }
     val progress by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(750, easing = EaseOut),
+        animationSpec = tween(300, easing = EaseOut),
         label        = "gridItemReveal"
     )
     Box(
@@ -470,37 +470,41 @@ fun MarqueeText(
         if (isOverflowing &&
             scrollState.value < scrollState.maxValue
         ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .matchParentSize()
-                    .width(fadeEdgeWidth)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                surfaceColor
+            Box(modifier = Modifier.matchParentSize()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(fadeEdgeWidth)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    surfaceColor
+                                )
                             )
                         )
-                    )
-            )
+                )
+            }
         }
         // Left edge fade (when scrolled past start)
         if (isOverflowing && scrollState.value > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .matchParentSize()
-                    .width(fadeEdgeWidth)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                surfaceColor,
-                                Color.Transparent
+            Box(modifier = Modifier.matchParentSize()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(fadeEdgeWidth)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    surfaceColor,
+                                    Color.Transparent
+                                )
                             )
                         )
-                    )
-            )
+                )
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ html, body {
     padding: 0;
     overflow: hidden;
     overscroll-behavior-y: contain;
+    background-color: #0B0708;
 }
 
 /*

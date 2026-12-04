@@ -20,6 +20,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -144,6 +148,47 @@ fun BlogPostContent(
                         modifier = Modifier.padding(vertical = 24.dp),
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
+                }
+                is ContentBlock.Code -> {
+                    val codeBody = block.code.ifBlank { block.text }
+                    if (codeBody.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                if (!block.language.isNullOrBlank()) {
+                                    Text(
+                                        text = block.language.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = WdwOrange,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(bottom = 8.dp)
+                                    )
+                                }
+                                Text(
+                                    text = codeBody,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                )
+                            }
+                        }
+                    }
+                }
+                is ContentBlock.Unknown -> {
+                    val fallbackText = block.text?.trim()
+                    if (!fallbackText.isNullOrEmpty()) {
+                        Text(
+                            text = fallbackText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
         }

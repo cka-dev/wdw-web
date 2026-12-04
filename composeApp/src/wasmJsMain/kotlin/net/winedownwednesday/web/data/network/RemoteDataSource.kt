@@ -44,7 +44,13 @@ import net.winedownwednesday.web.data.models.UserProfileRequest
 import net.winedownwednesday.web.data.models.VerifyAuthenticationRequest
 import net.winedownwednesday.web.data.models.PasskeysResponse
 import net.winedownwednesday.web.data.models.DeletePasskeyResponse
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 @JsFun("(msg) => console.error(msg)")
@@ -88,6 +94,23 @@ class RemoteDataSource (
         consoleError(
             "$TAG $endpoint failed: ${e.message}".toJsString()
         )
+    }
+
+    /**
+     * Safely extracts the first non-blank string value for [keys] from a JSON object body.
+     * Avoids crashing on mixed-type error payloads (arrays, numbers, booleans, nested objects).
+     */
+    private fun extractJsonField(body: String, vararg keys: String): String? {
+        return try {
+            val obj = JsonInstanceProvider.json.parseToJsonElement(body).jsonObject
+            for (key in keys) {
+                val value = obj[key]?.jsonPrimitive?.contentOrNull
+                if (!value.isNullOrBlank()) return value
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -143,7 +166,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getInitialData"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -159,7 +181,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getEpisodes"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -175,7 +196,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getBlogPosts"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -191,7 +211,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getAboutItems"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -207,7 +226,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getWines"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -223,7 +241,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getFeaturedWines"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -239,7 +256,6 @@ class RemoteDataSource (
             return client.get("$SERVER_URL/getMembers"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -255,7 +271,6 @@ class RemoteDataSource (
             client.get("$SERVER_URL/getEvents"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }.body()
@@ -271,7 +286,6 @@ class RemoteDataSource (
             val response = client.get("$SERVER_URL/getMemberSpotlight"){
                 act?.let { header(APP_CHECK_HEADER, it) }
                 headers {
-                    append(HttpHeaders.AccessControlAllowOrigin, "*")
                     append(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 }
             }
@@ -315,12 +329,7 @@ class RemoteDataSource (
                 setBody(RegistrationOptionsRequest(email))
             }
             if (!response.status.isSuccess()) {
-                val msg = try {
-                    kotlinx.serialization.json.Json
-                        .decodeFromString<Map<String, String>>(
-                            response.bodyAsText()
-                        )["error"]
-                } catch (_: Exception) { null }
+                val msg = extractJsonField(response.bodyAsText(), "error", "message")
                 ApiResult.Error(
                     msg ?: "Failed to generate registration options"
                 )
@@ -353,12 +362,7 @@ class RemoteDataSource (
                         " register a new account."
                     )
                 } else if (response.status == HttpStatusCode.Conflict) {
-                    val msg = try {
-                        kotlinx.serialization.json.Json
-                            .decodeFromString<Map<String, String>>(
-                                response.bodyAsText()
-                            )["message"]
-                    } catch (_: Exception) { null }
+                    val msg = extractJsonField(response.bodyAsText(), "message", "error")
                     ApiResult.Error(
                         msg ?: "This account does not have" +
                             " a passkey. Log in with your" +
@@ -391,13 +395,21 @@ class RemoteDataSource (
                 contentType(ContentType.Application.Json)
                 header("x-user-email", userEmail)
                 url { parameters.append("email", userEmail) }
-                setBody(UserProfileRequest(userEmail))
+                setBody(
+                    UserProfileRequest(
+                        email = userEmail,
+                        platform = "web",
+                        appVersion = BuildConfig.VERSION
+                    )
+                )
             }
             if (response.status.isSuccess()) {
-                val jsonString = response.bodyAsText()
+                val jsonString = response.bodyAsText().trim()
+                if (jsonString.isEmpty() || jsonString == "null") {
+                    return null
+                }
                 try {
-                    val profile = JsonInstanceProvider.json.decodeFromString<UserProfileData>(jsonString)
-                    profile
+                    JsonInstanceProvider.json.decodeFromString<UserProfileData>(jsonString)
                 } catch (parseError: Exception) {
                     logError("fetchUserProfile", parseError)
                     null
@@ -428,7 +440,7 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun addRsvpToEvent(rsvp: RSVPRequest): Boolean {
+    override suspend fun addRsvpToEvent(rsvp: RSVPRequest): ApiResult<Unit> {
         return try {
             val act = appCheckToken()
             val idToken = validIdToken()
@@ -440,10 +452,30 @@ class RemoteDataSource (
                 contentType(ContentType.Application.Json)
                 setBody(rsvp)
             }
-            response.status.isSuccess()
+            if (response.status.isSuccess()) {
+                ApiResult.Success(Unit)
+            } else {
+                val body = response.bodyAsText()
+                val code = extractJsonField(body, "code", "error")
+                val serverMsg = extractJsonField(body, "message", "error")
+                val friendlyMessage = serverMsg ?: when (code) {
+                    "GUEST_LIMIT_REACHED" ->
+                        "You've reached the 3-event guest limit. Please accept your membership invitation to continue attending."
+                    "MEMBERSHIP_PENDING" ->
+                        "Your membership invitation is pending. Please complete your membership to register for events."
+                    "PAST_EVENT" ->
+                        "This event has already taken place and is no longer accepting RSVPs."
+                    "RSVP_DEADLINE_PASSED" ->
+                        "The RSVP deadline for this event has passed."
+                    "profile_incomplete" ->
+                        "Please complete your profile and verify your email before RSVPing."
+                    else -> "Unable to submit RSVP. Please try again."
+                }
+                ApiResult.Error(message = friendlyMessage, code = code)
+            }
         } catch (e: Exception) {
             logError("addRsvpToEvent", e)
-            false
+            ApiResult.Error("Network error while submitting RSVP. Please try again.")
         }
     }
 
@@ -549,7 +581,7 @@ class RemoteDataSource (
                 setBody(buildJsonObject {
                     put(
                         "credential",
-                        kotlinx.serialization.json.Json
+                        JsonInstanceProvider.json
                             .encodeToJsonElement(
                                 RegistrationResponse
                                     .serializer(),
@@ -568,12 +600,7 @@ class RemoteDataSource (
                 val authResponse: FirebaseAuthResponse = response.body()
                 ApiResult.Success(authResponse)
             } else {
-                val errorMsg = try {
-                    kotlinx.serialization.json.Json
-                        .decodeFromString<Map<String, String>>(
-                            response.bodyAsText()
-                        )["error"]
-                } catch (_: Exception) { null }
+                val errorMsg = extractJsonField(response.bodyAsText(), "error", "message")
                 ApiResult.Error(
                     errorMsg ?: "Passkey registration failed"
                 )
@@ -687,12 +714,7 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 ApiResult.Success(Unit)
             } else {
-                val msg = try {
-                    JsonInstanceProvider.json
-                        .decodeFromString<Map<String, String>>(
-                            response.bodyAsText()
-                        )["error"]
-                } catch (_: Exception) { null }
+                val msg = extractJsonField(response.bodyAsText(), "error", "message")
                 ApiResult.Error(
                     msg ?: "Failed to update password. Please verify your current password and try again."
                 )
@@ -768,13 +790,14 @@ class RemoteDataSource (
         return try {
             val act = appCheckToken()
             val idToken = validIdToken() ?: return false
+            val targetKey = if (targetEmail.contains("@")) "targetEmail" else "targetUserId"
             val response: HttpResponse = client.post(
                 "https://blockuser-iktff5ztia-uc.a.run.app"
             ) {
                 act?.let { header(APP_CHECK_HEADER, it) }
                 header(HttpHeaders.Authorization, "Bearer $idToken")
                 contentType(ContentType.Application.Json)
-                setBody(mapOf("targetUserId" to targetEmail))
+                setBody(mapOf(targetKey to targetEmail))
             }
             response.status.isSuccess()
         } catch (e: Exception) {
@@ -787,13 +810,14 @@ class RemoteDataSource (
         return try {
             val act = appCheckToken()
             val idToken = validIdToken() ?: return false
+            val targetKey = if (targetEmail.contains("@")) "targetEmail" else "targetUserId"
             val response: HttpResponse = client.post(
                 "https://unblockuser-iktff5ztia-uc.a.run.app"
             ) {
                 act?.let { header(APP_CHECK_HEADER, it) }
                 header(HttpHeaders.Authorization, "Bearer $idToken")
                 contentType(ContentType.Application.Json)
-                setBody(mapOf("targetUserId" to targetEmail))
+                setBody(mapOf(targetKey to targetEmail))
             }
             response.status.isSuccess()
         } catch (e: Exception) {
@@ -810,6 +834,7 @@ class RemoteDataSource (
         return try {
             val act = appCheckToken()
             val idToken = validIdToken() ?: return false
+            val targetKey = if (targetEmail.contains("@")) "targetEmail" else "targetUserId"
             val response: HttpResponse = client.post(
                 "https://flaguser-iktff5ztia-uc.a.run.app"
             ) {
@@ -817,7 +842,7 @@ class RemoteDataSource (
                 header(HttpHeaders.Authorization, "Bearer $idToken")
                 contentType(ContentType.Application.Json)
                 setBody(mapOf(
-                    "targetUserId" to targetEmail,
+                    targetKey to targetEmail,
                     "reason" to (reason ?: ""),
                     "category" to category
                 ))
@@ -944,9 +969,9 @@ class RemoteDataSource (
                 header(HttpHeaders.Authorization, "Bearer $idToken")
             }
             if (response.status.isSuccess()) {
-                val text = response.bodyAsText()
+                val text = response.bodyAsText().trim()
                 if (text == "null" || text.isBlank()) null
-                else kotlinx.serialization.json.Json.decodeFromString(text)
+                else JsonInstanceProvider.json.decodeFromString(text)
             } else null
         } catch (e: Exception) {
             logError("getMyWineReview", e)
@@ -1010,13 +1035,7 @@ class RemoteDataSource (
         }
         if (!response.status.isSuccess()) {
             val body = response.bodyAsText()
-            // Try to extract the error message from JSON
-            val msg = try {
-                kotlinx.serialization.json.Json.decodeFromString<Map<String, String>>(body)["error"]
-            } catch (e: Exception) {
-                logError("flagWineReview/parse", e)
-                null
-            }
+            val msg = extractJsonField(body, "error", "message")
             throw Exception(msg ?: "Failed to flag review (${response.status.value})")
         }
         return true
@@ -1042,12 +1061,7 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 ApiResult.Success(response.body())
             } else {
-                val msg = try {
-                    kotlinx.serialization.json.Json
-                        .decodeFromString<Map<String, String>>(
-                            response.bodyAsText()
-                        )["error"]
-                } catch (_: Exception) { null }
+                val msg = extractJsonField(response.bodyAsText(), "error", "message")
                 ApiResult.Error(
                     msg ?: "Failed to fetch passkeys"
                 )
@@ -1079,12 +1093,7 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 ApiResult.Success(response.body())
             } else {
-                val msg = try {
-                    kotlinx.serialization.json.Json
-                        .decodeFromString<Map<String, String>>(
-                            response.bodyAsText()
-                        )["error"]
-                } catch (_: Exception) { null }
+                val msg = extractJsonField(response.bodyAsText(), "error", "message")
                 ApiResult.Error(
                     msg ?: "Failed to delete passkey"
                 )
@@ -1119,12 +1128,7 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 ApiResult.Success(Unit)
             } else {
-                val msg = try {
-                    kotlinx.serialization.json.Json
-                        .decodeFromString<Map<String, String>>(
-                            response.bodyAsText()
-                        )["error"]
-                } catch (_: Exception) { null }
+                val msg = extractJsonField(response.bodyAsText(), "error", "message")
                 ApiResult.Error(
                     msg ?: "Failed to rename passkey"
                 )
@@ -1139,5 +1143,5 @@ class RemoteDataSource (
 
 sealed class ApiResult<out T> {
     data class Success<out T>(val data: T) : ApiResult<T>()
-    data class Error(val message: String) : ApiResult<Nothing>()
+    data class Error(val message: String, val code: String? = null) : ApiResult<Nothing>()
 }

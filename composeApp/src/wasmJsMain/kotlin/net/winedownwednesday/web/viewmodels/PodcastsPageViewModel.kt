@@ -19,6 +19,13 @@ class PodcastsPageViewModel(
     private val _selectedEpisode = MutableStateFlow<Episode?>(null)
     val selectedEpisode = _selectedEpisode.asStateFlow()
 
+    /** Set when navigating via a shared deep link with podcastId query param. */
+    private val _pendingPodcastId = MutableStateFlow<Long?>(null)
+    val pendingPodcastId: StateFlow<Long?> = _pendingPodcastId.asStateFlow()
+
+    fun setPendingPodcastId(id: Long) { _pendingPodcastId.value = id }
+    fun clearPendingPodcastId() { _pendingPodcastId.value = null }
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
 

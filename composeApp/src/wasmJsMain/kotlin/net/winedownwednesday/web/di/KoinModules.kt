@@ -63,7 +63,7 @@ val provideBlogPageViewModel = module {
 }
 
 val provideMessagingViewModel = module {
-    single { MessagingViewModel(get()) }
+    single { MessagingViewModel(get(), get()) }
 }
 
 val appModule  =

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
@@ -34,6 +35,9 @@ class HomePageViewModel(
     private val _highlightedMembers = MutableStateFlow<List<Member>>(emptyList())
     val highlightedMembers = _highlightedMembers.asStateFlow()
 
+    private val _spotlightLoaded = MutableStateFlow(false)
+    val spotlightLoaded = _spotlightLoaded.asStateFlow()
+
     private val _campaignName = MutableStateFlow("Featured Wines")
     val campaignName = _campaignName.asStateFlow()
 
@@ -56,19 +60,34 @@ class HomePageViewModel(
         }
 
         viewModelScope.launch {
-            repository.featuredWinesResponse.collect { featured ->
+            combine(
+                repository.featuredWinesResponse,
+                repository.initialLoadComplete
+            ) { featured, initialDone ->
+                featured to initialDone
+            }.collect { (featured, initialDone) ->
                 if (featured != null) {
                     _featuredWines.value = featured.wines
                     _campaignName.value = featured.campaignName
                     _campaignDescription.value = featured.description
+                    _winesLoaded.value = true
+                } else if (initialDone) {
+                    _winesLoaded.value = true
                 }
-                _winesLoaded.value = true
             }
         }
 
         viewModelScope.launch {
-            repository.memberSpotlight.collect { members ->
+            combine(
+                repository.memberSpotlight,
+                repository.initialLoadComplete
+            ) { members, initialDone ->
+                members to initialDone
+            }.collect { (members, initialDone) ->
                 _highlightedMembers.value = members
+                if (members.isNotEmpty() || initialDone) {
+                    _spotlightLoaded.value = true
+                }
             }
         }
     }

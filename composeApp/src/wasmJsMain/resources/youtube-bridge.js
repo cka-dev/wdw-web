@@ -17,14 +17,15 @@ window.wdwYoutubeBridge = {
     showPlayer: function(videoId, left, top, width, height) {
         this.hidePlayer();
 
-        if (!videoId || videoId.trim() === '') {
-            console.warn("YoutubeBridge: showPlayer called with empty videoId");
+        const trimmedId = typeof videoId === 'string' ? videoId.trim() : '';
+        if (!/^[A-Za-z0-9_-]{11}$/.test(trimmedId)) {
+            console.warn("YoutubeBridge: showPlayer called with invalid videoId:", videoId);
             return;
         }
 
         const iframe = document.createElement('iframe');
         iframe.id    = 'wdw-youtube-player';
-        iframe.src   = 'https://www.youtube.com/embed/' + videoId +
+        iframe.src   = 'https://www.youtube.com/embed/' + encodeURIComponent(trimmedId) +
                        '?autoplay=0&rel=0&modestbranding=1';
         iframe.setAttribute('frameborder',     '0');
         iframe.setAttribute('allowfullscreen', 'true');

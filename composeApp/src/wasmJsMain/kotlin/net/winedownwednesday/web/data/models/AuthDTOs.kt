@@ -2,6 +2,7 @@ package net.winedownwednesday.web.data.models
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import net.winedownwednesday.web.BuildConfig
 
 @Serializable
 data class PublicKeyCredentialCreationOptions(
@@ -11,7 +12,7 @@ data class PublicKeyCredentialCreationOptions(
     val pubKeyCredParams: List<PubKeyCredParam>,
     val timeout: Int? = 60000,
     val excludeCredentials: List<Credential>? = emptyList(),
-    val authenticatorSelection: AuthenticatorSelectionCriteria,
+    val authenticatorSelection: AuthenticatorSelectionCriteria = AuthenticatorSelectionCriteria(),
     val attestation: String? = "none",
     val extensions: Map<String, String>? = null,
 ) {
@@ -99,7 +100,7 @@ data class AuthenticationResponse(
         val clientDataJSON: String,
         val authenticatorData: String,
         val signature: String,
-        val userHandle: String?,
+        val userHandle: String? = null,
     )
 }
 
@@ -157,4 +158,6 @@ data class ChangePasswordRequest(
 @Serializable
 data class UserProfileRequest(
     val email: String,
+    val platform: String = "web",
+    val appVersion: String = BuildConfig.VERSION,
 )

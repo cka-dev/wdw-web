@@ -250,11 +250,29 @@ fun WineDetail(
     val flagError by viewModel.flagError.collectAsState()
     var showWriteReview by rememberSaveable { mutableStateOf(false) }
 
+    // URL sync on wide-screen wine selection without clobbering newly navigated routes
+    DisposableEffect(wine.id) {
+        val hash = "#wines?wineId=${wine.id}"
+        kotlinx.browser.window.history.replaceState(
+            null?.toJsString(), "", hash
+        )
+        onDispose {
+            val cur = kotlinx.browser.window.location.hash
+            if (cur == "#wines" || cur.startsWith("#wines?")) {
+                kotlinx.browser.window.history.replaceState(
+                    null?.toJsString(), "", "#wines"
+                )
+            }
+        }
+    }
+
     // Close dialog when success
     val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsState()
-    if (reviewSubmitSuccess) {
-        showWriteReview = false
-        viewModel.clearReviewFeedback()
+    LaunchedEffect(reviewSubmitSuccess) {
+        if (reviewSubmitSuccess) {
+            showWriteReview = false
+            viewModel.clearReviewFeedback()
+        }
     }
 
     Column(
@@ -467,26 +485,31 @@ fun WineDetailContent(
     var shareConfirmation by remember { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
 
-    // URL sync: update hash while popup is open
+    val shareUrl = buildShareUrl("wine", wine.id.toString())
+
+    // URL sync while wine detail is open without clobbering newly navigated routes
     DisposableEffect(wine.id) {
         val hash = "#wines?wineId=${wine.id}"
-        kotlinx.browser.window.history.pushState(
+        kotlinx.browser.window.history.replaceState(
             null?.toJsString(), "", hash
         )
         onDispose {
-            kotlinx.browser.window.history.pushState(
-                null?.toJsString(), "", "#wines"
-            )
+            val cur = kotlinx.browser.window.location.hash
+            if (cur == "#wines" || cur.startsWith("#wines?")) {
+                kotlinx.browser.window.history.replaceState(
+                    null?.toJsString(), "", "#wines"
+                )
+            }
         }
     }
 
-    val shareUrl = buildShareUrl("wine", wine.id.toString())
-
     // Close dialog when success
     val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsState()
-    if (reviewSubmitSuccess) {
-        showWriteReview = false
-        viewModel.clearReviewFeedback()
+    LaunchedEffect(reviewSubmitSuccess) {
+        if (reviewSubmitSuccess) {
+            showWriteReview = false
+            viewModel.clearReviewFeedback()
+        }
     }
 
     Column(
@@ -661,7 +684,6 @@ fun CompactScreenWinePage(
     recPanelExpanded: Boolean = false,
     onRecPanelExpandedChange: (Boolean) -> Unit = {}
 ) {
-    var showDialog by rememberSaveable { mutableStateOf(false) }
     val searchQuery by viewModel.searchQuery.collectAsState()
 
     LazyColumn(
@@ -691,7 +713,6 @@ fun CompactScreenWinePage(
                         }
                         if (match != null) {
                             viewModel.setSelectedWine(match)
-                            showDialog = true
                         }
                     }
                 )
@@ -727,15 +748,17 @@ fun CompactScreenWinePage(
                 )
             }
         } else {
-            itemsIndexed(favoriteWines) { index, wine ->
-                GridItemReveal(index = index, animationKey = searchQuery) {
+            itemsIndexed(
+                items = favoriteWines,
+                key = { _, wine -> wine.id }
+            ) { index, wine ->
+                GridItemReveal(index = index) {
                     WineCard(
                         wine = wine,
                         isFavorite = true,
                         onClick = {
                             hapticVibrate(HapticDuration.TICK, HapticCategory.DIALOGS)
                             viewModel.setSelectedWine(wine)
-                            showDialog = true
                         }
                     )
                 }
@@ -743,20 +766,17 @@ fun CompactScreenWinePage(
         }
     }
 
-    if (showDialog) {
-        selectedWine?.let { wine ->
-            WineDetailPopup(
-                wine = wine,
-                viewModel = viewModel,
-                isLoggedIn = isLoggedIn,
-                userName = userName,
-                userEmail = userEmail,
-                onDismissRequest = { 
-                    showDialog = false 
-                    viewModel.clearSelectedWine()
-                }
-            )
-        }
+    selectedWine?.let { wine ->
+        WineDetailPopup(
+            wine = wine,
+            viewModel = viewModel,
+            isLoggedIn = isLoggedIn,
+            userName = userName,
+            userEmail = userEmail,
+            onDismissRequest = {
+                viewModel.clearSelectedWine()
+            }
+        )
     }
 }
 
@@ -981,6 +1001,7 @@ fun WineRecommendationPanel(
                         modifier = Modifier
                             .widthIn(max = 500.dp)
                             .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
                             .padding(vertical = 3.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onWineClick(rec.name) }
@@ -990,9 +1011,8 @@ fun WineRecommendationPanel(
                         Box(
                             modifier = Modifier
                                 .width(3.dp)
-                                .height(IntrinsicSize.Min)
-                                .background(WdwOrange)
                                 .fillMaxHeight()
+                                .background(WdwOrange)
                         )
                         Column(
                             modifier = Modifier.padding(

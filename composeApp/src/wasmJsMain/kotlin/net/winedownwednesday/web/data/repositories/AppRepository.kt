@@ -3,6 +3,9 @@ package net.winedownwednesday.web.data.repositories
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,6 +75,9 @@ class AppRepository (
     private val _profileData = MutableStateFlow<UserProfileData?>(null)
     val profileData: StateFlow<UserProfileData?> = _profileData.asStateFlow()
 
+    private val _initialLoadComplete = MutableStateFlow(false)
+    val initialLoadComplete: StateFlow<Boolean> = _initialLoadComplete.asStateFlow()
+
     init {
         repositoryScope.launch { refreshAll() }
     }
@@ -81,34 +87,42 @@ class AppRepository (
      * Called on app startup and on pull-to-refresh.
      */
     suspend fun refreshAll() {
-        // Primary: single batch call replaces 8 individual requests
-        val initialData = remoteDataSource.fetchInitialData()
-        if (initialData != null) {
-            _members.value = initialData.members
-            _events.value = initialData.events
-            _episodes.value = initialData.episodes
-            _wineList.value = initialData.wines
-            _aboutItems.value = initialData.aboutItems
-            _memberSpotlight.value = initialData.memberSpotlight
-            _featuredWinesResponse.value = initialData.featuredWines
-            _blogPosts.value =
-                if (initialData.blogPosts != null &&
-                    initialData.blogPosts.posts.isNotEmpty()
-                ) initialData.blogPosts.posts
-                else emptyList()
-            _featureFlags.value = initialData.featureFlags
-            _whatsNew.value = initialData.whatsNew
-            _eventPromo.value = initialData.eventPromo
-        } else {
-            // Fallback: individual calls if batch fails
-            fetchMembers()
-            fetchEvents()
-            fetchEpisodes()
-            fetchBlogPosts()
-            fetchAboutItems()
-            fetchWines()
-            fetchFeaturedWinesResponse()
-            fetchMemberSpotlight()
+        try {
+            // Primary: single batch call replaces 8 individual requests
+            val initialData = remoteDataSource.fetchInitialData()
+            if (initialData != null) {
+                _members.value = initialData.members
+                _events.value = initialData.events
+                _episodes.value = initialData.episodes
+                _wineList.value = initialData.wines
+                _aboutItems.value = initialData.aboutItems
+                _memberSpotlight.value = initialData.memberSpotlight
+                _featuredWinesResponse.value = initialData.featuredWines
+                _blogPosts.value =
+                    if (initialData.blogPosts != null &&
+                        initialData.blogPosts.posts.isNotEmpty()
+                    ) initialData.blogPosts.posts
+                    else emptyList()
+                _featureFlags.value = initialData.featureFlags
+                _whatsNew.value = initialData.whatsNew
+                _eventPromo.value = initialData.eventPromo
+            } else {
+                // Fallback: parallelize individual calls if batch fails
+                coroutineScope {
+                    awaitAll(
+                        async { fetchMembers() },
+                        async { fetchEvents() },
+                        async { fetchEpisodes() },
+                        async { fetchBlogPosts() },
+                        async { fetchAboutItems() },
+                        async { fetchWines() },
+                        async { fetchFeaturedWinesResponse() },
+                        async { fetchMemberSpotlight() }
+                    )
+                }
+            }
+        } finally {
+            _initialLoadComplete.value = true
         }
     }
 
@@ -209,7 +223,7 @@ class AppRepository (
         return remoteDataSource.updateProfile(userProfileData)
     }
 
-    suspend fun addRsvpToEvent(rsvp: RSVPRequest): Boolean {
+    suspend fun addRsvpToEvent(rsvp: RSVPRequest): ApiResult<Unit> {
         return remoteDataSource.addRsvpToEvent(rsvp)
     }
 

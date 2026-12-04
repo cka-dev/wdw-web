@@ -232,6 +232,16 @@ class WinePageViewModel(
         _reviewSubmitSuccess.value = false
     }
 
+    fun clearUserState() {
+        _myReviewForSelectedWine.value = null
+        _vinoRecommendations.value = emptyList()
+        _isFetchingRecs.value = false
+        _reviewSubmitError.value = null
+        _reviewSubmitSuccess.value = false
+        _flagError.value = null
+        _flagSuccess.value = false
+    }
+
     fun refresh(onComplete: () -> Unit) {
         viewModelScope.launch {
             repository.refreshAll()

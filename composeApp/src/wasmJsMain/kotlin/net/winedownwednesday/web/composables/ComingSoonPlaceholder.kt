@@ -66,7 +66,7 @@ fun ComingSoonPlaceholder(
         Text(
             text = "Coming Soon",
             style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+            color = WdwOrange,
             textAlign = TextAlign.Center,
         )
     }

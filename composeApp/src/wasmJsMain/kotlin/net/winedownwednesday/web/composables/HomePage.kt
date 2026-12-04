@@ -92,6 +92,7 @@ fun HomePage(
     val highlightedMembers by viewModel.highlightedMembers.collectAsState()
     val eventsLoaded by viewModel.eventsLoaded.collectAsState()
     val winesLoaded by viewModel.winesLoaded.collectAsState()
+    val spotlightLoaded by viewModel.spotlightLoaded.collectAsState()
     val campaignName by viewModel.campaignName.collectAsState()
     val campaignDescription by viewModel.campaignDescription.collectAsState()
 
@@ -235,7 +236,8 @@ fun HomePage(
                     SlideInCard(delayMs = 650) {
                         MemberSpotlightCard(
                             members = highlightedMembers,
-                            sizeInfo = sizeInfo
+                            sizeInfo = sizeInfo,
+                            isLoaded = spotlightLoaded
                         )
                     }
                 }
@@ -933,6 +935,7 @@ fun WineDetailsDialog(wine: Wine, isCompactScreen: Boolean, onDismiss: () -> Uni
 fun MemberSpotlightCard(
     members: List<Member>,
     sizeInfo: WindowSizeInfo,
+    isLoaded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var showDetailsMember by remember { mutableStateOf<Member?>(null) }
@@ -1015,12 +1018,20 @@ fun MemberSpotlightCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (members.isEmpty()) {
-                Column {
+                if (!isLoaded) {
+                    Column {
+                        Text(
+                            text = "Fetching featured member",
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                        LinearProgressBar()
+                    }
+                } else {
                     Text(
-                        text = "Fetching featured member",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        text = "Check back soon for our next featured member spotlight!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
-                    LinearProgressBar()
                 }
             } else {
                 val currentIndex = spotlightIndex.coerceIn(0, members.lastIndex)
@@ -1118,7 +1129,9 @@ private fun MemberDetailsDialog(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
             Column(
-                modifier = Modifier.padding(16.dp)
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
             ) {
                 AsyncImage(
                     model = member.profilePictureUrl,

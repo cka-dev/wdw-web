@@ -15,10 +15,10 @@ data class NotificationPreferences(
 
 @Serializable
 data class UserProfileData(
-    val name: String?,
-    val email: String?,
-    val phone: String?,
-    val aboutMe: String?,
+    val name: String? = null,
+    val email: String? = null,
+    val phone: String? = null,
+    val aboutMe: String? = null,
     // Client-local only: used to serialize the bitmap for upload.
     // The server never returns this field (always null after save).
     @Serializable(with = ImageBitmapSerializer::class)

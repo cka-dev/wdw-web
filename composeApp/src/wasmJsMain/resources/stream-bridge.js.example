@@ -13,68 +13,97 @@ window.wdwStreamBridge = {
     currentChannel: null,
     messageCallbacks: [],
     mentionAllEnabled: false,
+    _unsubscribe: null,
+    _opQueue: Promise.resolve(),
+
+    /**
+     * Serializes connectUser / disconnectUser operations to prevent
+     * overlapping Stream SDK lifecycle races.
+     */
+    _enqueueOp: function(fn) {
+        const run = this._opQueue.then(() => fn());
+        this._opQueue = run.catch(() => {});
+        return run;
+    },
+
+    _cleanupListener: function() {
+        if (!this._unsubscribe) return;
+        try {
+            if (typeof this._unsubscribe.unsubscribe === 'function') {
+                this._unsubscribe.unsubscribe();
+            } else if (typeof this._unsubscribe === 'function') {
+                this._unsubscribe();
+            }
+        } catch (err) {
+            console.warn("StreamBridge: Error unsubscribing listener:", err);
+        } finally {
+            this._unsubscribe = null;
+        }
+    },
 
     /**
      * Connects a user to Stream Chat
      */
-    connectUser: async function(apiKey, userToken, userId) {
-        // console.log("StreamBridge: connectUser called for:", userId);
-        try {
-            if (!window.StreamChat) {
-                // console.log("StreamBridge: Downloading Stream SDK...");
-                const module = await import("https://cdn.jsdelivr.net/npm/stream-chat@9.56.1/+esm");
-                window.StreamChat = module.StreamChat;
-            }
-
-            // Skip if already connected with the same user
-            if (this.initialized && this.client && this.client.userID === userId) {
-                // console.log("StreamBridge: Already connected as", userId, "— skipping reconnect");
-                return;
-            }
-
-            if (this.initialized && this.client) {
-                // console.log("StreamBridge: Disconnecting existing client...");
-                await this.client.disconnectUser();
-            }
-
-            this.client = window.StreamChat.getInstance(apiKey);
-            
-            // console.log("StreamBridge: Connecting user...");
-            await this.client.connectUser(
-                { id: userId },
-                userToken
-            );
-
-            // Set up listener for new messages and reactions
-            this.client.on((event) => {
-                const mappedEvent = {
-                    type: event.type,
-                    userId: event.user?.id || '',
-                    userName: event.user?.name || event.user?.id || '',
-                    channelId: event.cid ? event.cid.replace('messaging:', '') : '',
-                    parentId: event.message?.parent_id || null
-                };
-
-                if (event.type === 'message.new' || event.type === 'message.deleted' || event.type === 'message.updated') {
-                    // console.log("StreamBridge: Message event:", event.type);
-                    this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                } else if (event.type === 'message.read') {
-                    // console.log("StreamBridge: Read event:", event.type);
-                    this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                } else if (event.type === 'reaction.new' || event.type === 'reaction.deleted' || event.type === 'reaction.updated') {
-                    // console.log("StreamBridge: Reaction event:", event.type);
-                    this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                } else if (event.type === 'typing.start' || event.type === 'typing.stop') {
-                    this.messageCallbacks.forEach(cb => cb(mappedEvent));
+    connectUser: function(apiKey, userToken, userId) {
+        return this._enqueueOp(async () => {
+            try {
+                if (!window.StreamChat) {
+                    const module = await import("https://cdn.jsdelivr.net/npm/stream-chat@9.56.1/+esm");
+                    window.StreamChat = module.StreamChat;
                 }
-            });
 
-            this.initialized = true;
-            // console.log("StreamBridge: User connected successfully");
-        } catch (error) {
-            console.error("StreamBridge: Error in connectUser:", error);
-            throw error;
-        }
+                // Skip if already connected with the same user
+                if (this.initialized && this.client && this.client.userID === userId) {
+                    return;
+                }
+
+                if (this.client) {
+                    this._cleanupListener();
+                    try {
+                        await this.client.disconnectUser();
+                    } catch (discErr) {
+                        console.warn("StreamBridge: Error disconnecting previous client:", discErr);
+                    }
+                    this.client = null;
+                    this.currentChannel = null;
+                    this.initialized = false;
+                }
+
+                this.client = window.StreamChat.getInstance(apiKey);
+
+                await this.client.connectUser(
+                    { id: userId },
+                    userToken
+                );
+
+                // Clean up any previous listener before attaching a new one
+                this._cleanupListener();
+                this._unsubscribe = this.client.on((event) => {
+                    const mappedEvent = {
+                        type: event.type,
+                        userId: event.user?.id || '',
+                        userName: event.user?.name || event.user?.id || '',
+                        channelId: event.cid ? event.cid.replace('messaging:', '') : '',
+                        parentId: event.message?.parent_id || null
+                    };
+
+                    if (event.type === 'message.new' || event.type === 'message.deleted' || event.type === 'message.updated') {
+                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
+                    } else if (event.type === 'message.read') {
+                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
+                    } else if (event.type === 'reaction.new' || event.type === 'reaction.deleted' || event.type === 'reaction.updated') {
+                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
+                    } else if (event.type === 'typing.start' || event.type === 'typing.stop') {
+                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
+                    }
+                });
+
+                this.initialized = true;
+            } catch (error) {
+                console.error("StreamBridge: Error in connectUser:", error);
+                throw error;
+            }
+        });
     },
 
     /**
@@ -130,45 +159,69 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Helper to extract mentioned users from text by matching @username
-     * against members in the channel. Handles @all by expanding to all
-     * channel member IDs.
+     * Helper to extract mentioned users from text by matching @<displayName>
+     * or @<userId> longest-first (case-insensitive) against channel members.
+     * Handles @all when mentionAllEnabled is active.
      */
     _extractMentions: function(text, channel) {
-        if (!text || !channel || !channel.state.members) return [];
-        
-        // Find all strings starting with @ followed by word characters
-        const mentionMatches = text.match(/@(\w+[\w\s]*\w+|\w+)/g);
-        if (!mentionMatches) return [];
+        if (!text || !channel || !channel.state || !channel.state.members) return [];
 
-        const mentionedUserIds = [];
-        const members = Object.values(channel.state.members);
+        const members = Object.values(channel.state.members).filter(m => m && m.user);
+        if (members.length === 0) return [];
 
-        mentionMatches.forEach(match => {
-            const username = match.substring(1).toLowerCase().trim();
-
-            // @all — expand to every channel member (only when flag enabled)
-            if (username === 'all' && this.mentionAllEnabled) {
-                members.forEach(m => {
-                    if (m.user && !mentionedUserIds.includes(m.user_id)) {
-                        mentionedUserIds.push(m.user_id);
-                    }
-                });
-                return;
+        // Build candidate match keys (display name and user ID), sorted longest-first
+        const candidates = [];
+        members.forEach(m => {
+            const uid = m.user_id || m.user.id;
+            if (!uid) return;
+            const displayName = (m.user.name || '').trim();
+            if (displayName) {
+                candidates.push({ userId: uid, key: displayName.toLowerCase() });
             }
-
-            // Individual member match
-            const member = members.find(m => {
-                if (!m.user) return false;
-                const nameMatch = m.user.name && m.user.name.toLowerCase() === username;
-                const idMatch = m.user.id.toLowerCase() === username;
-                return nameMatch || idMatch;
-            });
-
-            if (member && !mentionedUserIds.includes(member.user_id)) {
-                mentionedUserIds.push(member.user_id);
+            const idKey = String(m.user.id || '').trim().toLowerCase();
+            if (idKey && idKey !== displayName.toLowerCase()) {
+                candidates.push({ userId: uid, key: idKey });
             }
         });
+        candidates.sort((a, b) => b.key.length - a.key.length);
+
+        const mentionedUserIds = [];
+        for (let i = 0; i < text.length; i++) {
+            if (text.charAt(i) !== '@') continue;
+            // Skip '@' embedded inside a word or email address
+            if (i > 0 && /[\w.]/.test(text.charAt(i - 1))) continue;
+
+            const after = text.substring(i + 1);
+            const afterLower = after.toLowerCase();
+
+            // @all — expand to every channel member (only when flag enabled)
+            if (this.mentionAllEnabled && afterLower.startsWith('all')) {
+                const boundary = after.charAt(3);
+                if (!boundary || !/[\w-]/.test(boundary)) {
+                    members.forEach(m => {
+                        const uid = m.user_id || m.user.id;
+                        if (uid && !mentionedUserIds.includes(uid)) {
+                            mentionedUserIds.push(uid);
+                        }
+                    });
+                    continue;
+                }
+            }
+
+            // Longest-first case-insensitive match against channel members
+            for (let c = 0; c < candidates.length; c++) {
+                const cand = candidates[c];
+                if (afterLower.startsWith(cand.key)) {
+                    const boundary = after.charAt(cand.key.length);
+                    if (!boundary || !/[\w]/.test(boundary)) {
+                        if (!mentionedUserIds.includes(cand.userId)) {
+                            mentionedUserIds.push(cand.userId);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
 
         return mentionedUserIds;
     },
@@ -281,7 +334,7 @@ window.wdwStreamBridge = {
             const channels = await this.client.queryChannels(filter, sort, {
                 watch: true,
                 presence: true,
-                limit: 10
+                limit: 30
             });
             
             return channels.map(c => this._mapChannelData(c));
@@ -666,27 +719,38 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Query users by a list of Stream user IDs
+     * Query users by a list of Stream user IDs.
+     * Falls back to raw ID entries when Stream client is not connected yet
+     * (e.g., Settings -> Blocked Users before Messaging opens).
      */
     queryUsersByIds: async function(userIdsCsv) {
-        if (!this.client || !userIdsCsv) return [];
+        if (!userIdsCsv) return [];
+        const userIds = userIdsCsv
+            .split(',')
+            .map(id => id.trim())
+            .filter(Boolean);
+        if (userIds.length === 0) return [];
+        const fallback = () => userIds.map(id => ({ id, name: id, image: '' }));
+        if (!this.client) return fallback();
         try {
-            const userIds = userIdsCsv.split(',').filter(id => id.trim());
-            if (userIds.length === 0) return [];
             const filter = { id: { $in: userIds } };
             const response = await this.client.queryUsers(
                 filter, { name: 1 }, { limit: userIds.length }
             );
-            return response.users
-                .filter(u => !u.id.startsWith('deleted-user-'))
-                .map(u => ({
-                    id: u.id,
-                    name: u.name || u.id,
-                    image: this._sanitizeImageUrl(u.image)
-                }));
+            const resolvedById = new Map();
+            (response.users || []).forEach(u => {
+                if (!u.id.startsWith('deleted-user-')) {
+                    resolvedById.set(u.id, {
+                        id: u.id,
+                        name: u.name || u.id,
+                        image: this._sanitizeImageUrl(u.image)
+                    });
+                }
+            });
+            return userIds.map(id => resolvedById.get(id) || { id, name: id, image: '' });
         } catch (error) {
             console.error("StreamBridge: Error querying users by IDs:", error);
-            return [];
+            return fallback();
         }
     },
 
@@ -924,48 +988,99 @@ window.wdwStreamBridge = {
     /**
      * Disconnects the current user
      */
-    disconnectUser: async function() {
-        // console.log("StreamBridge: disconnectUser called");
-        try {
-            if (this.client) {
-                await this.client.disconnectUser();
-                // console.log("StreamBridge: User disconnected");
+    disconnectUser: function() {
+        return this._enqueueOp(async () => {
+            try {
+                this._cleanupListener();
+                if (this.client) {
+                    await this.client.disconnectUser();
+                }
+            } catch (error) {
+                console.error("StreamBridge: Error in disconnectUser:", error);
+            } finally {
+                this._unsubscribe = null;
+                this.client = null;
+                this.currentChannel = null;
+                this.initialized = false;
+                this.messageCallbacks = [];
             }
-        } catch (error) {
-            console.error("StreamBridge: Error in disconnectUser:", error);
-        } finally {
-            this.client = null;
-            this.currentChannel = null;
-            this.initialized = false;
-            this.messageCallbacks = [];
-        }
+        });
     }
 };
 
-// console.log("StreamBridge: wdwStreamBridge defined on window");
-
-// Drag & Drop file helper
-window._dragDrop = { isDragging: false, droppedFile: null };
-window.setupDragDrop = function() {
+// Drag & Drop file helper (idempotent listener install with event callbacks)
+window._dragDrop = {
+    installed: false,
+    isDragging: false,
+    droppedFile: null,
+    dragDepth: 0,
+    onDragChange: null,
+    onFileDrop: null
+};
+window.setupDragDrop = function(onDragChange, onFileDrop) {
+    window._dragDrop.onDragChange = typeof onDragChange === 'function' ? onDragChange : null;
+    window._dragDrop.onFileDrop = typeof onFileDrop === 'function' ? onFileDrop : null;
+    if (window._dragDrop.installed) {
+        return;
+    }
+    window._dragDrop.installed = true;
+    document.body.addEventListener('dragenter', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        window._dragDrop.dragDepth++;
+        if (!window._dragDrop.isDragging) {
+            window._dragDrop.isDragging = true;
+            if (window._dragDrop.onDragChange) {
+                window._dragDrop.onDragChange(true);
+            }
+        }
+    });
     document.body.addEventListener('dragover', function(e) {
         e.preventDefault();
         e.stopPropagation();
-        window._dragDrop.isDragging = true;
+        if (!window._dragDrop.isDragging) {
+            window._dragDrop.isDragging = true;
+            if (window._dragDrop.onDragChange) {
+                window._dragDrop.onDragChange(true);
+            }
+        }
     });
     document.body.addEventListener('dragleave', function(e) {
         e.preventDefault();
         e.stopPropagation();
-        window._dragDrop.isDragging = false;
+        window._dragDrop.dragDepth = Math.max(0, window._dragDrop.dragDepth - 1);
+        if (window._dragDrop.dragDepth === 0 && window._dragDrop.isDragging) {
+            window._dragDrop.isDragging = false;
+            if (window._dragDrop.onDragChange) {
+                window._dragDrop.onDragChange(false);
+            }
+        }
     });
     document.body.addEventListener('drop', function(e) {
         e.preventDefault();
         e.stopPropagation();
-        window._dragDrop.isDragging = false;
+        window._dragDrop.dragDepth = 0;
+        if (window._dragDrop.isDragging) {
+            window._dragDrop.isDragging = false;
+            if (window._dragDrop.onDragChange) {
+                window._dragDrop.onDragChange(false);
+            }
+        }
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            window._dragDrop.droppedFile = e.dataTransfer.files[0];
+            var file = e.dataTransfer.files[0];
+            if (window._dragDrop.onFileDrop) {
+                window._dragDrop.onFileDrop(file);
+            } else {
+                window._dragDrop.droppedFile = file;
+            }
         }
     });
-    // console.log("DragDrop: handlers installed");
+};
+window.clearDragDropCallbacks = function() {
+    window._dragDrop.onDragChange = null;
+    window._dragDrop.onFileDrop = null;
+    window._dragDrop.dragDepth = 0;
+    window._dragDrop.isDragging = false;
 };
 window.isDraggingOver = function() { return window._dragDrop.isDragging; };
 window.getDroppedFile = function() {

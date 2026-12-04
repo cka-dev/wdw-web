@@ -120,9 +120,15 @@ external interface JsChannelMember : JsAny {
     val lastActive: String
 }
 
-// Drag & drop file helpers
+// Drag & drop file helpers (idempotent callback-driven API)
 @JsName("setupDragDrop")
-external fun setupDragDrop()
+external fun setupDragDrop(
+    onDragChange: (Boolean) -> Unit,
+    onFileDrop: (org.w3c.files.File) -> Unit
+)
+
+@JsName("clearDragDropCallbacks")
+external fun clearDragDropCallbacks()
 
 @JsName("isDraggingOver")
 external fun isDraggingOver(): JsBoolean

@@ -9,17 +9,17 @@ import kotlinx.serialization.json.JsonIgnoreUnknownKeys
 @JsonIgnoreUnknownKeys
 data class Event(
     val id: Long,                       // Long: Date.now() timestamps overflow Int
-    val name: String,
-    val date: String,
-    val time: String?,
-    val eventType: EventType,
-    val description: String,
-    val imageUrl: String,
-    val wineSelection: String?,
-    val wineSelector: String?,
-    val location: String,
-    val additionalInfo: String?,
-    val gallery: List<MediaItem>,
+    val name: String = "",
+    val date: String = "",
+    val time: String? = null,
+    val eventType: EventType = EventType.OTHER,
+    val description: String = "",
+    val imageUrl: String = "",
+    val wineSelection: String? = null,
+    val wineSelector: String? = null,
+    val location: String = "",
+    val additionalInfo: String? = null,
+    val gallery: List<MediaItem> = emptyList(),
     val rsvpDeadline: String? = null    // ISO date "YYYY-MM-DD"; null = no deadline
 )
 

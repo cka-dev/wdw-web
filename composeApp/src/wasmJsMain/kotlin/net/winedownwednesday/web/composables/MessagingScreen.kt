@@ -85,6 +85,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -93,6 +94,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,11 +136,9 @@ import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
-import net.winedownwednesday.web.getDroppedFile
-import net.winedownwednesday.web.isDraggingOver
+import net.winedownwednesday.web.clearDragDropCallbacks
 import net.winedownwednesday.web.setupDragDrop
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
-import org.kodein.emoji.compose.EmojiService
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
@@ -320,9 +320,6 @@ fun MessagingScreen(
         )
     }
 
-    // Initialize the emoji image service (loads Noto glyphs for Wasm)
-    remember { EmojiService.initialize() }
-
     LaunchedEffect(Unit) {
         viewModel.connectToChat()
         viewModel.fetchBlockedUsers()
@@ -431,7 +428,13 @@ fun MessagingScreen(
                             onDelete = { viewModel.deleteMessage(it) },
                             onCancelReply = { viewModel.setReplyingTo(null) },
                             onReaction = { messageId, type ->
-                                viewModel.addReaction(messageId, type)
+                                val existing = messages.find { it.id == messageId }
+                                    ?.let { parseReactions(it.reactions)[type] }
+                                if (existing?.second == true) {
+                                    viewModel.removeReaction(messageId, type)
+                                } else {
+                                    viewModel.addReaction(messageId, type)
+                                }
                             },
 
                             onEdit = { viewModel.setEditingMessage(it) },
@@ -785,10 +788,9 @@ fun ChannelSidebar(
                 // Bell icon for notifications toggle
                 IconButton(onClick = onEnableNotifications) {
                     Icon(
-                        if (notificationsEnabled) Icons.Default.Notifications
-                        else Icons.Default.Notifications,
+                        Icons.Default.Notifications,
                         contentDescription = if (notificationsEnabled) "Mute Notifications" else "Enable Notifications",
-                        tint = if (notificationsEnabled) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f) else WdwOrange
+                        tint = if (notificationsEnabled) WdwOrange else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                     )
                 }
 
@@ -882,7 +884,7 @@ fun ChannelSidebar(
                     contentPadding = PaddingValues(bottom = 80.dp)
                 ) {
                     if (groupChats.isNotEmpty()) {
-                        item {
+                        item(key = "header_communities", contentType = "header") {
                             Text(
                                 "COMMUNITIES",
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
@@ -895,7 +897,11 @@ fun ChannelSidebar(
                                 )
                             )
                         }
-                        items(groupChats) { channel ->
+                        items(
+                            items = groupChats,
+                            key = { "group_${it.id}" },
+                            contentType = { "channel" }
+                        ) { channel ->
                             ChannelItem(
                                 channel = channel,
                                 isSelected = channel.id == selectedChannelId,
@@ -905,7 +911,7 @@ fun ChannelSidebar(
                     }
 
                     if (unblockedDMs.isNotEmpty() || true) { // always show DMs section for Vino
-                        item {
+                        item(key = "header_dms", contentType = "header") {
                             Text(
                                 "DIRECT MESSAGES",
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
@@ -919,7 +925,7 @@ fun ChannelSidebar(
                             )
                         }
                         // Pinned Vino entry — always present
-                        item {
+                        item(key = "vino_pinned_dm", contentType = "vino_dm") {
                             val vinoDmSelected = channels
                                 .find { it.isDirectMessage && it.otherUserId == "vino-bot" }
                                 ?.id == selectedChannelId
@@ -930,11 +936,11 @@ fun ChannelSidebar(
                                     .clickable { onOpenVinoDm() },
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (vinoDmSelected)
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                        WdwOrange.copy(alpha = 0.16f)
                                     else MaterialTheme.colorScheme.surface
                                 ),
                                 border = if (vinoDmSelected) BorderStroke(
-                                    1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                    1.dp, WdwOrange.copy(alpha = 0.5f)
                                 ) else null,
                                 elevation = CardDefaults.cardElevation(0.dp)
                             ) {
@@ -991,7 +997,11 @@ fun ChannelSidebar(
                                 }
                             }
                         }
-                        items(unblockedDMs) { channel ->
+                        items(
+                            items = unblockedDMs,
+                            key = { "dm_${it.id}" },
+                            contentType = { "channel" }
+                        ) { channel ->
                             val flags = LocalFeatureFlags.current
                             ChannelItem(
                                 channel = channel,
@@ -1005,7 +1015,7 @@ fun ChannelSidebar(
                     }
 
                     if (blockedDMs.isNotEmpty()) {
-                        item {
+                        item(key = "header_blocked", contentType = "header") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1031,7 +1041,11 @@ fun ChannelSidebar(
                             }
                         }
                         if (blockedExpanded) {
-                            items(blockedDMs) { channel ->
+                            items(
+                                items = blockedDMs,
+                                key = { "blocked_${it.id}" },
+                                contentType = { "blocked_channel" }
+                            ) { channel ->
                                 // Gray out blocked channels
                                 Card(
                                     modifier = Modifier
@@ -1137,7 +1151,7 @@ fun ChannelItem(
                     modifier = Modifier
                         .width(3.dp)
                         .height(30.dp)
-                        .background(Color(0xFFFF7F33), RoundedCornerShape(1.5.dp))
+                        .background(Color.White, RoundedCornerShape(1.5.dp))
                 )
                 Spacer(modifier = Modifier.width(8.dp))
             } else {
@@ -1151,7 +1165,10 @@ fun ChannelItem(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
-                        .background(Color(0xFFFF7F33)),
+                        .background(
+                            if (isSelected) Color.White.copy(alpha = 0.25f)
+                            else WdwOrange
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     if (channel.image.isNotEmpty()) {
@@ -1175,7 +1192,10 @@ fun ChannelItem(
                         modifier = Modifier
                             .size(12.dp)
                             .align(Alignment.BottomEnd)
-                            .background(MaterialTheme.colorScheme.surface, CircleShape)
+                            .background(
+                                if (isSelected) WdwOrange else MaterialTheme.colorScheme.surface,
+                                CircleShape
+                            )
                             .padding(2.dp)
                             .background(Color(0xFF44b700), CircleShape)
                     )
@@ -1183,11 +1203,15 @@ fun ChannelItem(
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(channel.name, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                Text(
+                    channel.name,
+                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold
+                )
                 if (channelSubtitle != null) {
                     Text(
                         channelSubtitle,
-                        color = Color(0xFFFF7F33),
+                        color = if (isSelected) Color.White.copy(alpha = 0.9f) else WdwOrange,
                         fontSize = 10.sp
                     )
                 }
@@ -1197,15 +1221,19 @@ fun ChannelItem(
                 if (channel.lastMessage.isNotEmpty() && !isLastMsgBlocked) {
                     Text(
                         channel.lastMessage,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        color = if (isSelected) Color.White.copy(alpha = 0.85f)
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                         maxLines = 1,
                         fontSize = 12.sp
                     )
                 }
             }
             if (channel.unreadCount > 0) {
-                Badge(containerColor = Color(0xFFFF7F33)) {
-                    Text(channel.unreadCount.toString(), color = Color.White)
+                Badge(containerColor = if (isSelected) Color.White else WdwOrange) {
+                    Text(
+                        channel.unreadCount.toString(),
+                        color = if (isSelected) WdwOrange else Color.White
+                    )
                 }
             }
 
@@ -1325,24 +1353,32 @@ fun ChatArea(
     var channelMembers by
         remember { mutableStateOf<List<JsChannelMember>>(emptyList()) }
 
-    // Setup drag & drop and poll for state changes
+    val currentOnSendMessage by rememberUpdatedState(onSendMessage)
+
+    // Idempotent, callback-driven drag & drop (no polling loop or listener leak)
+    DisposableEffect(Unit) {
+        setupDragDrop(
+            onDragChange = { dragging -> isDragging = dragging },
+            onFileDrop = { droppedFile ->
+                currentOnSendMessage("", droppedFile)
+            }
+        )
+        onDispose {
+            isDragging = false
+            clearDragDropCallbacks()
+        }
+    }
+
+    // Fetch channel members for @mention autocomplete when channel changes
     LaunchedEffect(selectedChannelId) {
-        setupDragDrop()
-        // Fetch channel members for @mention autocomplete
-        selectedChannelId?.let { chId ->
-            StreamBridge.getChannelMembers(chId).then { members ->
+        val requestedChannelId = selectedChannelId
+        channelMembers = emptyList()
+        StreamBridge.getChannelMembers(requestedChannelId).then { members ->
+            if (requestedChannelId == selectedChannelId) {
                 channelMembers = (0 until members.length)
                     .mapNotNull { members[it] }
-                null
             }
-        }
-        while (true) {
-            isDragging = isDraggingOver().toBoolean()
-            val droppedFile = getDroppedFile()
-            if (droppedFile != null) {
-                onSendMessage("", droppedFile)
-            }
-            kotlinx.coroutines.delay(100)
+            null
         }
     }
 
@@ -1646,6 +1682,9 @@ fun ChatArea(
                     }
                     }
                 }
+                val lastVinoBotIndex = remember(filteredMessages) {
+                    filteredMessages.indexOfLast { it.userId == "vino-bot" }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -1653,8 +1692,18 @@ fun ChatArea(
                         .padding(horizontal = 16.dp),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
-                    itemsIndexed(filteredMessages) { index, message ->
-                        // Date separator: show when date changes from previous message
+                    itemsIndexed(
+                        items = filteredMessages,
+                        key = { _, message -> message.id },
+                        contentType = { _, message ->
+                            when {
+                                message.isDeleted -> "deleted"
+                                message.userId == "vino-bot" -> "vino"
+                                else -> "message"
+                            }
+                        }
+                    ) { index, message ->
+                        // Date separator: show when local date changes from previous message
                         val currentDate = extractDatePart(message.createdAt)
                         val previousDate =
                             if (index > 0) extractDatePart(filteredMessages[index - 1].createdAt) else null
@@ -1679,10 +1728,6 @@ fun ChatArea(
                             }
                         }
 
-                        // Determine if this is the last Vino message in the list
-                        val lastVinoBotIndex = filteredMessages.indexOfLast {
-                            it.userId == "vino-bot"
-                        }
                         MessageBubble(
                             message = message,
                             isMe = message.userId == currentUserId,
@@ -2480,14 +2525,24 @@ fun MessageBubble(
                                                 } else {
                                                     type
                                                 }
+                                                val isOwnReaction = data.second
                                                 Row(
                                                     modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .then(
+                                                            if (isOwnReaction) {
+                                                                Modifier.background(
+                                                                    if (isMe) Color.White.copy(alpha = 0.22f)
+                                                                    else WdwOrange.copy(alpha = 0.18f)
+                                                                )
+                                                            } else Modifier
+                                                        )
                                                         .clickable {
                                                             hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
                                                             onReaction(type)
                                                         }
                                                         .padding(
-                                                            horizontal = 2.dp,
+                                                            horizontal = 4.dp,
                                                             vertical = 2.dp
                                                         ),
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -2501,7 +2556,9 @@ fun MessageBubble(
                                                     Text(
                                                         "${data.first}",
                                                         fontSize = 11.sp,
-                                                        color = if (isMe) Color.White.copy(alpha = 0.7f)
+                                                        fontWeight = if (isOwnReaction) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (isMe) Color.White.copy(alpha = if (isOwnReaction) 1f else 0.7f)
+                                                        else if (isOwnReaction) WdwOrange
                                                         else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                                                     )
                                                 }
@@ -3260,41 +3317,38 @@ private external fun jsFormatLocalTime(isoString: String): String
 private external fun jsFormatSmartTime(isoString: String): String
 
 /**
- * Extracts the date portion (YYYY-MM-DD) from an ISO 8601 timestamp.
+ * Extracts the user's LOCAL date portion (YYYY-MM-DD) from an ISO 8601 timestamp.
  */
+@JsFun("""
+    (isoString) => {
+        const d = new Date(isoString);
+        if (isNaN(d.getTime())) return '';
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+""")
+private external fun jsExtractLocalDatePart(isoString: String): String
+
 private fun extractDatePart(isoString: String): String {
-    return isoString.substringBefore("T")
+    if (isoString.isBlank()) return ""
+    val localDate = jsExtractLocalDatePart(isoString)
+    return localDate.ifEmpty { isoString.substringBefore("T") }
 }
 
-// Top-level JS function to get today's date as YYYY-MM-DD
+// Top-level JS functions to get today's and yesterday's local dates as YYYY-MM-DD
 @JsFun("() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }")
 private external fun jsTodayDate(): String
 
+@JsFun("() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }")
+private external fun jsYesterdayDate(): String
+
 /**
- * Formats a date string (YYYY-MM-DD) as "Today", "Yesterday", or "Mon DD, YYYY".
+ * Formats a local date string (YYYY-MM-DD) as "Today", "Yesterday", or "Mon DD, YYYY".
  */
 private fun formatDateLabel(dateStr: String): String {
     return try {
         val today = jsTodayDate()
         if (dateStr == today) return "Today"
-
-        // Calculate yesterday
-        val todayParts = today.split("-")
-        if (todayParts.size == 3) {
-            val y = todayParts[0].toInt()
-            val m = todayParts[1].toInt()
-            val d = todayParts[2].toInt()
-            val yesterday = if (d > 1) {
-                "${todayParts[0]}-${todayParts[1]}-${
-                    (d - 1)
-                        .toString().padStart(2, '0')
-                }"
-            } else {
-                // Simplified: just compare the string from JS
-                ""
-            }
-            if (dateStr == yesterday) return "Yesterday"
-        }
+        if (dateStr == jsYesterdayDate()) return "Yesterday"
 
         // Format as "Mon DD, YYYY"
         val parts = dateStr.split("-")
@@ -4264,7 +4318,7 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
 
             LazyColumn {
                 filteredCategories.forEach { (category, emojis) ->
-                    item {
+                    item(key = "emoji_header_$category", contentType = "emoji_header") {
                         Text(
                             category,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
@@ -4273,7 +4327,7 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
                     }
-                    item {
+                    item(key = "emoji_grid_$category", contentType = "emoji_grid") {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -4671,7 +4725,11 @@ fun NewChatDialog(
                     val userListState = rememberLazyListState()
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(state = userListState) {
-                            items(searchResults) { user ->
+                            items(
+                                items = searchResults,
+                                key = { it.id },
+                                contentType = { "user" }
+                            ) { user ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -4743,10 +4801,18 @@ fun ThreadPanel(
 ) {
     var isThreadEmojiPickerOpen by remember { mutableStateOf(false) }
     var isThreadGifPanelOpen by remember { mutableStateOf(false) }
+    var threadLightboxUrl by remember { mutableStateOf<String?>(null) }
     val threadFlags = LocalFeatureFlags.current
     val closePickers = {
         isThreadEmojiPickerOpen = false
         isThreadGifPanelOpen = false
+    }
+
+    threadLightboxUrl?.let { imgUrl ->
+        ImageLightboxDialog(
+            imageUrl = imgUrl,
+            onDismiss = { threadLightboxUrl = null }
+        )
     }
 
     Card(
@@ -4826,8 +4892,15 @@ fun ThreadPanel(
                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
-                items(replies) { reply ->
+                items(
+                    items = replies,
+                    key = { it.id },
+                    contentType = { if (it.userId == currentUserId) "reply_me" else "reply_other" }
+                ) { reply ->
                     val isMe = reply.userId == currentUserId
+                    val replyAttachments = remember(reply.attachments) {
+                        parseAttachments(reply.attachments)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -4871,12 +4944,82 @@ fun ThreadPanel(
                                 color = if (isMe) WdwOrange else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Text(
-                                    reply.text,
-                                    color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (replyAttachments.isNotEmpty() && !reply.isDeleted) {
+                                        replyAttachments.forEach { attachment ->
+                                            if (attachment.type == "image" ||
+                                                attachment.type == "giphy" ||
+                                                (attachment.imageUrl.isNotEmpty() && attachment.title.isEmpty())
+                                            ) {
+                                                val imageSource = attachment.imageUrl.ifEmpty {
+                                                    attachment.thumbUrl
+                                                }
+                                                val isGif = imageSource.contains("tenor", ignoreCase = true) ||
+                                                    imageSource.endsWith(".gif", ignoreCase = true) ||
+                                                    attachment.type == "giphy"
+                                                if (imageSource.isNotEmpty()) {
+                                                    Box {
+                                                        AsyncImage(
+                                                            model = imageSource,
+                                                            contentDescription = if (isGif) "GIF" else "Attached Image",
+                                                            modifier = Modifier
+                                                                .widthIn(max = 220.dp)
+                                                                .heightIn(max = 180.dp)
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable { threadLightboxUrl = imageSource },
+                                                            contentScale = ContentScale.Fit
+                                                        )
+                                                        if (isGif) {
+                                                            Surface(
+                                                                color = Color.Black.copy(alpha = 0.7f),
+                                                                shape = RoundedCornerShape(4.dp),
+                                                                modifier = Modifier
+                                                                    .align(Alignment.BottomEnd)
+                                                                    .padding(4.dp)
+                                                                    .clickable { threadLightboxUrl = imageSource }
+                                                            ) {
+                                                                Text(
+                                                                    "GIF ▶",
+                                                                    color = Color.White,
+                                                                    fontSize = 9.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (reply.isDeleted) {
+                                        Text(
+                                            text = reply.text.ifEmpty { "This message was deleted." },
+                                            color = if (isMe) Color.White.copy(alpha = 0.65f)
+                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                            fontStyle = Italic,
+                                            fontSize = 13.sp
+                                        )
+                                    } else if (reply.text.isNotEmpty()) {
+                                        TextWithNotoImageEmoji(
+                                            text = reply.text,
+                                            color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                    if (replyAttachments.isNotEmpty() && !reply.isDeleted) {
+                                        replyAttachments.forEach { attachment ->
+                                            if (attachment.type == "file" && attachment.fileUrl.isNotEmpty()) {
+                                                FileAttachmentCard(attachment = attachment)
+                                            } else if (attachment.type == "og_scrape" || attachment.title.isNotEmpty()) {
+                                                LinkPreviewCard(attachment = attachment)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             Text(
                                 formatMessageTime(
@@ -4959,6 +5102,24 @@ fun GifSearchPanel(
     }
     var isLoading by remember { mutableStateOf(false) }
 
+    LaunchedEffect(searchQuery) {
+        val trimmed = searchQuery.trim()
+        if (trimmed.length < 2) {
+            gifResults = emptyList()
+            isLoading = false
+            return@LaunchedEffect
+        }
+        isLoading = true
+        kotlinx.coroutines.delay(300)
+        val requestedQuery = trimmed
+        searchGiphy(requestedQuery) { results ->
+            if (searchQuery.trim() == requestedQuery) {
+                gifResults = results
+                isLoading = false
+            }
+        }
+    }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
@@ -4989,13 +5150,6 @@ fun GifSearchPanel(
                 value = searchQuery,
                 onValueChange = { query ->
                     searchQuery = query
-                    if (query.length >= 2) {
-                        isLoading = true
-                        searchGiphy(query) { results ->
-                            gifResults = results
-                            isLoading = false
-                        }
-                    }
                 },
                 placeholder = { Text("Search GIFs...", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
@@ -5035,7 +5189,13 @@ fun GifSearchPanel(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     val cols = 3
-                    items((gifResults.size + cols - 1) / cols) { rowIndex ->
+                    items(
+                        count = (gifResults.size + cols - 1) / cols,
+                        key = { rowIndex ->
+                            "gif_row_${rowIndex}_${gifResults.getOrNull(rowIndex * cols)?.first.orEmpty()}"
+                        },
+                        contentType = { "gif_row" }
+                    ) { rowIndex ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -5144,11 +5304,9 @@ fun UserProfilePopover(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         if (isBlocked)
-                            "You will see their messages again and they will appear in the member" +
-                                    "directory."
+                            "You will see their messages again and they will appear in the member directory."
                         else
-                            "Their messages will be hidden and they won't appear in your member" +
-                                    "directory.",
+                            "Their messages will be hidden and they won't appear in your member directory.",
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                         fontSize = 13.sp
                     )
@@ -5252,13 +5410,14 @@ fun UserProfilePopover(
                     fontWeight = FontWeight.SemiBold
                 )
                 // Role badge
-                if (member != null) {
+                if (member != null && member.memberType != net.winedownwednesday.web.data.MembershipType.UNKNOWN) {
                     Spacer(Modifier.height(4.dp))
                     Surface(
                         color = when (member.memberType) {
                             net.winedownwednesday.web.data.MembershipType.LEADER -> Color(0xFFFF7F33)
                             net.winedownwednesday.web.data.MembershipType.MEMBER -> Color(0xFF4ea4e8)
-                            net.winedownwednesday.web.data.MembershipType.GUEST -> Color(0xFF666666)
+                            net.winedownwednesday.web.data.MembershipType.GUEST,
+                            net.winedownwednesday.web.data.MembershipType.UNKNOWN -> Color(0xFF666666)
                         },
                         shape = RoundedCornerShape(4.dp)
                     ) {
@@ -5719,7 +5878,11 @@ fun ForwardMessageDialog(
                 val forwardListState = rememberLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(state = forwardListState) {
-                        items(filteredChannels) { channel ->
+                        items(
+                            items = filteredChannels,
+                            key = { it.id },
+                            contentType = { "forward_channel" }
+                        ) { channel ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -5800,8 +5963,11 @@ fun ChannelInfoPanel(
             }
             Spacer(Modifier.height(8.dp))
             LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
-                items(members.size) { index ->
-                    val member = members[index]
+                items(
+                    items = members,
+                    key = { it.userId },
+                    contentType = { "channel_member" }
+                ) { member ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

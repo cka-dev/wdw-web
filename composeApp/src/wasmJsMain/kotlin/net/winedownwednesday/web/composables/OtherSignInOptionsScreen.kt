@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +46,26 @@ fun OtherSignInOptionsScreen(
     var isSignUp by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var passwordMismatchError by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var resetEmail by remember { mutableStateOf("") }
     var resetEmailSent by remember { mutableStateOf(false) }
 
     val email by viewModel.email.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
+
+    LaunchedEffect(uiState) {
+        when (uiState) {
+            is LoginUIState.Error -> {
+                hapticVibratePattern(HapticPattern.ERROR, HapticCategory.ALERTS)
+            }
+            is LoginUIState.Authenticated -> {
+                hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+                onLoginSuccess()
+            }
+            else -> Unit
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -140,11 +155,13 @@ fun OtherSignInOptionsScreen(
             onClick = {
                 if (isSignUp) {
                     if (password == confirmPassword) {
+                        passwordMismatchError = false
                         viewModel.registerWithEmailPassword(email, password)
                     } else {
-                        // Handle password mismatch
+                        passwordMismatchError = true
                     }
                 } else {
+                    passwordMismatchError = false
                     viewModel.signInWithEmailPassword(email, password)
                 }
             },
@@ -158,6 +175,14 @@ fun OtherSignInOptionsScreen(
             Text(if (isSignUp) "Sign Up" else "Sign In")
         }
 
+        if (passwordMismatchError) {
+            Text(
+                text = "Passwords do not match.",
+                color = Color.Red,
+                textAlign = TextAlign.Center
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.Center,
@@ -167,7 +192,10 @@ fun OtherSignInOptionsScreen(
                 text = if (isSignUp) "Already have an account?" else "Don't have an account?",
                 color = Color.LightGray
             )
-            TextButton(onClick = { isSignUp = !isSignUp }) {
+            TextButton(onClick = {
+                isSignUp = !isSignUp
+                passwordMismatchError = false
+            }) {
                 Text(if (isSignUp) "Sign In" else "Sign Up", color = Color(0xFF800020))
             }
         }
@@ -187,9 +215,6 @@ fun OtherSignInOptionsScreen(
             }
             is LoginUIState.Loading -> {
                 CircularProgressIndicator(color = Color(0xFF800020))
-            }
-            is LoginUIState.Authenticated -> {
-                onLoginSuccess()
             }
             else -> {}
         }

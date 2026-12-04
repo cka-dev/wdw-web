@@ -80,23 +80,25 @@ private external fun jsDaysUntil(endDate: String): Int
  * the promo for the given event.
  */
 fun isPromoSeen(eventId: Long): Boolean =
-    localStorage.getItem("$SEEN_PREFIX$eventId") != null
+    runCatching { localStorage.getItem("$SEEN_PREFIX$eventId") != null }.getOrDefault(false)
 
 /**
  * Returns true if the urgency re-show has already
  * been dismissed for the given event.
  */
 fun isPromoUrgencySeen(eventId: Long): Boolean =
-    localStorage.getItem("$URGENCY_PREFIX$eventId") != null
+    runCatching { localStorage.getItem("$URGENCY_PREFIX$eventId") != null }.getOrDefault(false)
 
 /**
  * Marks the promo as seen. If urgent, also marks
  * the urgency re-show as seen.
  */
 fun markPromoSeen(eventId: Long, isUrgent: Boolean) {
-    localStorage.setItem("$SEEN_PREFIX$eventId", "seen")
-    if (isUrgent) {
-        localStorage.setItem("$URGENCY_PREFIX$eventId", "seen")
+    runCatching {
+        localStorage.setItem("$SEEN_PREFIX$eventId", "seen")
+        if (isUrgent) {
+            localStorage.setItem("$URGENCY_PREFIX$eventId", "seen")
+        }
     }
 }
 

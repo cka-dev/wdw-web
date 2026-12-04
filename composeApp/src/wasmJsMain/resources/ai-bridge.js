@@ -48,18 +48,41 @@ window.wdwAiBridge = {
     },
 
     /**
-     * Prompts the on-device model.
+     * Prompts the on-device model using an isolated cloned session per task
+     * so prior prompts never pollute context or exhaust the token window.
      * @param {string} prompt The prompt text.
      * @returns {Promise<string|null>} The response, or null if unavailable.
      */
     _promptOnDevice: async function(prompt) {
-        const session = await this._getSession();
-        if (!session) return null;
+        const baseSession = await this._getSession();
+        if (!baseSession) return null;
+        let taskSession = null;
         try {
-            return await session.prompt(prompt);
+            if (typeof baseSession.clone === "function") {
+                taskSession = await baseSession.clone();
+            } else {
+                taskSession = await window.ai.languageModel.create();
+            }
+            return await taskSession.prompt(prompt);
         } catch (e) {
             console.warn("AiBridge: On-device prompt failed:", e);
+            // Reset base session if it was invalidated
+            if (this.session) {
+                try {
+                    if (typeof this.session.destroy === "function") {
+                        this.session.destroy();
+                    }
+                } catch (_) {}
+                this.session = null;
+            }
             return null;
+        } finally {
+            if (taskSession && taskSession !== baseSession &&
+                typeof taskSession.destroy === "function") {
+                try {
+                    taskSession.destroy();
+                } catch (_) {}
+            }
         }
     },
 

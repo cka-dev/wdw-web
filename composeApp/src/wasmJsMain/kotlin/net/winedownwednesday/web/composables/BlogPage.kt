@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -80,18 +81,19 @@ fun BlogPage(
         }
     }
 
-    // URL sync for selected post
+    // URL sync for selected post (uses replaceState & section guard)
     DisposableEffect(selectedPost?.id) {
         val post = selectedPost
         if (post != null) {
             val hash = "#blog?postId=${post.id}"
-            kotlinx.browser.window.history.pushState(
+            kotlinx.browser.window.history.replaceState(
                 null?.toJsString(), "", hash
             )
         }
         onDispose {
-            if (selectedPost == null) {
-                kotlinx.browser.window.history.pushState(
+            val cur = kotlinx.browser.window.location.hash
+            if (selectedPost == null && (cur == "#blog" || cur.startsWith("#blog?"))) {
+                kotlinx.browser.window.history.replaceState(
                     null?.toJsString(), "", "#blog"
                 )
             }
@@ -108,6 +110,7 @@ fun BlogPage(
                 is ContentBlock.Heading    -> block.text
                 is ContentBlock.Quote      -> block.text
                 is ContentBlock.ListBlock  -> block.items.joinToString(" ")
+                is ContentBlock.Code       -> block.code.ifBlank { block.text }
                 else -> ""
             }
         }.trim()
@@ -315,6 +318,7 @@ fun BlogPage(
                                      Row(
                                          modifier = Modifier
                                              .fillMaxWidth()
+                                             .height(IntrinsicSize.Min)
                                              .padding(bottom = 16.dp)
                                              .clip(RoundedCornerShape(8.dp))
                                              .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -474,7 +478,7 @@ fun BlogSummaryCard(post: BlogPost, onClick: () -> Unit) {
                     Text(
                         text = (post.publishedAt ?: post.createdAt).take(10),
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.LightGray
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                     )
                 }
             }

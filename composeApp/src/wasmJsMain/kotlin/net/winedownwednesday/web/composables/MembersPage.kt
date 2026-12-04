@@ -169,6 +169,13 @@ private fun MembersListDetailLayout(
     uiState:         LoginUIState,
     userProfileData: UserProfileData?,
 ) {
+    val memberInfoFlags = LocalFeatureFlags.current
+    val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
+        userProfileData?.isMember == true && uiState is LoginUIState.Authenticated
+    } else {
+        true
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val fullWidth = maxWidth
 
@@ -229,7 +236,7 @@ private fun MembersListDetailLayout(
                     ) {
                         memberSections.forEach { section ->
                             val filtered = section.members.filter {
-                                it.matchesQuery(searchQuery)
+                                it.matchesQuery(searchQuery, includeEmail = includeEmailInSearch)
                             }
                             if (filtered.isNotEmpty()) {
                                 item(
@@ -243,12 +250,11 @@ private fun MembersListDetailLayout(
                                     key   = { _, member -> member.id }
                                 ) { index, member ->
                                     GridItemReveal(
-                                        index        = index,
-                                        animationKey = searchQuery,
-                                        modifier     = Modifier.animateItem(
-                                            placementSpec = tween(800),
-                                            fadeInSpec    = tween(800),
-                                            fadeOutSpec   = tween(800),
+                                        index    = index,
+                                        modifier = Modifier.animateItem(
+                                            placementSpec = tween(300),
+                                            fadeInSpec    = tween(300),
+                                            fadeOutSpec   = tween(300),
                                         )
                                     ) {
                                         MemberCard(
@@ -309,6 +315,12 @@ private fun MembersGridLayout(
     userProfileData: UserProfileData?,
 ) {
     val gridState = rememberLazyGridState()
+    val memberInfoFlags = LocalFeatureFlags.current
+    val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
+        userProfileData?.isMember == true && uiState is LoginUIState.Authenticated
+    } else {
+        true
+    }
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         SearchBar(
             label         = "Search our members directory",
@@ -325,18 +337,27 @@ private fun MembersGridLayout(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 memberSections.forEach { section ->
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        MemberSectionHeader(section.title)
+                    val filtered = section.members.filter {
+                        it.matchesQuery(searchQuery, includeEmail = includeEmailInSearch)
                     }
-                    itemsIndexed(
-                        section.members.filter { it.matchesQuery(searchQuery) }
-                    ) { index, member ->
-                        GridItemReveal(index = index, animationKey = searchQuery) {
-                            MemberCard(
-                                member    = member,
-                                isSelected = false,
-                                onClick   = { onMemberClick(member) },
-                            )
+                    if (filtered.isNotEmpty()) {
+                        item(
+                            key = "header_${section.title}",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            MemberSectionHeader(section.title)
+                        }
+                        itemsIndexed(
+                            items = filtered,
+                            key = { _, member -> member.id }
+                        ) { index, member ->
+                            GridItemReveal(index = index) {
+                                MemberCard(
+                                    member    = member,
+                                    isSelected = false,
+                                    onClick   = { onMemberClick(member) },
+                                )
+                            }
                         }
                     }
                 }
@@ -465,16 +486,19 @@ private fun MemberDetailPane(
     var showQrDialog by remember { mutableStateOf(false) }
     val isAuthenticated = uiState is LoginUIState.Authenticated
 
-    // URL sync: update hash while detail is open
+    // URL sync: update hash while detail is open without clobbering newly navigated routes
     DisposableEffect(member.id) {
         val hash = "#members?memberId=${member.id}"
-        kotlinx.browser.window.history.pushState(
+        kotlinx.browser.window.history.replaceState(
             null?.toJsString(), "", hash
         )
         onDispose {
-            kotlinx.browser.window.history.pushState(
-                null?.toJsString(), "", "#members"
-            )
+            val cur = kotlinx.browser.window.location.hash
+            if (cur == "#members" || cur.startsWith("#members?")) {
+                kotlinx.browser.window.history.replaceState(
+                    null?.toJsString(), "", "#members"
+                )
+            }
         }
     }
 
@@ -736,7 +760,7 @@ fun MemberAvatar(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
-    var imageFailed by remember { mutableStateOf(false) }
+    var imageFailed by remember(imageUrl) { mutableStateOf(false) }
     val showInitials = imageUrl.isNullOrBlank() || imageFailed
 
     if (showInitials) {

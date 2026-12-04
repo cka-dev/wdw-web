@@ -50,7 +50,7 @@ interface ApiService {
 
     suspend fun updateProfile(profileData: UserProfileData): Boolean
 
-    suspend fun addRsvpToEvent(rsvp: RSVPRequest): Boolean
+    suspend fun addRsvpToEvent(rsvp: RSVPRequest): ApiResult<Unit>
 
     suspend fun cancelRsvp(eventId: Long, email: String): Boolean
 

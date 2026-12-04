@@ -60,6 +60,7 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
                         MembershipType.MEMBER -> newMembers.add(member)
                         MembershipType.GUEST -> newGuests.add(member)
                         MembershipType.LEADER -> newOrganizers.add(member)
+                        MembershipType.UNKNOWN -> Unit
                     }
                 }
             }
@@ -105,10 +106,10 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
     }
 }
 
-fun Member.matchesQuery(query: String): Boolean {
+fun Member.matchesQuery(query: String, includeEmail: Boolean = false): Boolean {
     if (query.isBlank()) return true
     val lowerQuery = query.lowercase()
     return name.lowercase().contains(lowerQuery) ||
             role.lowercase().contains(lowerQuery) ||
-            email.lowercase().contains(lowerQuery)
+            (includeEmail && email.lowercase().contains(lowerQuery))
 }

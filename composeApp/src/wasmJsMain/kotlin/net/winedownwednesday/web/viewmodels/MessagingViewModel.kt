@@ -14,10 +14,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import net.winedownwednesday.web.AiBridge
 import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.FirebaseBridge
@@ -34,7 +38,8 @@ import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.isNotificationPermissionGranted
 
 class MessagingViewModel(
-    private val appRepository: AppRepository
+    private val appRepository: AppRepository,
+    private val authViewModel: AuthPageViewModel
 ) : ViewModel() {
 
     private val _streamToken = MutableStateFlow<StreamTokenResponse?>(null)
@@ -84,6 +89,7 @@ class MessagingViewModel(
     // Throttle: prevent event-driven refreshes from hammering the API
     private var _lastRefreshTime: Long = 0L
     private var _connectJob: Job? = null
+    private var _loadMessagesJob: Job? = null
     private var _refreshJob: kotlinx.coroutines.Job? = null
     private var _pendingRefreshJob: Job? = null
     private var _pendingRefreshMessages: Boolean = false
@@ -210,11 +216,17 @@ class MessagingViewModel(
 
     fun selectChannel(channelId: String) {
         if (channelId.isBlank()) {
+            _loadMessagesJob?.cancel()
+            _loadMessagesJob = null
             _selectedChannelId.value = null
             _messages.value = emptyList()
             _messageSearchQuery.value = ""
+            dismissCatchUp()
             return
         }
+        // Snapshot unread count before loadMessages marks the channel as read
+        val unreadCount = _channels.value.find { it.id == channelId }?.unreadCount ?: 0
+
         // Clear AI state from previous channel
         clearSmartReplies()
         clearAllTranslations()
@@ -223,6 +235,7 @@ class MessagingViewModel(
         clearVinoCards()
 
         _selectedChannelId.value = channelId
+        setCatchUpAvailable(unreadCount)
         loadMessages(channelId)
     }
 
@@ -460,7 +473,8 @@ class MessagingViewModel(
     }
 
     private fun loadMessages(channelId: String) {
-        viewModelScope.launch {
+        _loadMessagesJob?.cancel()
+        _loadMessagesJob = viewModelScope.launch {
             loadMessagesInternal(channelId)
         }
     }
@@ -470,9 +484,12 @@ class MessagingViewModel(
      * needs to await completion before acting on the updated message list.
      */
     private suspend fun loadMessagesInternal(channelId: String) {
+        if (channelId != _selectedChannelId.value) return
         // Serve from cache immediately if available
         messageCache[channelId]?.let { cached ->
-            _messages.value = cached
+            if (channelId == _selectedChannelId.value) {
+                _messages.value = cached
+            }
         }
 
         // Then fetch fresh from network
@@ -483,16 +500,20 @@ class MessagingViewModel(
             for (i in 0 until jsMessages.length) {
                 jsMessages[i]?.let { list.add(it) }
             }
-            _messages.value = list
             messageCache[channelId] = list
+            // Guard against stale responses after rapid channel switching
+            if (channelId != _selectedChannelId.value) return
+            _messages.value = list
 
             // Mark channel as read since we are viewing it
             try {
                 StreamBridge.markRead(channelId).await<JsBoolean>()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // Ignore silent read receipt errors
             }
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
 
@@ -893,6 +914,8 @@ class MessagingViewModel(
     private fun resetLocalState() {
         _connectJob?.cancel()
         _connectJob = null
+        _loadMessagesJob?.cancel()
+        _loadMessagesJob = null
         _refreshJob?.cancel()
         _refreshJob = null
         _pendingRefreshJob?.cancel()
@@ -1000,53 +1023,72 @@ class MessagingViewModel(
                 _blockedUserProfiles.value = emptyList()
                 return@launch
             }
-            val csv = ids.joinToString(",")
-            val users = StreamBridge.queryUsersByIds(csv).await<JsArray<JsStreamUser>>()
-            val result = mutableListOf<JsStreamUser>()
-            for (i in 0 until users.length) {
-                users[i]?.let { result.add(it) }
+            try {
+                val csv = ids.joinToString(",")
+                val users = StreamBridge.queryUsersByIds(csv).await<JsArray<JsStreamUser>>()
+                val result = mutableListOf<JsStreamUser>()
+                for (i in 0 until users.length) {
+                    users[i]?.let { result.add(it) }
+                }
+                _blockedUserProfiles.value = result
+            } catch (_: Exception) {
+                _blockedUserProfiles.value = emptyList()
             }
-            _blockedUserProfiles.value = result
         }
     }
 
     fun fetchBlockedUsers() {
         viewModelScope.launch {
-            _blockedEmails.value = appRepository.getBlockedUsers()
+            try {
+                _blockedEmails.value = appRepository.getBlockedUsers()
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun blockUser(targetUserId: String, onComplete: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             _moderationLoading.value = true
-            val success = appRepository.blockUser(targetUserId)
-            if (success) {
-                _blockedEmails.update { it + targetUserId }
-                kotlinx.coroutines.delay(500)
-                _selectedChannelId.value?.let { loadMessages(it) }
-                showModerationFeedback("User blocked successfully.")
-            } else {
+            var success = false
+            try {
+                success = appRepository.blockUser(targetUserId)
+                if (success) {
+                    _blockedEmails.update { it + targetUserId }
+                    kotlinx.coroutines.delay(500)
+                    _selectedChannelId.value?.let { loadMessages(it) }
+                    showModerationFeedback("User blocked successfully.")
+                } else {
+                    showModerationFeedback("Failed to block user. Please try again.")
+                }
+            } catch (_: Exception) {
                 showModerationFeedback("Failed to block user. Please try again.")
+            } finally {
+                _moderationLoading.value = false
+                onComplete(success)
             }
-            _moderationLoading.value = false
-            onComplete(success)
         }
     }
 
     fun unblockUser(targetUserId: String, onComplete: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             _moderationLoading.value = true
-            val success = appRepository.unblockUser(targetUserId)
-            if (success) {
-                _blockedEmails.update { it - targetUserId }
-                kotlinx.coroutines.delay(500)
-                _selectedChannelId.value?.let { loadMessages(it) }
-                showModerationFeedback("User unblocked.")
-            } else {
+            var success = false
+            try {
+                success = appRepository.unblockUser(targetUserId)
+                if (success) {
+                    _blockedEmails.update { it - targetUserId }
+                    kotlinx.coroutines.delay(500)
+                    _selectedChannelId.value?.let { loadMessages(it) }
+                    showModerationFeedback("User unblocked.")
+                } else {
+                    showModerationFeedback("Failed to unblock user. Please try again.")
+                }
+            } catch (_: Exception) {
                 showModerationFeedback("Failed to unblock user. Please try again.")
+            } finally {
+                _moderationLoading.value = false
+                onComplete(success)
             }
-            _moderationLoading.value = false
-            onComplete(success)
         }
     }
 
@@ -1058,14 +1100,20 @@ class MessagingViewModel(
     ) {
         viewModelScope.launch {
             _moderationLoading.value = true
-            val success = appRepository.flagUser(targetUserId, reason, category)
-            _moderationLoading.value = false
-            if (success) {
-                showModerationFeedback("Report submitted. Thank you.")
-            } else {
+            var success = false
+            try {
+                success = appRepository.flagUser(targetUserId, reason, category)
+                if (success) {
+                    showModerationFeedback("Report submitted. Thank you.")
+                } else {
+                    showModerationFeedback("Failed to submit report. Please try again.")
+                }
+            } catch (_: Exception) {
                 showModerationFeedback("Failed to submit report. Please try again.")
+            } finally {
+                _moderationLoading.value = false
+                onComplete(success)
             }
-            onComplete(success)
         }
     }
 
@@ -1185,47 +1233,61 @@ class MessagingViewModel(
                     return@launch
                 }
 
+                val profile = authViewModel.profileData.value
+                val nameParts = (profile?.name ?: "").trim().split(" ", limit = 2)
+                val firstName = nameParts.getOrNull(0).orEmpty()
+                val lastName = nameParts.getOrNull(1).orEmpty()
+
                 val rsvp = net.winedownwednesday.web.data.models.RSVPRequest(
                     eventId = eventId,
-                    firstName = "",
-                    lastName = "",
+                    firstName = firstName,
+                    lastName = lastName,
                     email = userEmail,
-                    phoneNumber = "",
+                    phoneNumber = profile?.phone.orEmpty(),
                     allowUpdates = false,
                     guestsCount = guestsCount
                 )
                 val isUpdate = (_vinoActionsByMessageId.value[messageId]
                     as? VinoAction.RsvpPending)?.isUpdate ?: false
-                val success = appRepository.addRsvpToEvent(rsvp)
-                if (success) {
-                    dismissVinoRsvp(messageId)
-                    showModerationFeedback(
-                        if (isUpdate) "Guest count updated 🍷"
-                        else "You're registered! See you there 🍷"
-                    )
-                } else {
-                    showModerationFeedback(
-                        "Couldn't complete your RSVP. Try again or visit Gatherings."
-                    )
+                when (val result = appRepository.addRsvpToEvent(rsvp)) {
+                    is ApiResult.Success -> {
+                        if (profile != null) {
+                            authViewModel.saveRsvpInProfile(rsvp) { }
+                        } else {
+                            authViewModel.fetchProfile(userEmail)
+                        }
+                        dismissVinoRsvp(messageId)
+                        showModerationFeedback(
+                            if (isUpdate) "Guest count updated 🍷"
+                            else "You're registered! See you there 🍷"
+                        )
+                    }
+                    is ApiResult.Error -> {
+                        val feedback = when (result.code) {
+                            "GUEST_LIMIT_REACHED" ->
+                                "You’ve attended 3 events as a guest. " +
+                                "Accept your membership to continue RSVP’ing."
+                            "MEMBERSHIP_PENDING" ->
+                                "Your membership invitation is pending. " +
+                                "Complete it to RSVP."
+                            "PAST_EVENT" ->
+                                "This event has already taken place."
+                            "RSVP_DEADLINE_PASSED" ->
+                                "The RSVP deadline for this event has passed."
+                            "profile_incomplete" ->
+                                "Please complete your profile and verify your email to RSVP."
+                            else ->
+                                result.message.ifBlank {
+                                    "Couldn't complete your RSVP. Try again or visit Gatherings."
+                                }
+                        }
+                        showModerationFeedback(feedback)
+                    }
                 }
             } catch (e: Exception) {
-                val msg = e.message ?: ""
-                when {
-                    msg.contains("GUEST_LIMIT") ->
-                        showModerationFeedback(
-                            "You’ve attended 3 events as a guest. " +
-                            "Accept your membership to continue RSVP’ing."
-                        )
-                    msg.contains("MEMBERSHIP_PENDING") ->
-                        showModerationFeedback(
-                            "Your membership invitation is pending. " +
-                            "Complete it to RSVP."
-                        )
-                    else ->
-                        showModerationFeedback(
-                            "RSVP failed — please try again. 🍷"
-                        )
-                }
+                showModerationFeedback(
+                    e.message?.takeIf { it.isNotBlank() } ?: "RSVP failed — please try again. 🍷"
+                )
             } finally {
                 _vinoRsvpLoading.update { it - messageId }
             }
@@ -1273,12 +1335,14 @@ class MessagingViewModel(
                     // Snapshot last 10 messages the client already has — sent to server
                     // so context detection never needs a second Stream API call.
                     val recentMsgs = _messages.value.takeLast(10)
-                    val historyArray = recentMsgs.map { msg ->
-                        val name = msg.userName.replace("\"", "").replace("\n", " ")
-                        val text = msg.text.replace("\"", "").replace("\n", " ")
-                        "{\"name\":\"$name\",\"text\":\"$text\"}"
-                    }
-                    val recentHistoryJson = "[${historyArray.joinToString(",")}]"
+                    val recentHistoryJson = buildJsonArray {
+                        recentMsgs.forEach { msg ->
+                            addJsonObject {
+                                put("name", msg.userName)
+                                put("text", msg.text)
+                            }
+                        }
+                    }.toString()
 
                     val rawResponse = AiBridge.chatWithBot(
                         channelId = cid,
@@ -1422,18 +1486,24 @@ class MessagingViewModel(
                 val msgs = _messages.value.takeLast(5)
                 if (msgs.isEmpty()) return@launch
 
-                val contextArray = msgs.map { msg ->
-                    "{\"name\":\"${msg.userName.replace("\"", "")}\"," +
-                        "\"text\":\"${msg.text.replace("\"", "").replace("\n", " ")}\"}"
-                }
-                // Inject last Vino topic so smart replies stay domain-relevant
-                val vinoTopic = _lastVinoTopic.value
-                val topicHint = if (vinoTopic != "general") {
-                    ",\"vinoContext\":\"Vino just answered about $vinoTopic. " +
-                    "Generate replies related to $vinoTopic.\""
-                } else ""
-                val contextJson =
-                    "{\"messages\":[${contextArray.joinToString(",")}]$topicHint}"
+                val contextJson = buildJsonObject {
+                    put("messages", buildJsonArray {
+                        msgs.forEach { msg ->
+                            addJsonObject {
+                                put("name", msg.userName)
+                                put("text", msg.text)
+                            }
+                        }
+                    })
+                    val vinoTopic = _lastVinoTopic.value
+                    if (vinoTopic != "general") {
+                        put(
+                            "vinoContext",
+                            "Vino just answered about $vinoTopic. " +
+                                "Generate replies related to $vinoTopic."
+                        )
+                    }
+                }.toString()
 
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString() ?: return@launch
@@ -1482,11 +1552,16 @@ class MessagingViewModel(
                     listOf(_threadParentMessage.value ?: return@launch)
                 }
 
-                val contextArray = msgs.map { msg ->
-                    "{\"name\":\"${msg.userName.replace("\"", "")}\"," +
-                        "\"text\":\"${msg.text.replace("\"", "").replace("\n", " ")}\"}"
-                }
-                val contextJson = "{\"messages\":[${contextArray.joinToString(",")}]}"
+                val contextJson = buildJsonObject {
+                    put("messages", buildJsonArray {
+                        msgs.forEach { msg ->
+                            addJsonObject {
+                                put("name", msg.userName)
+                                put("text", msg.text)
+                            }
+                        }
+                    })
+                }.toString()
 
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString() ?: return@launch
@@ -1545,7 +1620,13 @@ class MessagingViewModel(
             _aiRewriteState.value = AiRewriteState.Loading
             try {
                 val idToken = net.winedownwednesday.web.FirebaseBridge
-                    .getIdToken().await<JsString?>()?.toString() ?: return@launch
+                    .getIdToken().await<JsString?>()?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                if (idToken == null) {
+                    _aiRewriteState.value = AiRewriteState.Idle
+                    showModerationFeedback("Please sign in again to use AI rewrite.")
+                    return@launch
+                }
 
                 val result = AiBridge.rewriteMessage(
                     text = text,
@@ -1559,9 +1640,13 @@ class MessagingViewModel(
                     rewritten = result
                 )
                 onResult(result)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _aiRewriteState.value = AiRewriteState.Idle
                 showModerationFeedback("AI rewrite failed. Try again! ✨")
+            } finally {
+                if (_aiRewriteState.value is AiRewriteState.Loading) {
+                    _aiRewriteState.value = AiRewriteState.Idle
+                }
             }
         }
     }
@@ -1610,7 +1695,12 @@ class MessagingViewModel(
             _catchUpState.value = CatchUpState.Loading
             try {
                 val idToken = net.winedownwednesday.web.FirebaseBridge
-                    .getIdToken().await<JsString?>()?.toString() ?: return@launch
+                    .getIdToken().await<JsString?>()?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                if (idToken == null) {
+                    _catchUpState.value = CatchUpState.Error("Please sign in again to summarize.")
+                    return@launch
+                }
 
                 val result = AiBridge.summarizeThread(
                     channelId = channelId,
@@ -1629,10 +1719,14 @@ class MessagingViewModel(
                     summaryElement
                 )
                 _catchUpState.value = CatchUpState.Ready(parsed)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _catchUpState.value = CatchUpState.Error(
                     "Couldn't summarize. Try again! ✨"
                 )
+            } finally {
+                if (_catchUpState.value is CatchUpState.Loading) {
+                    _catchUpState.value = CatchUpState.Hidden
+                }
             }
         }
     }
@@ -1654,13 +1748,17 @@ class MessagingViewModel(
     fun translateMessage(messageId: String, text: String) {
         viewModelScope.launch {
             // Mark as loading with placeholder
-            val current = _translations.value.toMutableMap()
-            current[messageId] = TranslationResult("Translating...", "")
-            _translations.value = current
+            _translations.update { it + (messageId to TranslationResult("Translating...", "")) }
 
             try {
                 val idToken = net.winedownwednesday.web.FirebaseBridge
-                    .getIdToken().await<JsString?>()?.toString() ?: return@launch
+                    .getIdToken().await<JsString?>()?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                if (idToken == null) {
+                    _translations.update { it - messageId }
+                    showModerationFeedback("Please sign in again to translate messages.")
+                    return@launch
+                }
 
                 // Detect language
                 val sourceLang = AiBridge.detectLanguage(text)
@@ -1687,14 +1785,15 @@ class MessagingViewModel(
                     else -> sourceLang.uppercase()
                 }
 
-                val updated = _translations.value.toMutableMap()
-                updated[messageId] = TranslationResult(translated, langName)
-                _translations.value = updated
-            } catch (e: Exception) {
-                val updated = _translations.value.toMutableMap()
-                updated.remove(messageId)
-                _translations.value = updated
+                _translations.update { it + (messageId to TranslationResult(translated, langName)) }
+            } catch (_: Exception) {
+                _translations.update { it - messageId }
                 showModerationFeedback("Translation failed. Try again! 🌐")
+            } finally {
+                val current = _translations.value[messageId]
+                if (current != null && current.translatedText == "Translating...") {
+                    _translations.update { it - messageId }
+                }
             }
         }
     }

@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +110,19 @@ fun LoginScreen(
                                 onLoginSuccess = onLoginSuccess
                             )
                         } else {
+                            LaunchedEffect(uiState) {
+                                when (uiState) {
+                                    is LoginUIState.Error -> {
+                                        hapticVibratePattern(HapticPattern.ERROR, HapticCategory.ALERTS)
+                                    }
+                                    is LoginUIState.Authenticated -> {
+                                        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+                                        onLoginSuccess()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -225,7 +239,6 @@ fun LoginScreen(
 
                                 when (uiState) {
                                     is LoginUIState.Error -> {
-                                        hapticVibratePattern(HapticPattern.ERROR, HapticCategory.ALERTS)
                                         Text(
                                             (uiState as LoginUIState.Error).message,
                                             color = Color.Red,
@@ -239,11 +252,7 @@ fun LoginScreen(
                                             color = Color(0xFF800020)
                                         )
                                     }
-                                    is LoginUIState.Authenticated -> {
-                                        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-                                        onLoginSuccess()
-                                    }
-                                    else -> { /* Nothing to do */ }
+                                    else -> { /* Side effects handled in LaunchedEffect */ }
                                 }
                             }
                         }

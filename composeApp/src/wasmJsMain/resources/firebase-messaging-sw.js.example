@@ -19,11 +19,89 @@ firebase.initializeApp(firebaseConfig);
 const messaging = firebase.messaging();
 
 messaging.onBackgroundMessage((payload) => {
-  // console.log("[firebase-messaging-sw.js] Received background message ", payload);
-  const notificationTitle = payload.notification?.title || payload.notification?.notification?.title;
-  const notificationBody = payload.notification?.body || payload.notification?.notification?.body;
+  let notificationTitle = "New Message";
+  let notificationBody = "You have a new message.";
+
+  if (payload.notification) {
+    notificationTitle = payload.notification.title || notificationTitle;
+    notificationBody = payload.notification.body || notificationBody;
+  } else if (payload.data && payload.data.message_id) {
+    notificationTitle = payload.data.title || `New message from ${payload.data.sender || 'someone'}`;
+    notificationBody = payload.data.body || payload.data.message || "Tap to view.";
+  }
+
   const notificationOptions = {
-    body: notificationBody
+    body: notificationBody,
+    icon: '/wdw_new_logo.png',
+    data: payload.data
   };
+
   self.registration.showNotification(notificationTitle, notificationOptions);
+});
+
+function resolveSafeNotificationUrl(data) {
+  const fallback = self.location.origin + '/';
+  if (!data || typeof data !== 'object') return fallback;
+
+  const rawUrl = data.linkUrl || data.url || data.click_action || '';
+  if (typeof rawUrl === 'string' && rawUrl.trim() !== '') {
+    try {
+      const parsed = new URL(rawUrl.trim(), self.location.origin);
+      const allowedHost =
+        parsed.origin === self.location.origin ||
+        parsed.hostname === 'winedown.app' ||
+        parsed.hostname === 'www.winedown.app';
+      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && allowedHost) {
+        return parsed.href;
+      }
+    } catch (_) {
+      // Fall through to structured route fallback
+    }
+  }
+
+  if (data.channel_id || data.cid || data.message_id) {
+    const rawCid = String(data.channel_id || data.cid || '').replace(/^messaging:/, '');
+    const safeCid = rawCid ? encodeURIComponent(rawCid) : '';
+    return self.location.origin + (safeCid ? '/#messaging?channel=' + safeCid : '/#messaging');
+  }
+  if (data.eventId) {
+    return self.location.origin + '/#events?eventId=' + encodeURIComponent(String(data.eventId));
+  }
+  if (data.wineId) {
+    return self.location.origin + '/#wines?wineId=' + encodeURIComponent(String(data.wineId));
+  }
+  if (data.blogId || data.slug) {
+    return self.location.origin + '/#blog?post=' + encodeURIComponent(String(data.blogId || data.slug));
+  }
+  if (data.podcastId) {
+    return self.location.origin + '/#podcasts?podcastId=' + encodeURIComponent(String(data.podcastId));
+  }
+
+  return fallback;
+}
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = resolveSafeNotificationUrl(event.notification.data);
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (let i = 0; i < windowClients.length; i++) {
+        const client = windowClients[i];
+        try {
+          const clientOrigin = new URL(client.url).origin;
+          if (clientOrigin === self.location.origin && 'focus' in client) {
+            if (typeof client.navigate === 'function' && client.url !== targetUrl) {
+              return client.navigate(targetUrl).then((c) => (c ? c.focus() : client.focus())).catch(() => client.focus());
+            }
+            return client.focus();
+          }
+        } catch (_) {}
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
 });

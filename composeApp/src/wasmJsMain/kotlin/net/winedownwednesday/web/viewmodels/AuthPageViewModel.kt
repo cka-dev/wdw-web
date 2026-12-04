@@ -483,7 +483,12 @@ class AuthPageViewModel(
         _isNewUser.value = isNewUser
     }
 
+    private var isLoggingOut = false
+
     suspend fun logout() {
+        if (isLoggingOut) return
+        isLoggingOut = true
+        try {
             try {
                 val currentEmail = email.value
                 val currentToken = fcmToken.value
@@ -493,15 +498,18 @@ class AuthPageViewModel(
                         email = currentEmail
                     )
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
 
             try {
                 firebaseSignOut()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
 
             clearSessionState()
+        } finally {
+            isLoggingOut = false
+        }
     }
 
     fun setEmail(email: String) {
@@ -523,20 +531,24 @@ class AuthPageViewModel(
         rsvp: RSVPRequest,
         onResult: (Boolean) -> Unit
     ) {
-        val oldProfile = _profileData.value ?: return
-        val newMap = oldProfile.eventRsvps?.toMutableMap()?.apply {
+        val oldProfile = _profileData.value ?: run {
+            onResult(false)
+            return
+        }
+        val newMap = (oldProfile.eventRsvps ?: emptyMap()).toMutableMap().apply {
             put(rsvp.eventId, rsvp)
         }
         val updatedProfile = oldProfile.copy(eventRsvps = newMap)
         _profileData.value = updatedProfile
-        try{
+        try {
             saveProfile(updatedProfile) { success ->
                 if (!success) {
                     _profileData.value = oldProfile
                 }
+                onResult(success)
             }
-            onResult(true)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
+            _profileData.value = oldProfile
             onResult(false)
         }
     }
@@ -545,8 +557,11 @@ class AuthPageViewModel(
         eventId: Long,
         onResult: (Boolean) -> Unit
     ) {
-        val oldProfile = _profileData.value ?: return
-        val newMap = oldProfile.eventRsvps?.toMutableMap()?.apply {
+        val oldProfile = _profileData.value ?: run {
+            onResult(false)
+            return
+        }
+        val newMap = (oldProfile.eventRsvps ?: emptyMap()).toMutableMap().apply {
             remove(eventId)
         }
         val updatedProfile = oldProfile.copy(eventRsvps = newMap)
@@ -558,7 +573,7 @@ class AuthPageViewModel(
                 }
                 onResult(success)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             _profileData.value = oldProfile
             onResult(false)
         }
@@ -703,21 +718,24 @@ class AuthPageViewModel(
                     _blockedUsers.value = emptyList()
                     return@launch
                 }
-                // Resolve IDs to display names via Stream
+                // Resolve IDs to display names via Stream; fall back to raw IDs
+                // whenever Stream is not yet connected or an ID cannot be resolved.
                 try {
                     val csv = blockedIds.joinToString(",")
                     val streamUsers = StreamBridge.queryUsersByIds(csv)
                         .await<JsArray<JsStreamUser>>()
-                    val resolved = (0 until streamUsers.length).mapNotNull { i ->
+                    val resolvedById = (0 until streamUsers.length).mapNotNull { i ->
                         streamUsers[i]?.let { u ->
-                            BlockedUserInfo(
+                            u.id to BlockedUserInfo(
                                 id = u.id,
                                 name = u.name.ifBlank { u.id },
                                 image = u.image
                             )
                         }
+                    }.toMap()
+                    _blockedUsers.value = blockedIds.map { id ->
+                        resolvedById[id] ?: BlockedUserInfo(id = id, name = id, image = "")
                     }
-                    _blockedUsers.value = resolved
                 } catch (_: Exception) {
                     // Stream not connected — fall back to raw IDs
                     _blockedUsers.value = blockedIds.map {
@@ -778,9 +796,8 @@ class AuthPageViewModel(
     ) {
         viewModelScope.launch {
             val success = repository.deleteAccount(confirmPhrase)
-            if (success) {
-                firebaseSignOut()
-            }
+            // Caller triggers onLogout() once on success to sign out, disconnect Stream,
+            // and clear all ViewModel caches without invoking logout twice.
             onComplete(success)
         }
     }

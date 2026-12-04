@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import org.jetbrains.skia.Bitmap
@@ -60,24 +61,27 @@ fun ImageCropperDialog(
     onCropped: (Bitmap) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // fillScale = image just covers the entire circle (no gaps)
+    val density = LocalDensity.current
+    val cropViewSizePx = with(density) { CROP_VIEW_SIZE.dp.toPx() }
+
+    // fillScale = image just covers the entire circle (no gaps) in physical canvas px
     val fillScale = max(
-        CROP_VIEW_SIZE.toFloat() / sourceBitmap.width,
-        CROP_VIEW_SIZE.toFloat() / sourceBitmap.height
+        cropViewSizePx / sourceBitmap.width,
+        cropViewSizePx / sourceBitmap.height
     )
-    // fitScale = entire image visible inside the view
+    // fitScale = entire image visible inside the view in physical canvas px
     val fitScale = min(
-        CROP_VIEW_SIZE.toFloat() / sourceBitmap.width,
-        CROP_VIEW_SIZE.toFloat() / sourceBitmap.height
+        cropViewSizePx / sourceBitmap.width,
+        cropViewSizePx / sourceBitmap.height
     )
     val minScale = fitScale * 0.5f   // Allow zooming out well past fit
     val maxScale = fillScale * 5f
-    var scale by remember { mutableStateOf(fillScale) }
-    var offset by remember {
+    var scale by remember(sourceBitmap, cropViewSizePx) { mutableStateOf(fillScale) }
+    var offset by remember(sourceBitmap, cropViewSizePx) {
         mutableStateOf(
             Offset(
-                (CROP_VIEW_SIZE - sourceBitmap.width * fillScale) / 2f,
-                (CROP_VIEW_SIZE - sourceBitmap.height * fillScale) / 2f
+                (cropViewSizePx - sourceBitmap.width * fillScale) / 2f,
+                (cropViewSizePx - sourceBitmap.height * fillScale) / 2f
             )
         )
     }
@@ -87,14 +91,17 @@ fun ImageCropperDialog(
         val imgH = sourceBitmap.height * sc
         return Offset(
             // If image is smaller than view on an axis, center it
-            x = if (imgW <= CROP_VIEW_SIZE) (CROP_VIEW_SIZE - imgW) / 2f
-                else off.x.coerceIn(CROP_VIEW_SIZE - imgW, 0f),
-            y = if (imgH <= CROP_VIEW_SIZE) (CROP_VIEW_SIZE - imgH) / 2f
-                else off.y.coerceIn(CROP_VIEW_SIZE - imgH, 0f)
+            x = if (imgW <= cropViewSizePx) (cropViewSizePx - imgW) / 2f
+                else off.x.coerceIn(cropViewSizePx - imgW, 0f),
+            y = if (imgH <= cropViewSizePx) (cropViewSizePx - imgH) / 2f
+                else off.y.coerceIn(cropViewSizePx - imgH, 0f)
         )
     }
 
-    fun applyZoom(newScale: Float, focalPoint: Offset = Offset(CROP_VIEW_SIZE / 2f, CROP_VIEW_SIZE / 2f)) {
+    fun applyZoom(
+        newScale: Float,
+        focalPoint: Offset = Offset(cropViewSizePx / 2f, cropViewSizePx / 2f)
+    ) {
         val clampedScale = newScale.coerceIn(minScale, maxScale)
         val scaleRatio = clampedScale / scale
         val newOff = Offset(
@@ -134,7 +141,7 @@ fun ImageCropperDialog(
                     modifier = Modifier
                         .size(CROP_VIEW_SIZE.dp)
                         .background(Color.Black, RoundedCornerShape(8.dp))
-                        .pointerInput(Unit) {
+                        .pointerInput(sourceBitmap, cropViewSizePx) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 if (zoom != 1f) {
                                     applyZoom(scale * zoom)
@@ -223,7 +230,7 @@ fun ImageCropperDialog(
                     Button(
                         onClick = {
                             val cropped = performCrop(
-                                sourceBitmap, offset, scale
+                                sourceBitmap, offset, scale, cropViewSizePx
                             )
                             onCropped(cropped)
                         },
@@ -277,9 +284,10 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCircleMask(canv
 private fun performCrop(
     source: Bitmap,
     offset: Offset,
-    scale: Float
+    scale: Float,
+    cropViewSizePx: Float
 ): Bitmap {
-    val circleRadius = CROP_VIEW_SIZE / 2f
+    val circleRadius = cropViewSizePx / 2f
 
     // Convert circle center from canvas coords to source coords
     val srcCenterX = (circleRadius - offset.x) / scale

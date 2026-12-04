@@ -107,6 +107,7 @@ import net.winedownwednesday.web.data.MediaItem
 import net.winedownwednesday.web.data.MediaType
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.utils.toDisplayString
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.utils.toEventLocalDate
@@ -135,8 +136,32 @@ fun EventsPage(
     val showUpcoming by viewModel.showUpcoming.collectAsState()
 
     val selectedEvent by viewModel.selectedEvent.collectAsState()
+    val userProfileData by authPageViewModel.profileData.collectAsState()
+    val flags = LocalFeatureFlags.current
+    val isUserAuthenticated = uiState is LoginUIState.Authenticated
+    val pageScope = rememberCoroutineScope()
 
     var eventForRsvp by remember { mutableStateOf<Event?>(null) }
+    var isSubmittingRsvp by remember { mutableStateOf(false) }
+    var rsvpSuccessToast by remember { mutableStateOf<String?>(null) }
+    var rsvpErrorToast by remember { mutableStateOf<String?>(null) }
+
+    val attemptOpenRsvp: (Event) -> Unit = { targetEvent ->
+        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+        when {
+            !isUserAuthenticated -> {
+                window.alert("You need to register or log in to RSVP.")
+            }
+            flags.onboardingEnforcement && userProfileData?.isOnboardingComplete != true -> {
+                window.alert(
+                    "Please complete your profile and verify your email before you can RSVP."
+                )
+            }
+            else -> {
+                eventForRsvp = targetEvent
+            }
+        }
+    }
 
     // Auto-select an event by name when navigated from a Vino card
     androidx.compose.runtime.LaunchedEffect(upcomingEvents, pastEvents, pendingEventName) {
@@ -279,7 +304,10 @@ fun EventsPage(
                 modifier = Modifier
                     .fillMaxSize()
             ) {
-                    itemsIndexed(eventsToDisplay) { index, event ->
+                    itemsIndexed(
+                        items = eventsToDisplay,
+                        key = { _, event -> event.id }
+                    ) { index, event ->
                         GridItemReveal(index = index, animationKey = showUpcoming) {
                             EventCard(
                                 event = event,
@@ -288,16 +316,10 @@ fun EventsPage(
                                 },
                                 viewModel = viewModel,
                                 showUpcoming = showUpcoming,
-                                isCompactScreen = sizeInfo.useCompactNav,
-                                uiState = uiState,
                                 authPageViewModel = authPageViewModel,
                                 onRsvpClick = {
-                                    eventForRsvp = event
+                                    attemptOpenRsvp(event)
                                 },
-                                onDismissRequest = {
-                                    eventForRsvp = null
-                                },
-                                eventForRsvp = eventForRsvp,
                             )
                         }
                     }
@@ -334,18 +356,75 @@ fun EventsPage(
             CompactScreenEventDetailPopup(
                 event = event,
                 onDismissRequest = { viewModel.setSelectedEvent(null) },
-                onRsvpClick = { eventForRsvp = event },
+                onRsvpClick = { attemptOpenRsvp(event) },
                 userHasRsvped = authPageViewModel.hasUserRsvped(event.id)
             )
         } else {
             LargeScreenEventDetailPopup(
                 selectedEvent = event,
                 onDismissRequest = { viewModel.setSelectedEvent(null) },
-                onRsvpClick = { eventForRsvp = event },
+                onRsvpClick = { attemptOpenRsvp(event) },
                 userHasRsvped = authPageViewModel.hasUserRsvped(event.id)
             )
         }
     }
+
+    // Hoisted RSVP modal at page level so deep-link and EventPromoDialog CTAs work even for off-screen cards
+    val rsvpTarget = eventForRsvp
+    if (rsvpTarget != null) {
+        val targetHasRsvped = authPageViewModel.hasUserRsvped(rsvpTarget.id)
+        RSVPComponent(
+            onDismissRequest = {
+                if (!isSubmittingRsvp) eventForRsvp = null
+            },
+            event = rsvpTarget,
+            existingRsvp = if (targetHasRsvped) {
+                authPageViewModel.getRsvpForEvent(rsvpTarget.id)
+            } else null,
+            isCompactScreen = sizeInfo.useCompactNav,
+            uiState = uiState,
+            userProfileData = userProfileData,
+            showProgressBar = isSubmittingRsvp,
+            onSubmit = { rsvpRequest ->
+                isSubmittingRsvp = true
+                // Call server addRsvpToEvent FIRST to avoid profile/event desync on server rejection
+                viewModel.addRsvpToEvent(rsvpRequest) { result ->
+                    when (result) {
+                        is ApiResult.Success -> {
+                            authPageViewModel.saveRsvpInProfile(rsvpRequest) { profileOk ->
+                                isSubmittingRsvp = false
+                                if (!profileOk) {
+                                    val emailToRefresh = userProfileData?.email ?: rsvpRequest.email
+                                    if (emailToRefresh.isNotBlank()) {
+                                        authPageViewModel.fetchProfile(emailToRefresh)
+                                    }
+                                }
+                                hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+                                rsvpSuccessToast = "RSVP submitted successfully!"
+                                pageScope.launch {
+                                    delay(2500)
+                                    rsvpSuccessToast = null
+                                }
+                                eventForRsvp = null
+                            }
+                        }
+                        is ApiResult.Error -> {
+                            isSubmittingRsvp = false
+                            hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
+                            rsvpErrorToast = result.message
+                            pageScope.launch {
+                                delay(3500)
+                                rsvpErrorToast = null
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    rsvpSuccessToast?.let { msg -> Toast(message = msg) }
+    rsvpErrorToast?.let { msg -> Toast(message = msg) }
 }
 
 @Composable
@@ -355,17 +434,11 @@ fun EventCard(
     viewModel: EventsPageViewModel,
     authPageViewModel: AuthPageViewModel,
     showUpcoming: Boolean,
-    isCompactScreen: Boolean,
-    uiState: LoginUIState,
     onRsvpClick: () -> Unit,
-    onDismissRequest: () -> Unit,
-    eventForRsvp: Event?,
     modifier: Modifier = Modifier
 ) {
 
     val userProfileData by authPageViewModel.profileData.collectAsState()
-
-    val isUserAuthenticated = (uiState is LoginUIState.Authenticated)
 
     val userHasRsvped = authPageViewModel.hasUserRsvped(event.id)
 
@@ -380,7 +453,6 @@ fun EventCard(
     val errorToastMessage = remember {
         mutableStateOf("Failed to submit RSVP. Please try again.")
     }
-    val showProgressBar = remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -628,21 +700,7 @@ fun EventCard(
 
                 Button(
                     enabled = showUpcoming,
-                    onClick = {
-                        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-                        if (!isUserAuthenticated) {
-                            window.alert("You need to register or log in in to RSVP")
-                        } else if (flags.onboardingEnforcement &&
-                            userProfileData?.isOnboardingComplete != true
-                        ) {
-                            window.alert(
-                                "Please complete your profile and verify " +
-                                        "your email before you can RSVP."
-                            )
-                        } else {
-                            onRsvpClick()
-                        }
-                    },
+                    onClick = { onRsvpClick() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
                         contentColor = Color.Black
@@ -657,61 +715,7 @@ fun EventCard(
         }
     }
 
-    if (eventForRsvp != null && eventForRsvp.id == event.id) {
-        RSVPComponent(
-            onDismissRequest = { onDismissRequest() },
-            event = event,
-            existingRsvp = if (userHasRsvped) authPageViewModel.getRsvpForEvent(
-                event.id
-            ) else null,
-            isCompactScreen = isCompactScreen,
-            uiState = uiState,
-            userProfileData = userProfileData,
-            showProgressBar = showProgressBar.value,
-            onSubmit = { rsvpRequest ->
-                showProgressBar.value = true
-                authPageViewModel.saveRsvpInProfile(rsvpRequest) { profileSaveSuccess ->
-                    if (profileSaveSuccess) {
-                        viewModel.addRsvpToEvent(rsvpRequest) { eventUpdateSuccess ->
-                            showProgressBar.value = false
-                            if (eventUpdateSuccess) {
-                                hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-                                successToastMessage.value = "RSVP submitted successfully!"
-                                showSuccessToast.value = true
-                                coroutineScope.launch {
-                                    delay(2000)
-                                    showSuccessToast.value = false
-                                }
-                                onDismissRequest()
-                            } else {
-                                hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
-                                errorToastMessage.value =
-                                    "Failed to submit RSVP. Please try again."
-                                showErrorToast.value = true
-                                coroutineScope.launch {
-                                    delay(2000)
-                                    showErrorToast.value = false
-                                }
-                            }
-                        }
-                    } else {
-                        showProgressBar.value = false
-                        hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
-                        errorToastMessage.value =
-                            "Failed to submit RSVP. Please try again."
-                        showErrorToast.value = true
-                        coroutineScope.launch {
-                            delay(2000)
-                            showErrorToast.value = false
-                        }
-                    }
-                }
-            }
-        )
-    }
-
-    // Toasts — outside dialog block so they render for both
-    // RSVP submit and cancel flows
+    // Toasts for cancel RSVP flow
     if (showSuccessToast.value) {
         Toast(message = successToastMessage.value)
     }
@@ -809,15 +813,17 @@ fun EventDetailContent(
     var showQrDialog by remember { mutableStateOf(false) }
     var showCalendarMenu by remember { mutableStateOf(false) }
 
-    // URL sync: update hash while popup is open
+    // URL sync: update hash while popup is open without clobbering newly navigated routes
     DisposableEffect(event.id) {
         val hash = "#events?eventId=${event.id}"
-        window.history.pushState(null?.toJsString(), "", hash)
+        window.history.replaceState(null?.toJsString(), "", hash)
         onDispose {
-            // Restore plain hash when popup closes
-            window.history.pushState(
-                null?.toJsString(), "", "#events"
-            )
+            val cur = window.location.hash
+            if (cur == "#events" || cur.startsWith("#events?")) {
+                window.history.replaceState(
+                    null?.toJsString(), "", "#events"
+                )
+            }
         }
     }
 
@@ -1442,16 +1448,16 @@ fun RSVPComponent(
 
     val numericRegex = Regex("[^0-9]")
 
-    var firstName by rememberSaveable {
+    var firstName by rememberSaveable(event.id) {
         mutableStateOf(existingRsvp?.firstName ?: profileDataFirstName)
     }
-    var lastName by rememberSaveable {
+    var lastName by rememberSaveable(event.id) {
         mutableStateOf(existingRsvp?.lastName ?: profileDataLastName)
     }
-    var email by rememberSaveable {
+    var email by rememberSaveable(event.id) {
         mutableStateOf(existingRsvp?.email ?: userProfileData?.email)
     }
-    var phoneNumber by rememberSaveable {
+    var phoneNumber by rememberSaveable(event.id) {
         mutableStateOf(
             existingRsvp?.phoneNumber?.replace(
                 numericRegex, ""
@@ -1461,21 +1467,70 @@ fun RSVPComponent(
                 )?.take(10) ?: ""
         )
     }
-    var guestsCount by rememberSaveable {
+    var guestsCount by rememberSaveable(event.id) {
         mutableStateOf(existingRsvp?.guestsCount ?: 0)
     }
-    var allowUpdates by rememberSaveable {
-        mutableStateOf(true)
+    var allowUpdates by rememberSaveable(event.id) {
+        mutableStateOf(existingRsvp?.allowUpdates ?: true)
     }
-    var guestsCountText by rememberSaveable {
+    var guestsCountText by rememberSaveable(event.id) {
         mutableStateOf(existingRsvp?.guestsCount?.toString() ?: "0")
     }
 
-    var firstNameError by rememberSaveable { mutableStateOf("") }
-    var lastNameError by rememberSaveable { mutableStateOf("") }
-    var emailError by rememberSaveable { mutableStateOf("") }
-    var phoneError by rememberSaveable { mutableStateOf("") }
-    var guestsError by rememberSaveable { mutableStateOf("") }
+    var firstNameError by rememberSaveable(event.id) { mutableStateOf("") }
+    var lastNameError by rememberSaveable(event.id) { mutableStateOf("") }
+    var emailError by rememberSaveable(event.id) { mutableStateOf("") }
+    var phoneError by rememberSaveable(event.id) { mutableStateOf("") }
+    var guestsError by rememberSaveable(event.id) { mutableStateOf("") }
+
+    fun validateAndSubmit() {
+        var valid = true
+        val trimmedFirst = firstName.trim()
+        val trimmedLast = lastName.trim()
+        val trimmedEmail = (email ?: "").trim()
+        val digitsPhone = phoneNumber.replace(numericRegex, "")
+        val parsedGuests = guestsCountText.trim().toIntOrNull()
+
+        if (trimmedFirst.isBlank()) {
+            firstNameError = "First name is required"
+            valid = false
+        }
+        if (trimmedLast.isBlank()) {
+            lastNameError = "Last name is required"
+            valid = false
+        }
+        if (trimmedEmail.isBlank() ||
+            !Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(trimmedEmail)
+        ) {
+            emailError = "Valid email is required"
+            valid = false
+        }
+        if (digitsPhone.length < 10) {
+            phoneError = "10-digit phone number is required"
+            valid = false
+        }
+        if (parsedGuests == null || parsedGuests !in 0..10) {
+            guestsError = "Enter 0–10"
+            valid = false
+        }
+        if (!valid) {
+            hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
+            return
+        }
+        val finalGuests = parsedGuests ?: 0
+        guestsCount = finalGuests
+        onSubmit(
+            RSVPRequest(
+                eventId = event.id,
+                firstName = trimmedFirst,
+                lastName = trimmedLast,
+                email = trimmedEmail,
+                phoneNumber = digitsPhone,
+                allowUpdates = allowUpdates,
+                guestsCount = finalGuests
+            )
+        )
+    }
 
     Dialog(onDismissRequest = onDismissRequest) {
         Column {
@@ -1515,7 +1570,7 @@ fun RSVPComponent(
                                 phoneNumber = stripped.take(10)
                                 phoneError = ""
                             },
-                            guestsCountText = guestsCountText.toString(),
+                            guestsCountText = guestsCountText,
                             guestCount = guestsCount,
                             onGuestsCountChange = { newVal ->
                                 guestsError = ""
@@ -1538,18 +1593,7 @@ fun RSVPComponent(
                             emailError = emailError,
                             phoneError = phoneError,
                             guestsError = guestsError,
-                            onSubmit = {
-                                val rsvp = RSVPRequest(
-                                    eventId = event.id,
-                                    firstName = firstName,
-                                    lastName = lastName,
-                                    email = email ?: "",
-                                    phoneNumber = phoneNumber,
-                                    allowUpdates = allowUpdates,
-                                    guestsCount = guestsCount
-                                )
-                                onSubmit(rsvp)
-                            },
+                            onSubmit = { validateAndSubmit() },
                             uiState = uiState,
                             showProgressBar = showProgressBar
                         )
@@ -1578,7 +1622,7 @@ fun RSVPComponent(
                                 phoneNumber = stripped.take(10)
                                 phoneError = ""
                             },
-                            guestsCountText = guestsCountText.toString(),
+                            guestsCountText = guestsCountText,
                             onGuestsCountChange = { newVal ->
                                 guestsError = ""
                                 if (newVal.isEmpty()) {
@@ -1601,18 +1645,7 @@ fun RSVPComponent(
                             phoneError = phoneError,
                             guestCount = guestsCount,
                             guestsError = guestsError,
-                            onSubmit = {
-                                val rsvp = RSVPRequest(
-                                    eventId = event.id,
-                                    firstName = firstName,
-                                    lastName = lastName,
-                                    email = email ?: "",
-                                    phoneNumber = phoneNumber,
-                                    allowUpdates = allowUpdates,
-                                    guestsCount = guestsCount
-                                )
-                                onSubmit(rsvp)
-                            },
+                            onSubmit = { validateAndSubmit() },
                             showProgressBar = showProgressBar
                         )
                     }

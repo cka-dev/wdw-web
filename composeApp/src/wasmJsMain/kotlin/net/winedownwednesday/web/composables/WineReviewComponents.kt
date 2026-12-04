@@ -417,15 +417,16 @@ fun ReviewsSection(
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                // Place "my review" at the top if it exists
+                // Place "my review" at the top if it exists (case-insensitive email comparison)
                 val sortedReviews = if (myReview != null) {
                     listOf(myReview) + reviews.filter {
-                        it.userEmail != myReview.userEmail
+                        !it.userEmail.equals(myReview.userEmail, ignoreCase = true)
                     }
                 } else reviews
 
                 sortedReviews.forEach { review ->
-                    val isMine = review.userEmail == userEmail
+                    val isMine = userEmail != null &&
+                        review.userEmail.equals(userEmail, ignoreCase = true)
                     ReviewCard(
                         review = review,
                         isMyReview = isMine,

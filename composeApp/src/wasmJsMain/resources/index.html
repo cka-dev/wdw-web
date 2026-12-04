@@ -96,6 +96,72 @@
 
     <!-- ===== Stylesheets ===== -->
     <link type="text/css" rel="stylesheet" href="/styles.css?v=__APP_VERSION__">
+    <style id="wdw-splash-style">
+        html, body { background-color: #0B0708; }
+        #wdw-splash {
+            position: fixed;
+            inset: 0;
+            z-index: 99990;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 18px;
+            background:
+                radial-gradient(circle at 50% 38%, rgba(128, 0, 32, 0.34), transparent 62%),
+                linear-gradient(180deg, #11080B 0%, #070506 100%);
+            color: #F5EDD8;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            transition: opacity 0.28s ease-out;
+        }
+        #wdw-splash.wdw-splash-hide {
+            opacity: 0;
+            pointer-events: none;
+        }
+        #wdw-splash .wdw-splash-ring {
+            position: relative;
+            width: 88px;
+            height: 88px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #wdw-splash .wdw-splash-ring::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: 50%;
+            border: 2.5px solid rgba(212, 175, 55, 0.22);
+            border-top-color: #FF7F33;
+            border-right-color: #D4AF37;
+            animation: wdw-spin 1.05s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+        }
+        #wdw-splash .wdw-splash-logo {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            object-fit: contain;
+        }
+        #wdw-splash .wdw-splash-title {
+            margin: 0;
+            font-size: 20px;
+            font-weight: 600;
+            letter-spacing: 0.06em;
+            color: #F5EDD8;
+        }
+        #wdw-splash .wdw-splash-sub {
+            margin: 0;
+            font-size: 13px;
+            letter-spacing: 0.04em;
+            color: rgba(212, 175, 55, 0.82);
+        }
+        @keyframes wdw-spin {
+            to { transform: rotate(360deg); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            #wdw-splash .wdw-splash-ring::before { animation: none; }
+        }
+    </style>
 
     <!-- ===== Scripts ===== -->
     <script defer src="/webauthn-bridge.js?v=__APP_VERSION__"></script>
@@ -106,6 +172,41 @@
     <script defer src="/composeApp.js?v=__APP_VERSION__"></script>
 </head>
 <body>
+<!-- Lightweight inline splash screen shown while Wasm downloads; auto-removed once Compose mounts -->
+<div id="wdw-splash" role="status" aria-live="polite" aria-label="Loading Wine Down Wednesday">
+    <div class="wdw-splash-ring">
+        <img class="wdw-splash-logo" src="/wdw_new_logo.png" alt="Wine Down Wednesday" width="60" height="60">
+    </div>
+    <p class="wdw-splash-title">Wine Down Wednesday</p>
+    <p class="wdw-splash-sub">Uncorking your community…</p>
+</div>
+<script>
+(function() {
+    var removed = false;
+    window.__wdwDismissSplash = function() {
+        if (removed) return;
+        removed = true;
+        var el = document.getElementById('wdw-splash');
+        if (el) {
+            el.classList.add('wdw-splash-hide');
+            setTimeout(function() {
+                if (el.parentNode) el.parentNode.removeChild(el);
+                var st = document.getElementById('wdw-splash-style');
+                if (st && st.parentNode) st.parentNode.removeChild(st);
+            }, 300);
+        }
+    };
+    if (typeof MutationObserver !== 'undefined') {
+        var obs = new MutationObserver(function() {
+            if (document.body && (document.body.shadowRoot || document.querySelector('canvas'))) {
+                obs.disconnect();
+                window.__wdwDismissSplash();
+            }
+        });
+        obs.observe(document.documentElement, { childList: true, subtree: true });
+    }
+})();
+</script>
 <!-- Hidden label+switch for iOS 17.4+ haptic feedback (WebKit Taptic Engine trigger).
      Clicking the LABEL triggers the native switch toggle haptic. -->
 <label id="wdw-haptic-label" for="wdw-haptic-switch"
@@ -116,7 +217,8 @@
 
 <!-- ===== Noscript Fallback (visible to crawlers & users without JS) ===== -->
 <noscript>
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 0 auto; padding: 40px 20px; color: #333; line-height: 1.6;">
+    <style>#wdw-splash { display: none !important; }</style>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 800px; margin: 0 auto; padding: 40px 20px; color: #F5EDD8; line-height: 1.6;">
         <h1 style="color: #FF7F33; font-size: 2em;">Wine Down Wednesday</h1>
         <p style="font-size: 1.2em;">Your Wine Community, Uncorked.</p>
         <p>Wine Down Wednesday is a vibrant community for wine lovers. We bring people together through curated wine tastings, engaging events, and meaningful conversations about the wines we love.</p>
@@ -152,7 +254,8 @@
 <script>
 (function() {
     var initialVersion = null;
-    var bannerDismissed = false;
+    var latestVersion = null;
+    var dismissedVersion = null;
     var lastCheckTime = 0;
     var bannerEl = null;
     var MIN_CHECK_INTERVAL = 5 * 60 * 1000;
@@ -220,7 +323,7 @@
                 setTimeout(function() {
                     div.style.display = 'none';
                 }, 400);
-                bannerDismissed = true;
+                dismissedVersion = latestVersion;
             });
     }
 
@@ -231,7 +334,7 @@
     }
 
     function showBanner() {
-        if (bannerDismissed) return;
+        if (latestVersion && latestVersion === dismissedVersion) return;
         if (!bannerEl) injectBanner(getRenderRoot());
         bannerEl.style.display = 'flex';
         void bannerEl.offsetHeight;
@@ -252,8 +355,8 @@
         lastCheckTime = now;
 
         fetchVersion(function(v) {
-            if (v && initialVersion && v !== initialVersion) {
-                bannerDismissed = false;
+            if (v && initialVersion && v !== initialVersion && v !== dismissedVersion) {
+                latestVersion = v;
                 showBanner();
             }
         });

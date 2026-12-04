@@ -66,11 +66,13 @@ enum class OnboardingStep {
 fun OnboardingWizard(
     profile: UserProfileData?,
     userEmail: String,
-    onComplete: (UserProfileData) -> Unit,
+    onComplete: (UserProfileData, (Boolean) -> Unit) -> Unit,
     onEmailVerification: () -> Unit,
     viewModel: AuthPageViewModel
 ) {
     var currentStep by remember { mutableStateOf(OnboardingStep.WELCOME) }
+    var isSavingProfile by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     
     val numericRegex = Regex("[^0-9]")
     // No 'profile' key — prevents a server-side profile refresh
@@ -583,8 +585,20 @@ fun OnboardingWizard(
                 }
             }
             
-            Spacer(modifier = Modifier.height(32.dp))
-            
+            Spacer(modifier = Modifier.height(24.dp))
+
+            saveError?.let { errorMsg ->
+                Text(
+                    text = errorMsg,
+                    color = Color(0xFFFF6B6B),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                )
+            }
+
             // Navigation Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -596,8 +610,10 @@ fun OnboardingWizard(
             ) {
                 if (currentStep != OnboardingStep.WELCOME && currentStep != OnboardingStep.COMPLETE) {
                     TextButton(
+                        enabled = !isSavingProfile,
                         onClick = {
                             if (currentIndex > 0) {
+                                saveError = null
                                 currentStep = steps[currentIndex - 1]
                             }
                         }
@@ -653,20 +669,30 @@ fun OnboardingWizard(
                                 .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
                         )
                     }
-                    
+
+                    val handleAdvance: () -> Unit = {
+                        saveError = null
+                        if (currentStep == OnboardingStep.WELCOME) {
+                            currentStep = OnboardingStep.NAME
+                        } else if (currentIndex < steps.size - 2) {
+                            currentStep = steps[currentIndex + 1]
+                        } else if (currentStep == OnboardingStep.PHOTO && !isSavingProfile) {
+                            isSavingProfile = true
+                            onComplete(buildUpdatedProfile()) { success ->
+                                isSavingProfile = false
+                                if (success) {
+                                    currentStep = OnboardingStep.COMPLETE
+                                } else {
+                                    saveError = "We couldn't save your profile. Please check your connection and try again."
+                                }
+                            }
+                        }
+                    }
+
                     if (isSkip) {
                         androidx.compose.material3.OutlinedButton(
-                            onClick = {
-                                if (currentStep == OnboardingStep.WELCOME) {
-                                    currentStep = OnboardingStep.NAME
-                                } else if (currentIndex < steps.size - 2) {
-                                    currentStep = steps[currentIndex + 1]
-                                } else if (currentStep == OnboardingStep.PHOTO) {
-                                    onComplete(buildUpdatedProfile())
-                                    currentStep = OnboardingStep.COMPLETE
-                                }
-                            },
-                            enabled = isNextEnabled,
+                            onClick = handleAdvance,
+                            enabled = isNextEnabled && !isSavingProfile,
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = Color(0xFFFF7F33)
                             ),
@@ -674,30 +700,41 @@ fun OnboardingWizard(
                                 1.dp, Color(0xFFFF7F33).copy(alpha = 0.5f)
                             )
                         ) {
-                            Text(text = nextButtonText)
+                            if (isSavingProfile) {
+                                CircularProgressIndicator(
+                                    color = Color(0xFFFF7F33),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(text = "Saving...")
+                            } else {
+                                Text(text = nextButtonText)
+                            }
                         }
                     } else {
                         Button(
-                            onClick = {
-                                if (currentStep == OnboardingStep.WELCOME) {
-                                    currentStep = OnboardingStep.NAME
-                                } else if (currentIndex < steps.size - 2) {
-                                    currentStep = steps[currentIndex + 1]
-                                } else if (currentStep == OnboardingStep.PHOTO) {
-                                    onComplete(buildUpdatedProfile())
-                                    currentStep = OnboardingStep.COMPLETE
-                                }
-                            },
-                            enabled = isNextEnabled,
+                            onClick = handleAdvance,
+                            enabled = isNextEnabled && !isSavingProfile,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFFF7F33)
                             )
                         ) {
-                            Text(text = nextButtonText)
+                            if (isSavingProfile) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(text = "Saving...")
+                            } else {
+                                Text(text = nextButtonText)
+                            }
                         }
                     }
                 } else {
-                    // Show a loading indicator on COMPLETE while waiting for saveProfile to finish
+                    // Brief spinner on COMPLETE while redirecting to Home
                     CircularProgressIndicator(
                         color = Color(0xFFFF7F33),
                         modifier = Modifier.size(24.dp)

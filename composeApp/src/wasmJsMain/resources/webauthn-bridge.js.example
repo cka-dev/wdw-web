@@ -3,6 +3,16 @@
 // This file contains no secrets — it's pure WebAuthn/FIDO2 crypto utility functions.
 // It is gitignored as a precaution in case future changes introduce sensitive config.
 
+function bytesToBinaryString(bytes) {
+    const CHUNK_SIZE = 8192;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+        const chunk = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
+        binary += String.fromCharCode.apply(null, chunk);
+    }
+    return binary;
+}
+
 function base64urlEncode(str) {
     return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -53,6 +63,20 @@ window.myWebAuthnBridge = {
         const decodedChallenge = Uint8Array.from(base64urlDecode(challenge), c => c.charCodeAt(0));
         const decodedUserId = Uint8Array.from(base64urlDecode(userId), c => c.charCodeAt(0));
 
+        const authenticatorSelection = {};
+        if (authenticatorAttachment != null && authenticatorAttachment !== '') {
+            authenticatorSelection.authenticatorAttachment = authenticatorAttachment;
+        }
+        if (residentKey != null && residentKey !== '') {
+            authenticatorSelection.residentKey = residentKey;
+        }
+        if (requireResidentKey != null) {
+            authenticatorSelection.requireResidentKey = requireResidentKey;
+        }
+        if (userVerification != null && userVerification !== '') {
+            authenticatorSelection.userVerification = userVerification;
+        }
+
         const options = {
             challenge: decodedChallenge,
             rp: {
@@ -74,15 +98,14 @@ window.myWebAuthnBridge = {
                     alg: -257
                 }
             ],
-            timeout,
-            attestation: attestationType,
-            authenticatorSelection: {
-                authenticatorAttachment,
-                residentKey,
-                requireResidentKey,
-                userVerification
-            }
+            timeout
         };
+        if (attestationType != null && attestationType !== '') {
+            options.attestation = attestationType;
+        }
+        if (Object.keys(authenticatorSelection).length > 0) {
+            options.authenticatorSelection = authenticatorSelection;
+        }
 
         return _startRegistration(options);
     },
@@ -104,29 +127,32 @@ window.myWebAuthnBridge = {
             challenge: decodedChallenge,
             rpId,
             timeout,
-            userVerification,
             allowCredentials: credentialIds
         };
+        if (userVerification != null && userVerification !== '') {
+            options.userVerification = userVerification;
+        }
 
         return _startAuthentication(options);
     },
 
     arrayBufferToBase64Url: function(buffer) {
-        return btoa(String.fromCharCode.apply(null, new Uint8Array(buffer)))
+        return btoa(bytesToBinaryString(new Uint8Array(buffer)))
             .replace(/\+/g, '-')
             .replace(/\//g, '_')
             .replace(/=+$/, '');
     },
 
     encodeBase64: function(bytes) {
-            return btoa(String.fromCharCode(...bytes));
-        },
-        decodeBase64: function(encoded) {
-            return Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-        },
+        const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        return btoa(bytesToBinaryString(arr));
+    },
+    decodeBase64: function(encoded) {
+        return Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    },
 
     isSecureContext: function() {
-        console.log("Secure context:", window.isSecureContext);
+        // console.log("Secure context:", window.isSecureContext);
         return window.isSecureContext;
     }
 };

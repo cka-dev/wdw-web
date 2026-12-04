@@ -84,25 +84,39 @@ fun iosHapticPattern(patternCsv: String): Unit = js("""
 
 // ── localStorage-backed haptic preference ────────────────────────────────
 
-/** Read the stored intensity preference. Returns "off"|"light"|"normal"|"strong". */
-fun getHapticPreference(): String = js("""
-    { return localStorage.getItem('wdw_haptic_intensity') || 'normal'; }
+private fun jsGetHapticPrefRaw(): String = js("""
+    { try { return localStorage.getItem('wdw_haptic_intensity') || 'normal'; } catch (_) { return 'normal'; } }
 """)
+
+private fun jsSetHapticPrefRaw(value: String): Unit = js("""
+    { try { localStorage.setItem('wdw_haptic_intensity', value); } catch (_) {} }
+""")
+
+private fun jsGetHapticCategoryPrefRaw(key: String): String = js("""
+    { try { return localStorage.getItem(key) || 'true'; } catch (_) { return 'true'; } }
+""")
+
+private fun jsSetHapticCategoryPrefRaw(key: String, enabled: String): Unit = js("""
+    { try { localStorage.setItem(key, enabled); } catch (_) {} }
+""")
+
+/** Read the stored intensity preference. Returns "off"|"light"|"normal"|"strong". */
+fun getHapticPreference(): String =
+    runCatching { jsGetHapticPrefRaw() }.getOrDefault("normal")
 
 /** Persist the intensity preference. Accepts "off"|"light"|"normal"|"strong". */
-fun setHapticPreference(value: String): Unit = js("""
-    { localStorage.setItem('wdw_haptic_intensity', value); }
-""")
+fun setHapticPreference(value: String) {
+    runCatching { jsSetHapticPrefRaw(value) }
+}
 
 /** Read a per-category enabled flag. Returns "true" if not set (enabled by default). */
-fun getHapticCategoryPref(key: String): String = js("""
-    { return localStorage.getItem(key) || 'true'; }
-""")
+fun getHapticCategoryPref(key: String): String =
+    runCatching { jsGetHapticCategoryPrefRaw(key) }.getOrDefault("true")
 
 /** Write a per-category enabled flag. */
-fun setHapticCategoryPref(key: String, enabled: String): Unit = js("""
-    { localStorage.setItem(key, enabled); }
-""")
+fun setHapticCategoryPref(key: String, enabled: String) {
+    runCatching { jsSetHapticCategoryPrefRaw(key, enabled) }
+}
 
 // ── Safe area inset ──────────────────────────────────────────────────────
 

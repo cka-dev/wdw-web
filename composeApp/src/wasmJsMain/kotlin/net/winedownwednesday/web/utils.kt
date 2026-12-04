@@ -21,28 +21,58 @@ fun formatPhoneNumber(phoneNumber: String): String {
 
 class NanpVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
-        val formatted = formatPhoneNumber(text.text)
-        return TransformedText(AnnotatedString(formatted), phoneNumberOffsetTranslator)
-    }
+        val original = text.text
+        val formatted = formatPhoneNumber(original)
+        val originalLen = original.length
+        val formattedLen = formatted.length
 
-    private val phoneNumberOffsetTranslator = object : OffsetMapping {
-        override fun originalToTransformed(offset: Int): Int {
-            return when {
-                offset <= 0 -> 0
-                offset <= 3 -> offset + 1
-                offset <= 6 -> offset + 3
-                offset <= 10 -> offset + 4
-                else -> 14
+        // Precompute digit count before each original cursor position (capped at 10)
+        // and the original string index of each kept digit.
+        val digitsBefore = IntArray(originalLen + 1)
+        val digitOrigIndices = mutableListOf<Int>()
+        var count = 0
+        for (i in 0 until originalLen) {
+            digitsBefore[i] = count
+            if (original[i].isDigit() && count < 10) {
+                digitOrigIndices.add(i)
+                count++
+            }
+        }
+        digitsBefore[originalLen] = count
+
+        val offsetTranslator = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int {
+                val safeOffset = offset.coerceIn(0, originalLen)
+                val d = digitsBefore[safeOffset]
+                val transformed = when {
+                    d <= 0 -> 0
+                    d <= 3 -> d + 1
+                    d <= 6 -> d + 3
+                    d <= 10 -> d + 4
+                    else -> formattedLen
+                }
+                return transformed.coerceIn(0, formattedLen)
+            }
+
+            override fun transformedToOriginal(offset: Int): Int {
+                val safeOffset = offset.coerceIn(0, formattedLen)
+                val digitIndex = when {
+                    safeOffset <= 1 -> 0
+                    safeOffset <= 4 -> safeOffset - 1
+                    safeOffset == 5 -> 3
+                    safeOffset <= 9 -> safeOffset - 3
+                    safeOffset == 10 -> 6
+                    else -> safeOffset - 4
+                }.coerceIn(0, digitOrigIndices.size)
+
+                return when {
+                    digitIndex <= 0 -> 0
+                    digitIndex < digitOrigIndices.size -> digitOrigIndices[digitIndex]
+                    else -> originalLen
+                }.coerceIn(0, originalLen)
             }
         }
 
-        override fun transformedToOriginal(offset: Int): Int =
-            when {
-                offset <= 0 -> 0
-                offset <= 5 -> offset - 1
-                offset <= 10 -> offset - 3
-                offset <= 14 -> offset - 4
-                else -> 10
-            }
+        return TransformedText(AnnotatedString(formatted), offsetTranslator)
     }
 }

@@ -67,6 +67,62 @@ window.wdwFirebaseBridge = {
     setPersistenceFunc: null,
     browserLocalPersistence: null,
     _onAuthStateChanged: null,
+    swRegistration: null,
+    _audioCtx: null,
+    _audioCloseTimer: null,
+
+    _playNotificationChime: function() {
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            if (this._audioCloseTimer) {
+                clearTimeout(this._audioCloseTimer);
+                this._audioCloseTimer = null;
+            }
+            if (!this._audioCtx || this._audioCtx.state === 'closed') {
+                this._audioCtx = new AudioCtx();
+            }
+            const audioCtx = this._audioCtx;
+            const play = () => {
+                const now = audioCtx.currentTime;
+                const osc1 = audioCtx.createOscillator();
+                const osc2 = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+
+                osc1.connect(gain);
+                osc2.connect(gain);
+                gain.connect(audioCtx.destination);
+
+                osc1.type = 'sine';
+                osc2.type = 'sine';
+                osc1.frequency.value = 587; // D5
+                osc2.frequency.value = 880; // A5
+
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+
+                osc1.start(now);
+                osc2.start(now + 0.12);
+                osc1.stop(now + 0.2);
+                osc2.stop(now + 0.4);
+
+                this._audioCloseTimer = setTimeout(() => {
+                    if (this._audioCtx && this._audioCtx.state !== 'closed') {
+                        this._audioCtx.close().catch(() => {});
+                    }
+                    this._audioCtx = null;
+                    this._audioCloseTimer = null;
+                }, 5000);
+            };
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume().then(play).catch(() => {});
+            } else {
+                play();
+            }
+        } catch (_audioErr) {
+            // Audio may be blocked by browser autoplay policy — that's OK
+        }
+    },
 
     isAppCheckSettled: function() {
         return this.appCheckSettled === true;
@@ -169,8 +225,9 @@ window.wdwFirebaseBridge = {
                         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
                             new Notification(title, {
                                 body: body,
-                                icon: '/favicon.ico'
+                                icon: '/wdw_new_logo.png'
                             });
+                            this._playNotificationChime();
                         }
                     });
                 }
@@ -243,9 +300,22 @@ window.wdwFirebaseBridge = {
     getFcmToken: async function() {
         if (!this.messaging || !this.getTokenFn) return null;
         try {
-            return await this.getTokenFn(this.messaging, {
+            if (!this.swRegistration && 'serviceWorker' in navigator) {
+                try {
+                    this.swRegistration =
+                        (await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js')) ||
+                        (await navigator.serviceWorker.register('/firebase-messaging-sw.js'));
+                } catch (swErr) {
+                    console.warn("FirebaseBridge: SW lookup failed in getFcmToken:", swErr);
+                }
+            }
+            const tokenOptions = {
                 vapidKey: 'YOUR_VAPID_KEY' // REPLACE WITH YOUR VAPID KEY
-            });
+            };
+            if (this.swRegistration) {
+                tokenOptions.serviceWorkerRegistration = this.swRegistration;
+            }
+            return await this.getTokenFn(this.messaging, tokenOptions);
         } catch (error) {
             console.error("FirebaseBridge: Error getting FCM token:", error);
             return null;

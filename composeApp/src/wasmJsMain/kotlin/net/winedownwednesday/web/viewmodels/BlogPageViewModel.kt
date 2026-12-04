@@ -108,6 +108,12 @@ class BlogPageViewModel(
         _summaries.update { it - postId }
     }
 
+    fun clearUserState() {
+        _summaries.value = emptyMap()
+        _summarizing.value = emptySet()
+        _showTldr.value = false
+    }
+
     fun refresh(onComplete: () -> Unit) {
         viewModelScope.launch {
             appRepository.refreshAll()

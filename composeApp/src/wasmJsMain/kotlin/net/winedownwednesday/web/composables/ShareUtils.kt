@@ -61,14 +61,14 @@ fun buildShareUrl(contentType: String, id: String): String {
  * Build the SPA deep-link hash URL (used internally, not for sharing).
  */
 fun buildDeepLinkHash(contentType: String, id: String): String {
-    val paramName = when (contentType) {
-        "event" -> "eventId"
-        "wine" -> "wineId"
-        "member" -> "memberId"
-        "blog" -> "postId"
-        else -> "id"
+    return when (contentType) {
+        "event" -> "#events?eventId=$id"
+        "wine" -> "#wines?wineId=$id"
+        "member" -> "#members?memberId=$id"
+        "blog" -> "#blog?postId=$id"
+        "podcast" -> "#podcasts?podcastId=$id"
+        else -> "#${contentType}s?id=$id"
     }
-    return "#${contentType}s?$paramName=$id"
 }
 
 /**

@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cancel
@@ -229,10 +231,15 @@ fun SettingsPage(
                     }
                 } else {
                     // Wide: sidebar + detail pane
+                    val detailScrollState = rememberScrollState()
+                    LaunchedEffect(selectedCategory) {
+                        detailScrollState.scrollTo(0)
+                    }
                     Row(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .width(800.dp),
+                            .widthIn(max = 800.dp)
+                            .fillMaxWidth()
+                            .fillMaxHeight(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         // Sidebar
@@ -298,54 +305,68 @@ fun SettingsPage(
                                 .fillMaxHeight()
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(20.dp),
+                                modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.TopCenter
                             ) {
                                 Column(
-                                    modifier = Modifier.widthIn(max = 480.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(detailScrollState)
+                                        .padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    when (selectedCategory) {
-                                        SettingsCategory.NOTIFICATIONS -> NotificationsSection(
-                                            preferences = userProfile?.notificationPreferences,
-                                            isSaving = isSavingProfile,
-                                            onTogglePreference = { key, value ->
-                                                viewModel.updateNotificationPreference(key, value)
-                                            }
-                                        )
-                                        SettingsCategory.SECURITY -> SecuritySection(
-                                            hasPassword = userProfile?.hasPassword ?: false,
-                                            hasPasskey = userProfile?.hasPasskey ?: false,
-                                            passkeyCount = userProfile?.passkeyCount ?: 0,
-                                            passkeys = passkeys,
-                                            userEmail = userProfile?.email ?: "",
-                                            isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
-                                            isLoadingPasskeys = isLoadingPasskeys,
-                                            passkeyError = passkeyError,
-                                            onRegisterPasskey = { viewModel.registerPasskeyV2(it) },
-                                            onLinkPassword = { pw, cb -> viewModel.linkPasswordToAccount(pw, cb) },
-                                            onChangePassword = { cur, new, cb -> viewModel.changePassword(cur, new, cb) },
-                                            onDeletePasskey = { id, cb -> viewModel.deletePasskey(id, cb) },
-                                            onRenamePasskey = { id, lbl, cb -> viewModel.renamePasskey(id, lbl, cb) },
-                                            onAddPasskey = { viewModel.addAdditionalPasskey() },
-                                            onFetchPasskeys = { viewModel.fetchPasskeys() },
-                                            onClearPasskeyError = { viewModel.clearPasskeyError() },
-                                        )
-                                        SettingsCategory.PRIVACY -> PrivacySection(
-                                            blockedUsers = blockedUsers,
-                                            isUnblocking = isUnblocking,
-                                            onUnblock = { email ->
-                                                viewModel.unblockUser(email) { }
-                                            }
-                                        )
-                                        SettingsCategory.DANGER_ZONE -> DeleteAccountSection(
-                                            viewModel = viewModel,
-                                            onLogout = onLogout
-                                        )
+                                    Column(
+                                        modifier = Modifier.widthIn(max = 480.dp),
+                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        when (selectedCategory) {
+                                            SettingsCategory.NOTIFICATIONS -> NotificationsSection(
+                                                preferences = userProfile?.notificationPreferences,
+                                                isSaving = isSavingProfile,
+                                                onTogglePreference = { key, value ->
+                                                    viewModel.updateNotificationPreference(key, value)
+                                                }
+                                            )
+                                            SettingsCategory.SECURITY -> SecuritySection(
+                                                hasPassword = userProfile?.hasPassword ?: false,
+                                                hasPasskey = userProfile?.hasPasskey ?: false,
+                                                passkeyCount = userProfile?.passkeyCount ?: 0,
+                                                passkeys = passkeys,
+                                                userEmail = userProfile?.email ?: "",
+                                                isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
+                                                isLoadingPasskeys = isLoadingPasskeys,
+                                                passkeyError = passkeyError,
+                                                onRegisterPasskey = { viewModel.registerPasskeyV2(it) },
+                                                onLinkPassword = { pw, cb -> viewModel.linkPasswordToAccount(pw, cb) },
+                                                onChangePassword = { cur, new, cb -> viewModel.changePassword(cur, new, cb) },
+                                                onDeletePasskey = { id, cb -> viewModel.deletePasskey(id, cb) },
+                                                onRenamePasskey = { id, lbl, cb -> viewModel.renamePasskey(id, lbl, cb) },
+                                                onAddPasskey = { viewModel.addAdditionalPasskey() },
+                                                onFetchPasskeys = { viewModel.fetchPasskeys() },
+                                                onClearPasskeyError = { viewModel.clearPasskeyError() },
+                                            )
+                                            SettingsCategory.PRIVACY -> PrivacySection(
+                                                blockedUsers = blockedUsers,
+                                                isUnblocking = isUnblocking,
+                                                onUnblock = { email ->
+                                                    viewModel.unblockUser(email) { }
+                                                }
+                                            )
+                                            SettingsCategory.DANGER_ZONE -> DeleteAccountSection(
+                                                viewModel = viewModel,
+                                                onLogout = onLogout
+                                            )
+                                        }
                                     }
                                 }
+                                VerticalScrollbar(
+                                    adapter = rememberScrollbarAdapter(detailScrollState),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .fillMaxHeight()
+                                        .padding(end = 2.dp, top = 8.dp, bottom = 8.dp),
+                                    style = wdwScrollbarStyle()
+                                )
                             }
                         }
                     }

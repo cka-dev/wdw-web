@@ -75,6 +75,7 @@ import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import net.winedownwednesday.web.viewmodels.MembersPageViewModel
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
+import net.winedownwednesday.web.viewmodels.PodcastsPageViewModel
 import net.winedownwednesday.web.viewmodels.WinePageViewModel
 import net.winedownwednesday.web.data.repositories.AppRepository
 import org.koin.compose.koinInject
@@ -157,6 +158,7 @@ fun AppNavigation(
     val wineViewModel: WinePageViewModel = koinInject()
     val membersViewModel: MembersPageViewModel = koinInject()
     val blogViewModel: BlogPageViewModel = koinInject()
+    val podcastsViewModel: PodcastsPageViewModel = koinInject()
     val messagingViewModel: MessagingViewModel = koinInject()
     val appRepository: AppRepository = koinInject()
     val featureFlags by appRepository.featureFlags.collectAsState()
@@ -238,12 +240,19 @@ fun AppNavigation(
     }
 
     // --- Auth-driven redirects -------------------------------------------
+    val clearPerUserCaches: () -> Unit = {
+        wineViewModel.clearUserState()
+        eventsViewModel.clearUserState()
+        blogViewModel.clearUserState()
+    }
+
     val performLogout: () -> Unit = {
         scope.launch {
             val top = backStack.lastOrNull() as? Route
             if (top == Route.Profile || top == Route.Settings || top == Route.Messaging) {
                 replaceTop(Route.Home)
             }
+            clearPerUserCaches()
             messagingViewModel.disconnectAndAwait()
             authViewModel.logout()
         }
@@ -255,6 +264,7 @@ fun AppNavigation(
             authViewModel.requestNotificationPermissionAndGetToken()
             replaceTop(Route.Profile)
         } else if (isAuthReady && !isLoggedIn) {
+            clearPerUserCaches()
             messagingViewModel.disconnect()
         }
     }
@@ -287,8 +297,11 @@ fun AppNavigation(
         extractHashParam(hash, "memberId")
             ?.toLongOrNull()
             ?.let { membersViewModel.setPendingMemberId(it) }
-        extractHashParam(hash, "postId")
+        (extractHashParam(hash, "postId") ?: extractHashParam(hash, "post"))
             ?.let { blogViewModel.setPendingPostId(it) }
+        extractHashParam(hash, "podcastId")
+            ?.toLongOrNull()
+            ?.let { podcastsViewModel.setPendingPodcastId(it) }
     }
 
     // --- Browser history sync --------------------------------------------
@@ -296,7 +309,8 @@ fun AppNavigation(
     // so the URL hash always reflects the current page.
     LaunchedEffect(currentRoute) {
         val hash = "#${currentRoute.toHash()}"
-        if (window.location.hash != hash) {
+        val currentBase = window.location.hash.substringBefore('?')
+        if (currentBase != hash) {
             window.history.pushState(null?.toJsString(), "", hash)
         }
     }

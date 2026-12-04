@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,37 @@ fun PodcastsPage(
         sortedEpisodes?.filter { it.matchesQuery(searchQuery) }
     }
     val selectedEpisode = viewModel.selectedEpisode.collectAsState()
+    val pendingPodcastId by viewModel.pendingPodcastId.collectAsState()
+
+    // Deep-link: auto-select episode by ID
+    LaunchedEffect(episodes, pendingPodcastId) {
+        val id = pendingPodcastId ?: return@LaunchedEffect
+        val match = episodes?.firstOrNull { it.id == id }
+        if (match != null) {
+            viewModel.setSelectedEpisode(match)
+            viewModel.clearPendingPodcastId()
+        }
+    }
+
+    // URL sync for selected episode (uses replaceState & section guard)
+    DisposableEffect(selectedEpisode.value?.id) {
+        val ep = selectedEpisode.value
+        if (ep != null) {
+            kotlinx.browser.window.history.replaceState(
+                null?.toJsString(), "", "#podcasts?podcastId=${ep.id}"
+            )
+        }
+        onDispose {
+            val cur = kotlinx.browser.window.location.hash
+            if (selectedEpisode.value == null &&
+                (cur == "#podcasts" || cur.startsWith("#podcasts?"))
+            ) {
+                kotlinx.browser.window.history.replaceState(
+                    null?.toJsString(), "", "#podcasts"
+                )
+            }
+        }
+    }
 
     val isTouchDevice = LocalIsTouchDevice.current
     var isRefreshing by remember { mutableStateOf(false) }
@@ -385,31 +417,35 @@ fun KmpYoutubeVideoPlayer(url: String) {
 }
 
 fun extractYouTubeVideoId(url: String): String {
-    if (!url.contains("youtube.com") && !url.contains("youtu.be")) {
+    val trimmed = url.trim()
+    if (!trimmed.contains("youtube.com", ignoreCase = true) &&
+        !trimmed.contains("youtu.be", ignoreCase = true)
+    ) {
         return ""
     }
 
-    if (url.contains("youtu.be")) {
-        val parts = url.split("/")
-        if (parts.isNotEmpty()) {
-            val lastPart = parts.last()
-            return lastPart.split("?")[0]
-        }
-        return ""
-    }
+    val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
 
-    val queryStart = url.indexOf("?")
-    if (queryStart == -1) {
-        return ""
-    }
+    // Short share URL: https://youtu.be/<id>
+    val shortMatch = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+        .find(trimmed)
+    if (shortMatch != null) return shortMatch.groupValues[1]
 
-    val queryString = url.substring(queryStart + 1)
-    val queryParams = queryString.split("&")
+    // Path-based formats: /shorts/<id>, /embed/<id>, /live/<id>
+    val pathMatch = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+        .find(trimmed)
+    if (pathMatch != null) return pathMatch.groupValues[1]
 
-    for (param in queryParams) {
-        val parts = param.split("=")
+    // Standard watch URL query parameter: ?v=<id> or &v=<id>
+    val queryStart = trimmed.indexOf('?')
+    if (queryStart == -1) return ""
+
+    val queryString = trimmed.substring(queryStart + 1).substringBefore('#')
+    for (param in queryString.split('&')) {
+        val parts = param.split('=', limit = 2)
         if (parts.size == 2 && parts[0] == "v") {
-            return parts[1]
+            val candidate = parts[1].trim()
+            if (idPattern.matches(candidate)) return candidate
         }
     }
 
@@ -552,7 +588,7 @@ fun EpisodeVideoPopup(episode: Episode, onDismissRequest: () -> Unit) {
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color.Black,
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.9f)
@@ -588,12 +624,14 @@ fun EpisodeVideoContent(episode: Episode, onCloseClick: () -> Unit) {
                 Text(
                     text = episode.title,
                     style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = onCloseClick) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close"
+                        contentDescription = "Close",
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -618,7 +656,8 @@ fun EpisodeVideoContent(episode: Episode, onCloseClick: () -> Unit) {
 
             Text(
                 text = episode.description,
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
 }

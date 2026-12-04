@@ -39,13 +39,13 @@ private const val SEEN_KEY = "wdw_whats_new_seen_version"
  * (stored in localStorage), or null if never seen.
  */
 fun getSeenWhatsNewVersion(): String? =
-    localStorage.getItem(SEEN_KEY)
+    runCatching { localStorage.getItem(SEEN_KEY) }.getOrNull()
 
 /**
  * Marks the given version as "seen" in localStorage.
  */
 fun markWhatsNewSeen(version: String) {
-    localStorage.setItem(SEEN_KEY, version)
+    runCatching { localStorage.setItem(SEEN_KEY, version) }
 }
 
 /**

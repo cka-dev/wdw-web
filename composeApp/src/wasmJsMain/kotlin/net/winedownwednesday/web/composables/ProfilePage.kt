@@ -178,15 +178,16 @@ fun ProfilePage(
                                     OnboardingWizard(
                                         profile = userProfile,
                                         userEmail = userEmail,
-                                        onComplete = { updatedProfile ->
+                                        onComplete = { updatedProfile, onSaveResult ->
                                             viewModel.saveProfile(updatedProfile) { success ->
+                                                onSaveResult(success)
                                                 if (success) {
-                                                    editMode = false
                                                     showSuccessToast = true
                                                     showFailureToast = false
-                                                    // Brief delay to show success, then go Home
+                                                    // Brief delay so COMPLETE screen is visible, then exit editMode & go Home
                                                     coroutineScope.launch {
                                                         delay(1500)
+                                                        editMode = false
                                                         onNavigateHome()
                                                     }
                                                 } else {
@@ -953,7 +954,8 @@ fun BirthDateField(
 
 private fun convertMillisToDate(millis: Long): String {
     val instant = Instant.fromEpochMilliseconds(millis)
-    val localDateTime = instant.toLocalDateTime(TimeZone.currentSystemDefault())
+    // Material3 DatePicker stores calendar selections as UTC midnight timestamps
+    val localDateTime = instant.toLocalDateTime(TimeZone.UTC)
     val date = localDateTime.date
     return buildString {
         append((date.month.ordinal + 1).toString().padStart(2, '0'))
@@ -976,6 +978,7 @@ fun ProfilePictureSection(
     var showActionSheet by remember { mutableStateOf(false) }
     var showFullScreenViewer by remember { mutableStateOf(false) }
     var bitmapToCrop by remember { mutableStateOf<Bitmap?>(null) }
+    var imageDecodeError by remember { mutableStateOf<String?>(null) }
     val hasExistingPhoto = !profileImageUrl.isNullOrEmpty() || profileImageBitmap != null
 
     Box(
@@ -989,18 +992,22 @@ fun ProfilePictureSection(
         ) { file ->
             if (file != null) {
                 coroutineScope.launch {
-                    val bytes = file.readBytes()
-                    val skiaImage = Image.makeFromEncoded(bytes)
-                    val bitmap = Bitmap().apply {
-                        allocPixels(
-                            ImageInfo.makeN32Premul(
-                                skiaImage.width,
-                                skiaImage.height
+                    try {
+                        val bytes = file.readBytes()
+                        val skiaImage = Image.makeFromEncoded(bytes)
+                        val bitmap = Bitmap().apply {
+                            allocPixels(
+                                ImageInfo.makeN32Premul(
+                                    skiaImage.width,
+                                    skiaImage.height
+                                )
                             )
-                        )
+                        }
+                        skiaImage.readPixels(bitmap, 0, 0)
+                        bitmapToCrop = bitmap
+                    } catch (_: Throwable) {
+                        imageDecodeError = "Could not open this image. Please choose a PNG, JPEG, or WebP photo."
                     }
-                    skiaImage.readPixels(bitmap, 0, 0)
-                    bitmapToCrop = bitmap
                 }
             }
         }
@@ -1098,6 +1105,19 @@ fun ProfilePictureSection(
                 bitmapToCrop = null
             },
             onDismiss = { bitmapToCrop = null }
+        )
+    }
+
+    imageDecodeError?.let { errorMessage ->
+        AlertDialog(
+            onDismissRequest = { imageDecodeError = null },
+            title = { Text("Unsupported Image") },
+            text = { Text(errorMessage) },
+            confirmButton = {
+                Button(onClick = { imageDecodeError = null }) {
+                    Text("OK")
+                }
+            }
         )
     }
 }

@@ -49,7 +49,7 @@ private const val YOUTUBE_URL      = "https://www.youtube.com/@uncorked.conversa
 private const val PLAY_STORE_URL   =
     "https://play.google.com/store/apps/details?id=net.winedownwednesday.android"
 private const val APP_STORE_URL    = "https://apps.apple.com/us/app/wine-down-wednesday/id6760641629"
-private const val PRIVACY_POLICY_URL =
+internal const val PRIVACY_POLICY_URL =
     "https://www.freeprivacypolicy.com/live/6a72afcb-3f5c-4093-aee9-98a35c3b637c"
 
 // ──────────────────────────────────────────────────────────
@@ -206,6 +206,10 @@ private fun FooterLabel(text: String) {
 // ──────────────────────────────────────────────────────────
 @Composable
 fun CompactFooter(modifier: Modifier = Modifier) {
+    var showContactForm by remember { mutableStateOf(false) }
+    if (showContactForm) {
+        ContactFormDialog(onDismiss = { showContactForm = false })
+    }
     var badgesReady by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(300)
@@ -230,15 +234,18 @@ fun CompactFooter(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Social icons (white tinted)
-            if (badgesReady) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Social + Contact icons
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (badgesReady) {
                     Icon(
                         painter = painterResource(Res.drawable.ig_logo_96),
                         contentDescription = "Instagram",
                         tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(20.dp)
                             .clickable { window.open(INSTAGRAM_URL) }
                     )
                     Icon(
@@ -246,10 +253,18 @@ fun CompactFooter(modifier: Modifier = Modifier) {
                         contentDescription = "YouTube",
                         tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(20.dp)
                             .clickable { window.open(YOUTUBE_URL) }
                     )
                 }
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Default.Email,
+                    contentDescription = "Contact Us",
+                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { showContactForm = true }
+                )
             }
 
             // Store badges
@@ -260,8 +275,8 @@ fun CompactFooter(modifier: Modifier = Modifier) {
                         contentDescription = "Google Play",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .height(24.dp)
-                            .widthIn(max = 80.dp)
+                            .height(22.dp)
+                            .widthIn(max = 74.dp)
                             .clickable { window.open(PLAY_STORE_URL) }
                     )
                     Image(
@@ -270,19 +285,30 @@ fun CompactFooter(modifier: Modifier = Modifier) {
                         contentDescription = "App Store",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .height(24.dp)
-                            .widthIn(max = 80.dp)
+                            .height(22.dp)
+                            .widthIn(max = 74.dp)
                             .clickable { window.open(APP_STORE_URL) }
                     )
                 }
             }
 
-            // Version label
-            Text(
-                text = "v${BuildConfig.VERSION}",
-                fontSize = 9.sp,
-                color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.3f),
-            )
+            // Privacy Policy & version
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Privacy",
+                    fontSize = 10.sp,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.65f),
+                    modifier = Modifier.clickable { window.open(PRIVACY_POLICY_URL) }
+                )
+                Text(
+                    text = "v${BuildConfig.VERSION}",
+                    fontSize = 9.sp,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f),
+                )
+            }
         }
     }
 }

@@ -26,18 +26,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Podcasts
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.WineBar
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,6 +74,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import net.winedownwednesday.web.getSafeAreaInsetBottom
 import net.winedownwednesday.web.isIOS
@@ -94,6 +102,7 @@ fun TopNavItem(
     onClick: () -> Unit
 ) {
     val isSelected = currentRoute == target
+    var isHovered by remember { mutableStateOf(false) }
 
     val textColor by animateColorAsState(
         targetValue = if (isSelected) Color(0xFFFF7F33)
@@ -106,22 +115,51 @@ fun TopNavItem(
         animationSpec = tween(durationMillis = 300)
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "navPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.65f,
-        targetValue  = 1f,
-        animationSpec = infiniteRepeatable(
-            animation  = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
+    // Gate infinite pulse strictly to active hover so idle screens have zero continuous redraws.
+    val pulseAlpha = if (isHovered && isSelected) {
+        val infiniteTransition = rememberInfiniteTransition(label = "navPulse")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 0.7f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse"
+        )
+        animated
+    } else {
+        1f
+    }
+
+    val glowBrush = remember {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color(0xFFFF7F33).copy(alpha = 0.35f),
+                Color(0xFFFF7F33).copy(alpha = 0.35f),
+                Color.Transparent
+            )
+        )
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .padding(horizontal = 8.dp)
             .hoverScale(scale = 1.12f)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        when (event.type) {
+                            PointerEventType.Enter -> isHovered = true
+                            PointerEventType.Exit  -> isHovered = false
+                            else                   -> Unit
+                        }
+                    }
+                }
+            }
             .clickable { onClick() }
     ) {
         Text(
@@ -136,23 +174,16 @@ fun TopNavItem(
                 modifier = Modifier
                     .height(10.dp)
                     .fillMaxWidth()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color(0xFFFF7F33).copy(alpha = 0.35f * pulseAlpha),
-                                Color(0xFFFF7F33).copy(alpha = 0.35f * pulseAlpha),
-                                Color.Transparent
-                            )
-                        )
-                    )
+                    .graphicsLayer { alpha = pulseAlpha }
+                    .background(glowBrush)
             )
         }
         Box(
             modifier = Modifier
                 .height(indicatorHeight)
                 .fillMaxWidth()
-                .background(Color(0xFFFF7F33).copy(alpha = if (isSelected) pulseAlpha else 1f))
+                .graphicsLayer { alpha = if (isSelected) pulseAlpha else 1f }
+                .background(Color(0xFFFF7F33))
         )
     }
 }
@@ -247,7 +278,7 @@ fun TopNavBar(
                                 )
                             }
                         }
-                    } else if (uiState is LoginUIState.Idle) {
+                    } else {
                         IconButton(
                             onClick = { onNavigate(Route.Login) }
                         ) {
@@ -312,7 +343,7 @@ fun TopNavBar(
                                     )
                                 }
                             }
-                        } else if (uiState is LoginUIState.Idle) {
+                        } else {
                             Spacer(modifier = Modifier.width(16.dp))
                             TopNavItem(
                                 label        = "Member Login",
@@ -452,15 +483,22 @@ fun NavDrawerContent(
     onThemeToggle: () -> Unit = {},
     onNavigate: (Route) -> Unit
 ) {
+    var showContactForm by remember { mutableStateOf(false) }
+    if (showContactForm) {
+        ContactFormDialog(onDismiss = { showContactForm = false })
+    }
+
     val drawerItems = listOf(
-        Triple("Members",       Icons.Default.People,                  Route.Members),
-        Triple("Tasting Notes", Icons.AutoMirrored.Filled.Article,     Route.Blog)
+        Triple("Our Story",     Icons.Default.Info,                Route.About),
+        Triple("Members",       Icons.Default.People,              Route.Members),
+        Triple("Tasting Notes", Icons.AutoMirrored.Filled.Article, Route.Blog)
     )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState())
             .padding(top = 48.dp, start = 16.dp, end = 16.dp)
     ) {
         Text(
@@ -482,7 +520,7 @@ fun NavDrawerContent(
                         onNavigate(route)
                     }
                     .background(
-                        if (isSelected) Color(0xFF333333) else Color.Transparent,
+                        if (isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
                         shape = RoundedCornerShape(8.dp)
                     )
                     .padding(vertical = 12.dp, horizontal = 12.dp)
@@ -503,8 +541,57 @@ fun NavDrawerContent(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // Push haptic settings to the bottom
-        Spacer(modifier = Modifier.weight(1f))
+        // Contact Us & Privacy Policy (mobile parity with desktop footer)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
+                    showContactForm = true
+                }
+                .padding(vertical = 12.dp, horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Email,
+                contentDescription = "Contact Us",
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = "Contact Us",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
+                    window.open(PRIVACY_POLICY_URL, "_blank")
+                }
+                .padding(vertical = 12.dp, horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Policy,
+                contentDescription = "Privacy Policy",
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = "Privacy Policy",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+
+        // Push theme & haptic settings down
+        Spacer(modifier = Modifier.height(24.dp))
 
         // ── Theme Toggle ──────────────────────────────────────────────────
         HorizontalDivider(
@@ -602,7 +689,8 @@ fun NavDrawerContent(
                 ) {
                     Text(
                         text = category.label,
-                        color = if (enabled) Color.White else Color(0xFF777777),
+                        color = if (enabled) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
                         fontSize = 13.sp
                     )
                     Surface(
