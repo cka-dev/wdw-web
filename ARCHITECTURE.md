@@ -162,7 +162,7 @@ To prevent leaking project identifiers and credentials, four JS files are exclud
 - **Account Deletion (Play Store Compliance)**:
     - Users can permanently delete their account from the **Settings page** "Danger Zone" section.
     - Requires typing "DELETE MY ACCOUNT" as a confirmation phrase.
-    - Backend `deleteAccount` Cloud Function chains: hard-delete from Stream Chat → delete Firestore profile → delete Firebase Auth account.
+    - Backend `deleteAccount` Cloud Function deletes the **Firebase Auth account first** (aborting on hard error so zombie Auth accounts cannot survive) before cleaning up Stream Chat, Firestore, and Storage.
     - On success, the client signs out via `FirebaseBridge.signOut()`.
 - **Vino AI Bot** (`vino-bot`):
     - **Identity**: Vino is the WDW community AI sommelier — professional but approachable personality, wine-knowledgeable with a warm tone.
@@ -237,7 +237,7 @@ Enhanced profile picture management in `ProfilePage.kt`:
 - **Action Sheet**: When editing and a photo exists, clicking the avatar shows a menu: View Photo, Re-crop Photo, Choose New Photo, Remove Photo. When no photo exists, tap goes directly to file picker.
 - **Image Cropping** (`ImageCropperDialog.kt`): Pure-Compose cropper with circle mask overlay, drag-to-pan, scroll-to-zoom. Produces a 512×512px cropped bitmap.
 - **Full-Screen Viewer**: Dialog preview of current profile photo at full resolution.
-- **Remove Photo**: Clears both `profileImageBitmap` and `profileImageUrl`, allowing users to revert to the placeholder.
+- **Remove Photo**: Clears both `profileImageBitmap` and `profileImageUrl` and sets explicit opt-in `removeProfileImage = true` on `UserProfileData` (matching `updateUserProfile` & `ContractSerializationTest.kt`), since omitting `profileImageUrl` never clears an existing avatar.
 - **Upload Optimisation**: Profile images are serialized as JPEG (quality 80) on the client, then server-side `sharp` resizes to 600px max width, converts to WebP, and sets `cacheControl: public, max-age=31536000, immutable`. The `fetchUserProfile` response no longer returns `profileImageBitmap` (always null; the field is client-local only).
 
 ### Profile Data Integrity
@@ -711,12 +711,12 @@ A 7-step guided wizard shown to new users (where `isOnboardingComplete != true`)
 - **About You**: Profession, Company, Interests (comma-separated), Favorite Wines (comma-separated), About Me
 
 ### Nudging (Two-Tier)
-A scheduled Cloud Function (`nudgeIncompleteProfiles`) runs every 24 hours:
+A scheduled Cloud Function (`nudgeIncompleteProfiles`) runs daily at 10:00 AM ET:
 
 | Tier | Trigger | Channel | Dedup Field |
 |------|---------|---------|-------------|
 | **1** | Profile incomplete > 48h | Vino DM nudge | `nudgedAt` |
 | **2** | Profile incomplete > 7 days | Email via dispatcher | `emailNudgedAt` |
 
-After two touches, no further nudges are sent. Only users who received the initial welcome (`welcomedAt` set) are eligible for nudging.
+After two touches, no further nudges are sent. Eligible targets are incomplete non-test profiles with `registeredAt` in `[max(NUDGE_ROLLOUT_DATE, now - 30d), now - 48h]` (no `welcomedAt` prerequisite gate).
 
