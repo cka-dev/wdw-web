@@ -30,7 +30,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.time.Clock
 import kotlinx.browser.window
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import org.jetbrains.compose.resources.painterResource
 import wdw_web.composeapp.generated.resources.Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917
 import wdw_web.composeapp.generated.resources.Google_Play_App
@@ -158,9 +161,14 @@ fun Footer(modifier: Modifier = Modifier) {
 
             // ── Col 4 · Legal ─────────────────────────────────────────
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val currentYear = remember {
+                    Clock.System.now()
+                        .toLocalDateTime(TimeZone.currentSystemDefault())
+                        .year
+                }
                 FooterLabel("Legal")
                 Text(
-                    text = "© 2025 Wine Down Wednesday · v${BuildConfig.VERSION}",
+                    text = "© $currentYear Wine Down Wednesday · v${BuildConfig.VERSION}",
                     fontSize = 11.sp,
                     color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.5f),
                 )

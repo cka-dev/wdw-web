@@ -69,6 +69,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Scale
+import coil3.size.Size
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.MemberSection
 import net.winedownwednesday.web.data.models.UserProfileData
@@ -685,6 +689,17 @@ private fun MemberDetailPane(
 
     // Full-size profile photo dialog
     if (showFullPhoto) {
+        val platformContext = LocalPlatformContext.current
+        val fullPhotoRequest = remember(member.profilePictureUrl, platformContext) {
+            member.profilePictureUrl.takeIf { it.isNotBlank() }?.let { url ->
+                ImageRequest.Builder(platformContext)
+                    .data(url)
+                    .size(Size(1200, 1200))
+                    .scale(Scale.FIT)
+                    .memoryCacheKey("$url#full1200")
+                    .build()
+            }
+        }
         Dialog(onDismissRequest = { showFullPhoto = false }) {
             Box(
                 modifier = Modifier
@@ -693,7 +708,7 @@ private fun MemberDetailPane(
                 contentAlignment = Alignment.Center,
             ) {
                 AsyncImage(
-                    model              = member.profilePictureUrl,
+                    model              = fullPhotoRequest ?: member.profilePictureUrl,
                     contentDescription = "${member.name}'s full photo",
                     contentScale       = ContentScale.Fit,
                     modifier           = Modifier
@@ -766,43 +781,54 @@ fun MemberAvatar(
     onClick: (() -> Unit)? = null,
 ) {
     var imageFailed by remember(imageUrl) { mutableStateOf(false) }
-    val showInitials = imageUrl.isNullOrBlank() || imageFailed
+    var imageLoaded by remember(imageUrl) { mutableStateOf(false) }
+    val showImage = !imageUrl.isNullOrBlank() && !imageFailed
+    val platformContext = LocalPlatformContext.current
+    val avatarRequest = remember(imageUrl, platformContext) {
+        if (imageUrl.isNullOrBlank()) null
+        else ImageRequest.Builder(platformContext)
+            .data(imageUrl)
+            .size(Size(320, 320))
+            .scale(Scale.FILL)
+            .memoryCacheKey("$imageUrl#avatar320")
+            .build()
+    }
 
-    if (showInitials) {
-        Box(
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(WdwOrange.copy(alpha = 0.15f))
-                .then(
-                    if (onClick != null) Modifier.clickable(onClick = onClick)
-                    else Modifier
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            val initials = name.split(" ")
-                .mapNotNull { it.firstOrNull()?.uppercase() }
-                .take(2).joinToString("")
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(WdwOrange.copy(alpha = 0.15f))
+            .then(
+                if (onClick != null) Modifier.clickable(onClick = onClick)
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!showImage || !imageLoaded) {
+            val initials = remember(name) {
+                name.split(" ")
+                    .mapNotNull { it.firstOrNull()?.uppercase() }
+                    .take(2)
+                    .joinToString("")
+                    .ifEmpty { "?" }
+            }
             Text(
-                text = initials.ifEmpty { "?" },
+                text = initials,
                 fontSize = (size.value * 0.35f).sp,
                 fontWeight = FontWeight.Bold,
                 color = WdwOrange,
             )
         }
-    } else {
-        AsyncImage(
-            model = imageUrl,
-            contentDescription = "$name's photo",
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .then(
-                    if (onClick != null) Modifier.clickable(onClick = onClick)
-                    else Modifier
-                ),
-            onError = { imageFailed = true },
-        )
+        if (showImage && avatarRequest != null) {
+            AsyncImage(
+                model = avatarRequest,
+                contentDescription = "$name's photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { imageLoaded = true },
+                onError = { imageFailed = true },
+            )
+        }
     }
 }

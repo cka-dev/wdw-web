@@ -90,7 +90,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.HtmlElementView
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
+import coil3.request.ImageRequest
+import coil3.size.Scale
+import coil3.size.Size
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
@@ -498,13 +502,39 @@ fun EventCard(
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                AsyncImage(
-                    model = event.imageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                val platformContext = LocalPlatformContext.current
+                val hasImage = event.imageUrl.isNotBlank()
+                var imageLoaded by remember(event.imageUrl) { mutableStateOf(false) }
+                var imageFailed by remember(event.imageUrl) { mutableStateOf(false) }
+                val cardRequest = remember(event.imageUrl, platformContext) {
+                    if (!hasImage) null
+                    else ImageRequest.Builder(platformContext)
+                        .data(event.imageUrl)
+                        .size(Size(800, 450))
+                        .scale(Scale.FILL)
+                        .memoryCacheKey("${event.imageUrl}#card800x450")
+                        .build()
+                }
+                if (!hasImage || !imageLoaded || imageFailed) {
+                    Image(
+                        painter = painterResource(Res.drawable.placeholder),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (cardRequest != null && !imageFailed) {
+                    AsyncImage(
+                        model = cardRequest,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        onSuccess = { imageLoaded = true },
+                        onError = { imageFailed = true }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
