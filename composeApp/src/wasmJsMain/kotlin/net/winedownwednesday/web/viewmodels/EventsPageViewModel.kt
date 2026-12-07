@@ -4,8 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.await
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
@@ -25,14 +28,23 @@ import net.winedownwednesday.web.utils.toEventLocalDate
 class EventsPageViewModel(
     private val repository: AppRepository
 ) : ViewModel() {
-    private val _allEvents = MutableStateFlow<List<Event>?>(emptyList())
+    private val _allEvents = MutableStateFlow<List<Event>?>(null)
     val allEvents = _allEvents.asStateFlow()
 
-    private val _upcomingEvents = MutableStateFlow<List<Event>?>(emptyList())
+    private val _upcomingEvents = MutableStateFlow<List<Event>?>(null)
     val upcomingEvents = _upcomingEvents.asStateFlow()
 
-    private val _pastEvents = MutableStateFlow<List<Event>?>(emptyList())
+    private val _pastEvents = MutableStateFlow<List<Event>?>(null)
     val pastEvents = _pastEvents.asStateFlow()
+
+    val isLoading: StateFlow<Boolean> = combine(
+        repository.events,
+        repository.initialLoadComplete,
+    ) { events, initialDone ->
+        events == null && !initialDone
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val lastError: StateFlow<String?> = repository.lastError
 
     private val _pastEventsByYear = MutableStateFlow<Map<Int, List<Event>>>(emptyMap())
     val pastEventsByYear = _pastEventsByYear.asStateFlow()
@@ -133,9 +145,6 @@ class EventsPageViewModel(
             try {
                 val success = repository.cancelRsvp(eventId, email)
                 onResult(success)
-                if (success) {
-                    repository.refreshAll()
-                }
             } catch (_: Exception) {
                 onResult(false)
             }

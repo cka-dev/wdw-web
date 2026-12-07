@@ -1,5 +1,6 @@
 package net.winedownwednesday.web.data.repositories
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +16,7 @@ import net.winedownwednesday.web.data.Episode
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
+import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.AuthenticationResponse
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ChangePasswordRequest
@@ -23,6 +25,7 @@ import net.winedownwednesday.web.data.models.FcmInstanceRegistrationRequest
 import net.winedownwednesday.web.data.models.FeaturedWinesResponse
 import net.winedownwednesday.web.data.models.FeatureFlags
 import net.winedownwednesday.web.data.models.FirebaseAuthResponse
+import net.winedownwednesday.web.data.models.InitialDataResponse
 import net.winedownwednesday.web.data.models.PublicKeyCredentialCreationOptions
 import net.winedownwednesday.web.data.models.PublicKeyCredentialRequestOptions
 import net.winedownwednesday.web.data.models.RSVPRequest
@@ -31,7 +34,11 @@ import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.WhatsNew
 import net.winedownwednesday.web.data.models.EventPromo
 import net.winedownwednesday.web.data.network.ApiResult
+import net.winedownwednesday.web.data.network.InitialDataFetchResult
+import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.data.network.ProfileFetchResult
 import net.winedownwednesday.web.data.network.RemoteDataSource
+import kotlin.time.Clock
 
 class AppRepository (
     private val remoteDataSource: RemoteDataSource
@@ -46,13 +53,13 @@ class AppRepository (
     private val _blogPosts = MutableStateFlow<List<BlogPost>?>(null)
     val blogPosts = _blogPosts.asStateFlow()
 
-    private val _episodes = MutableStateFlow<List<Episode>?>(listOf())
+    private val _episodes = MutableStateFlow<List<Episode>?>(null)
     val episodes = _episodes.asStateFlow()
 
-    private val _aboutItems = MutableStateFlow<List<AboutItem>?>(listOf())
+    private val _aboutItems = MutableStateFlow<List<AboutItem>?>(null)
     val aboutItems = _aboutItems.asStateFlow()
 
-    private val _wineList = MutableStateFlow<List<Wine>?>(listOf())
+    private val _wineList = MutableStateFlow<List<Wine>?>(null)
     val wineList = _wineList.asStateFlow()
     
     private val _featuredWinesResponse = MutableStateFlow<FeaturedWinesResponse?>(null)
@@ -78,129 +85,372 @@ class AppRepository (
     private val _initialLoadComplete = MutableStateFlow(false)
     val initialLoadComplete: StateFlow<Boolean> = _initialLoadComplete.asStateFlow()
 
-    init {
-        repositoryScope.launch { refreshAll() }
+    /** True once either persistent cache hydrated or network initial data succeeded. */
+    private val _hasLoadedInitialData = MutableStateFlow(false)
+    val hasLoadedInitialData: StateFlow<Boolean> = _hasLoadedInitialData.asStateFlow()
+
+    /** True while a network refresh is actively in flight. */
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    /** True when displayed data came from local cache and hasn't revalidated yet. */
+    private val _isShowingCachedData = MutableStateFlow(false)
+    val isShowingCachedData: StateFlow<Boolean> = _isShowingCachedData.asStateFlow()
+
+    /** Non-null when no cached data is available and the latest fetch failed. */
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _lastSyncedAt = MutableStateFlow<Long?>(null)
+    val lastSyncedAt: StateFlow<Long?> = _lastSyncedAt.asStateFlow()
+
+    private var cachedInitialDataEtag: String? = null
+    private var inFlightRefresh: CompletableDeferred<Unit>? = null
+    private var pendingReconnectRefresh: Boolean = false
+
+    private var registeredFcmKey: String? = null
+    private var inFlightFcmKey: String? = null
+
+    private val _blockedUsers = MutableStateFlow<List<String>?>(null)
+    val blockedUsers: StateFlow<List<String>?> = _blockedUsers.asStateFlow()
+    private var blockedUsersFetchedAtMs: Long = 0L
+    private var inFlightBlockedUsers: CompletableDeferred<List<String>>? = null
+    private var sessionGeneration: Long = 0L
+
+    fun clearFcmRegistration() {
+        registeredFcmKey = null
+        inFlightFcmKey = null
     }
 
     /**
-     * Re-fetches all data from the server.
-     * Called on app startup and on pull-to-refresh.
+     * Clears all session-scoped caches (FCM registration + blocked-user cache)
+     * and advances [sessionGeneration] so any in-flight session-bound fetch
+     * from a previous user cannot populate state after logout or account switch.
+     */
+    fun clearUserSessionCaches() {
+        sessionGeneration++
+        clearFcmRegistration()
+        _blockedUsers.value = null
+        blockedUsersFetchedAtMs = 0L
+        inFlightBlockedUsers?.complete(emptyList())
+        inFlightBlockedUsers = null
+    }
+
+    init {
+        NetworkMonitor.start()
+        NetworkMonitor.onReconnect {
+            if (inFlightRefresh != null) {
+                pendingReconnectRefresh = true
+            } else {
+                repositoryScope.launch { refreshAll() }
+            }
+        }
+        NetworkMonitor.onTabVisible {
+            repositoryScope.launch { refreshIfStale() }
+        }
+        repositoryScope.launch {
+            hydrateFromLocalCache()
+            refreshAll()
+        }
+    }
+
+    private fun applyInitialData(initialData: InitialDataResponse) {
+        _members.value = initialData.members
+        _events.value = initialData.events
+        _episodes.value = initialData.episodes
+        _wineList.value = initialData.wines
+        _aboutItems.value = initialData.aboutItems
+        _memberSpotlight.value = initialData.memberSpotlight
+        _featuredWinesResponse.value = initialData.featuredWines
+        // Preserve already-fetched full content blocks on individual blog posts
+        // if incoming payload is compact (summary-only) and updatedAt matches.
+        _blogPosts.value = mergeCompactBlogPosts(
+            existingPosts = _blogPosts.value,
+            incomingPosts = initialData.blogPosts?.posts,
+        )
+        _featureFlags.value = initialData.featureFlags
+        _whatsNew.value = initialData.whatsNew
+        _eventPromo.value = initialData.eventPromo
+        _hasLoadedInitialData.value = true
+    }
+
+    private suspend fun hydrateFromLocalCache() {
+        if (_hasLoadedInitialData.value) return
+        val cached = LocalCacheStore.loadInitialData() ?: return
+        // Re-check after suspend point so stale cache never overwrites fresh network data
+        if (_hasLoadedInitialData.value) return
+        applyInitialData(cached.data)
+        cachedInitialDataEtag = cached.etag
+        _lastSyncedAt.value = cached.savedAtMs
+        _isShowingCachedData.value = true
+        _initialLoadComplete.value = true
+    }
+
+    /**
+     * Revalidates initial data in the background only if older than [maxAgeMs].
+     */
+    suspend fun refreshIfStale(maxAgeMs: Long = 5 * 60_000L) {
+        if (!NetworkMonitor.isOnline.value) return
+        val last = _lastSyncedAt.value ?: 0L
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (now - last >= maxAgeMs) {
+            refreshAll()
+        }
+    }
+
+    /**
+     * Re-fetches all data from the server using Stale-While-Revalidate +
+     * `If-None-Match` ETag validation and singleflight coalescing.
+     * Never wipes already-loaded or cached content on network errors.
      */
     suspend fun refreshAll() {
+        inFlightRefresh?.let { existing ->
+            existing.await()
+            return
+        }
+        val deferred = CompletableDeferred<Unit>()
+        inFlightRefresh = deferred
+        _isRefreshing.value = true
         try {
-            // Primary: single batch call replaces 8 individual requests
-            val initialData = remoteDataSource.fetchInitialData()
-            if (initialData != null) {
-                _members.value = initialData.members
-                _events.value = initialData.events
-                _episodes.value = initialData.episodes
-                _wineList.value = initialData.wines
-                _aboutItems.value = initialData.aboutItems
-                _memberSpotlight.value = initialData.memberSpotlight
-                _featuredWinesResponse.value = initialData.featuredWines
-                _blogPosts.value =
-                    if (initialData.blogPosts != null &&
-                        initialData.blogPosts.posts.isNotEmpty()
-                    ) initialData.blogPosts.posts
-                    else emptyList()
-                _featureFlags.value = initialData.featureFlags
-                _whatsNew.value = initialData.whatsNew
-                _eventPromo.value = initialData.eventPromo
-            } else {
-                // Fallback: parallelize individual calls if batch fails
-                coroutineScope {
-                    awaitAll(
-                        async { fetchMembers() },
-                        async { fetchEvents() },
-                        async { fetchEpisodes() },
-                        async { fetchBlogPosts() },
-                        async { fetchAboutItems() },
-                        async { fetchWines() },
-                        async { fetchFeaturedWinesResponse() },
-                        async { fetchMemberSpotlight() }
-                    )
+            if (!NetworkMonitor.isOnline.value) {
+                if (!_hasLoadedInitialData.value) {
+                    _lastError.value =
+                        "You're offline. Connect to the internet to load Wine Down Wednesday."
+                }
+                return
+            }
+
+            // Primary: single batch call with conditional ETag support
+            val conditionalEtag = if (_hasLoadedInitialData.value) cachedInitialDataEtag else null
+            when (val result = remoteDataSource.fetchInitialDataConditional(
+                ifNoneMatch = conditionalEtag,
+            )) {
+                is InitialDataFetchResult.Fresh -> {
+                    applyInitialData(result.data)
+                    cachedInitialDataEtag = result.etag
+                    _isShowingCachedData.value = false
+                    _lastError.value = null
+                    _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
+                    LocalCacheStore.saveInitialData(result.rawJson, result.etag)
+                }
+                is InitialDataFetchResult.NotModified -> {
+                    if (!_hasLoadedInitialData.value) {
+                        // Guard against orphaned ETag / 304 blank-app loop: clear ETag + cache
+                        // and refetch unconditionally.
+                        cachedInitialDataEtag = null
+                        LocalCacheStore.removeKey(LocalCacheStore.KEY_INITIAL_DATA)
+                        when (val retry = remoteDataSource.fetchInitialDataConditional(
+                            ifNoneMatch = null,
+                        )) {
+                            is InitialDataFetchResult.Fresh -> {
+                                applyInitialData(retry.data)
+                                cachedInitialDataEtag = retry.etag
+                                _isShowingCachedData.value = false
+                                _lastError.value = null
+                                _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
+                                LocalCacheStore.saveInitialData(retry.rawJson, retry.etag)
+                            }
+                            else -> fallbackToIndividualEndpoints()
+                        }
+                    } else {
+                        cachedInitialDataEtag = result.etag ?: cachedInitialDataEtag
+                        _isShowingCachedData.value = false
+                        _lastError.value = null
+                        _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
+                        LocalCacheStore.touchInitialDataTimestamp(cachedInitialDataEtag)
+                    }
+                }
+                is InitialDataFetchResult.Failed -> {
+                    fallbackToIndividualEndpoints()
                 }
             }
         } finally {
             _initialLoadComplete.value = true
+            _isRefreshing.value = false
+            inFlightRefresh = null
+            deferred.complete(Unit)
+            if (pendingReconnectRefresh) {
+                pendingReconnectRefresh = false
+                repositoryScope.launch { refreshAll() }
+            }
         }
     }
 
-    private suspend fun fetchMembers () {
-        try {
-            val remoteMemberList = remoteDataSource.fetchMembers()
-
-            if (!remoteMemberList.isNullOrEmpty()) {
-                _members.value = remoteMemberList
+    private suspend fun fallbackToIndividualEndpoints() {
+        // Only fall back to individual endpoints when online and no cached data exists
+        if (NetworkMonitor.isOnline.value && !_hasLoadedInitialData.value) {
+            var anySucceeded = false
+            coroutineScope {
+                val outcomes = awaitAll(
+                    async { fetchMembers() },
+                    async { fetchEvents() },
+                    async { fetchEpisodes() },
+                    async { fetchBlogPosts() },
+                    async { fetchAboutItems() },
+                    async { fetchWines() },
+                    async { fetchFeaturedWinesResponse() },
+                    async { fetchMemberSpotlight() }
+                )
+                anySucceeded = outcomes.any { it }
             }
-        } catch (_: Exception) { }
+            if (anySucceeded) {
+                _hasLoadedInitialData.value = true
+                _isShowingCachedData.value = false
+                _lastError.value = null
+                _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
+            } else {
+                _lastError.value =
+                    "Unable to load content right now. Check your connection and retry."
+            }
+        } else if (!_hasLoadedInitialData.value) {
+            _lastError.value =
+                "Unable to load content right now. Check your connection and retry."
+        }
     }
 
-    private suspend fun fetchEvents() {
-        try {
+    private suspend fun fetchMembers(): Boolean {
+        return try {
+            val remoteMemberList = remoteDataSource.fetchMembers()
+            if (remoteMemberList != null) {
+                _members.value = remoteMemberList
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun fetchEvents(): Boolean {
+        return try {
             val remoteEventList = remoteDataSource.fetchEvents()
             if (remoteEventList != null) {
                 _events.value = remoteEventList
-            } else {
-                _events.value = emptyList()
-            }
+                true
+            } else false
         } catch (_: Exception) {
-            _events.value = emptyList()
+            false
         }
     }
 
-    private suspend fun fetchBlogPosts() {
-        try {
+    private suspend fun fetchBlogPosts(): Boolean {
+        return try {
             val remoteBlogPostsResponse = remoteDataSource.fetchBlogPosts()
-            if (remoteBlogPostsResponse != null && remoteBlogPostsResponse.posts.isNotEmpty()) {
+            if (remoteBlogPostsResponse != null) {
                 _blogPosts.value = remoteBlogPostsResponse.posts
-            } else {
-                _blogPosts.value = emptyList()
-            }
+                true
+            } else false
         } catch (_: Exception) {
-            _blogPosts.value = emptyList()
+            false
         }
     }
 
-    private suspend fun fetchEpisodes() {
-        try {
+    private suspend fun fetchEpisodes(): Boolean {
+        return try {
             val remoteEpisodeList = remoteDataSource.fetchEpisodes()
-            if (!remoteEpisodeList.isNullOrEmpty()) {
+            if (remoteEpisodeList != null) {
                 _episodes.value = remoteEpisodeList
-            }
-        } catch (_: Exception) { }
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    private suspend fun fetchAboutItems() {
-        try {
+    private suspend fun fetchAboutItems(): Boolean {
+        return try {
             val remoteAboutItemList = remoteDataSource.fetchAboutItems()
             if (remoteAboutItemList.isNotEmpty()) {
                 _aboutItems.value = remoteAboutItemList
-            }
-        } catch (_: Exception) { }
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    suspend fun fetchWines() {
-        try {
+    suspend fun fetchWines(): Boolean {
+        return try {
             val remoteWineList = remoteDataSource.fetchWines()
-            if (!remoteWineList.isNullOrEmpty()){
+            if (remoteWineList != null) {
                 _wineList.value = remoteWineList
-            }
-        } catch (_: Exception) { }
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    private suspend fun fetchMemberSpotlight() {
-        try {
+    private suspend fun fetchMemberSpotlight(): Boolean {
+        return try {
             val members = remoteDataSource.fetchMemberSpotlight()
-            _memberSpotlight.value = members
-        } catch (_: Exception) { }
+            if (members.isNotEmpty()) {
+                _memberSpotlight.value = members
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
     }
 
-    private suspend fun fetchFeaturedWinesResponse() {
-        try {
+    private suspend fun fetchFeaturedWinesResponse(): Boolean {
+        return try {
             val featuredWines = remoteDataSource.fetchFeaturedWines()
-            _featuredWinesResponse.value = featuredWines
-        } catch (_: Exception) { }
+            if (featuredWines != null) {
+                _featuredWinesResponse.value = featuredWines
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Fetches a full blog post (including `content` blocks) using IndexedDB
+     * cache-first when available and updating the in-memory `_blogPosts` list.
+     */
+    suspend fun fetchBlogPostById(postId: String): BlogPost? {
+        val cached = LocalCacheStore.loadBlogPost(postId)
+        if (!NetworkMonitor.isOnline.value) {
+            return cached?.data
+        }
+        val remote = remoteDataSource.fetchBlogPost(postId)
+        if (remote != null) {
+            LocalCacheStore.saveBlogPost(remote)
+            _blogPosts.value = _blogPosts.value?.map { existing ->
+                if (existing.id == remote.id) remote else existing
+            }
+            return remote
+        }
+        return cached?.data
+    }
+
+    /**
+     * Updates a single wine's aggregate rating/reviewCount locally after an
+     * optimistic review mutation without re-fetching the entire wine catalog.
+     */
+    fun updateLocalWineReviewStats(
+        wineId: Long,
+        averageRating: Double,
+        reviewCount: Int,
+    ) {
+        _wineList.value = _wineList.value?.map { w ->
+            if (w.id == wineId) {
+                w.copy(averageRating = averageRating, reviewCount = reviewCount)
+            } else {
+                w
+            }
+        }
+        _featuredWinesResponse.value = _featuredWinesResponse.value?.let { featured ->
+            featured.copy(
+                wines = featured.wines.map { w ->
+                    if (w.id == wineId) {
+                        w.copy(averageRating = averageRating, reviewCount = reviewCount)
+                    } else {
+                        w
+                    }
+                }
+            )
+        }
     }
 
 
@@ -219,6 +469,10 @@ class AppRepository (
         return remoteDataSource.fetchUserProfile(userEmail)
     }
 
+    suspend fun fetchProfileResult(userEmail: String): ProfileFetchResult {
+        return remoteDataSource.fetchUserProfileResult(userEmail)
+    }
+
     suspend fun saveProfileToServer(userProfileData: UserProfileData): Boolean {
         return remoteDataSource.updateProfile(userProfileData)
     }
@@ -232,10 +486,26 @@ class AppRepository (
     }
 
     suspend fun registerFcmInstanceId(request: FcmInstanceRegistrationRequest): Boolean {
-        return remoteDataSource.registerFcmInstanceId(request)
+        val key = "${request.email.trim().lowercase()}:${request.instanceId}"
+        if (registeredFcmKey == key || inFlightFcmKey == key) {
+            return true
+        }
+        inFlightFcmKey = key
+        return try {
+            val ok = remoteDataSource.registerFcmInstanceId(request)
+            if (ok) {
+                registeredFcmKey = key
+            }
+            ok
+        } finally {
+            if (inFlightFcmKey == key) {
+                inFlightFcmKey = null
+            }
+        }
     }
 
     suspend fun unRegisterFcmInstanceId(request: FcmInstanceRegistrationRequest): Boolean {
+        clearFcmRegistration()
         return remoteDataSource.unRegisterFcmInstanceId(request)
     }
 
@@ -288,11 +558,23 @@ class AppRepository (
     // ─── Moderation ─────────────────────────────────────────────────────────
 
     suspend fun blockUser(targetEmail: String): Boolean {
-        return remoteDataSource.blockUser(targetEmail)
+        val gen = sessionGeneration
+        val ok = remoteDataSource.blockUser(targetEmail)
+        if (ok && gen == sessionGeneration) {
+            // Only mutate when cache is already populated; leave null when unloaded
+            // so the next read fetches the complete authoritative blocked list.
+            _blockedUsers.value = nextBlockedUsersOnBlock(_blockedUsers.value, targetEmail)
+        }
+        return ok
     }
 
     suspend fun unblockUser(targetEmail: String): Boolean {
-        return remoteDataSource.unblockUser(targetEmail)
+        val gen = sessionGeneration
+        val ok = remoteDataSource.unblockUser(targetEmail)
+        if (ok && gen == sessionGeneration) {
+            _blockedUsers.value = nextBlockedUsersOnUnblock(_blockedUsers.value, targetEmail)
+        }
+        return ok
     }
 
     suspend fun flagUser(targetEmail: String, reason: String?, category: String): Boolean {
@@ -303,8 +585,61 @@ class AppRepository (
         return remoteDataSource.flagMessage(messageId, reason, category)
     }
 
-    suspend fun getBlockedUsers(): List<String> {
-        return remoteDataSource.getBlockedUsers()
+    /**
+     * Fetches the authenticated user's blocked-user IDs with a 60s in-memory
+     * cache and singleflight coalescing so Settings and Messaging never fire
+     * duplicate `getBlockedUsers` requests.
+     */
+    suspend fun getBlockedUsers(forceRefresh: Boolean = false): List<String> {
+        val gen = sessionGeneration
+        val now = Clock.System.now().toEpochMilliseconds()
+        val cached = _blockedUsers.value
+        if (!forceRefresh && cached != null && (now - blockedUsersFetchedAtMs) < 60_000L) {
+            return cached
+        }
+        inFlightBlockedUsers?.let { existing ->
+            return existing.await()
+        }
+        val deferred = CompletableDeferred<List<String>>()
+        inFlightBlockedUsers = deferred
+        return try {
+            when (val result = remoteDataSource.getBlockedUsers()) {
+                is ApiResult.Success -> {
+                    val fresh = result.data
+                    if (gen == sessionGeneration) {
+                        _blockedUsers.value = fresh
+                        blockedUsersFetchedAtMs = Clock.System.now().toEpochMilliseconds()
+                        deferred.complete(fresh)
+                        fresh
+                    } else {
+                        deferred.complete(emptyList())
+                        emptyList()
+                    }
+                }
+                is ApiResult.Error -> {
+                    // Never poison cache on transient/offline errors
+                    val fallback = if (gen == sessionGeneration) {
+                        _blockedUsers.value ?: emptyList()
+                    } else {
+                        emptyList()
+                    }
+                    deferred.complete(fallback)
+                    fallback
+                }
+            }
+        } catch (_: Exception) {
+            val fallback = if (gen == sessionGeneration) {
+                _blockedUsers.value ?: emptyList()
+            } else {
+                emptyList()
+            }
+            deferred.complete(fallback)
+            fallback
+        } finally {
+            if (inFlightBlockedUsers === deferred) {
+                inFlightBlockedUsers = null
+            }
+        }
     }
 
     suspend fun deleteAccount(confirmPhrase: String): Boolean {
@@ -351,4 +686,44 @@ class AppRepository (
         credentialId: String, label: String
     ) = remoteDataSource.renamePasskey(credentialId, label)
 
+}
+
+internal fun mergeCompactBlogPosts(
+    existingPosts: List<BlogPost>?,
+    incomingPosts: List<BlogPost>?,
+): List<BlogPost> {
+    val existingById = existingPosts
+        ?.filter { it.content.isNotEmpty() }
+        ?.associateBy { it.id }
+        .orEmpty()
+    return incomingPosts?.map { incoming ->
+        if (incoming.content.isEmpty()) {
+            val existing = existingById[incoming.id]
+            if (existing != null &&
+                incoming.updatedAt.isNotBlank() &&
+                existing.updatedAt == incoming.updatedAt
+            ) {
+                incoming.copy(content = existing.content)
+            } else {
+                incoming
+            }
+        } else {
+            incoming
+        }
+    } ?: emptyList()
+}
+
+internal fun nextBlockedUsersOnBlock(
+    current: List<String>?,
+    target: String,
+): List<String>? {
+    if (current == null) return null
+    return if (target in current) current else current + target
+}
+
+internal fun nextBlockedUsersOnUnblock(
+    current: List<String>?,
+    target: String,
+): List<String>? {
+    return current?.filterNot { it == target }
 }

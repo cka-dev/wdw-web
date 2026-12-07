@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import org.gradle.language.jvm.tasks.ProcessResources
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
@@ -135,12 +136,108 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().con
     dependsOn(generateBuildConfig)
 }
 
-// ── Stamp __APP_VERSION__ in index.html during resource processing ──
+// ── Stamp __APP_VERSION__ in index.html & sw.js during resource processing ──
 tasks.named<ProcessResources>("wasmJsProcessResources") {
     dependsOn(generateVersionJson)
     inputs.property("appVersion", appVersion)
     filteringCharset = "UTF-8"
-    filesMatching("index.html") {
+    filesMatching(listOf("index.html", "sw.js")) {
         filter { line -> line.replace("__APP_VERSION__", appVersion) }
+    }
+}
+
+// ── Inject <link rel="preload"> for referenced .wasm bundles & stamp build hash ──
+tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
+    val version = appVersion
+    val distDirProvider = layout.buildDirectory.dir("dist/wasmJs/productionExecutable")
+    doLast {
+        val dir = distDirProvider.get().asFile
+        val indexFile = dir.resolve("index.html")
+        val composeJsFile = dir.resolve("composeApp.js")
+        if (!indexFile.exists()) return@doLast
+
+        // 1. Compute deterministic 8-char content hash across boot JS/CSS assets
+        // so same-version redeploys bust CDN immutable caches and rotate SW STATIC_CACHE.
+        val digest = MessageDigest.getInstance("SHA-256")
+        val hashedAssetFiles = dir.listFiles { f ->
+            f.isFile && (
+                f.name == "composeApp.js" ||
+                    f.name == "styles.css" ||
+                    f.name.endsWith("-bridge.js")
+                )
+        }?.sortedBy { it.name }.orEmpty()
+        for (asset in hashedAssetFiles) {
+            digest.update(asset.name.toByteArray(Charsets.UTF_8))
+            digest.update(asset.readBytes())
+        }
+        val buildHash = if (hashedAssetFiles.isNotEmpty()) {
+            digest.digest().take(4).joinToString("") { b ->
+                val hex = (b.toInt() and 0xFF).toString(16)
+                if (hex.length == 1) "0$hex" else hex
+            }
+        } else {
+            ""
+        }
+        val assetVersion = if (buildHash.isNotEmpty()) "$version-$buildHash" else version
+
+        // 2. Filter .wasm files strictly to those actually referenced in composeApp.js
+        val composeJsText = if (composeJsFile.exists()) {
+            composeJsFile.readText(Charsets.UTF_8)
+        } else {
+            ""
+        }
+        val wasmFiles = dir.listFiles { f -> f.isFile && f.extension == "wasm" }
+            ?.map { it.name }
+            ?.filter { name -> composeJsText.contains(name) }
+            ?.sorted()
+            .orEmpty()
+
+        val startMarker = "<!-- __WASM_PRELOADS_START__ -->"
+        val endMarker = "<!-- __WASM_PRELOADS_END__ -->"
+        val preloadBlock = if (wasmFiles.isNotEmpty()) {
+            val tags = wasmFiles.joinToString("\n    ") { name ->
+                """<link rel="preload" href="/$name" as="fetch" type="application/wasm" crossorigin>"""
+            }
+            "$startMarker\n    $tags\n    $endMarker"
+        } else {
+            "$startMarker$endMarker"
+        }
+
+        val markerBlockRegex = Regex(
+            "${Regex.escape(startMarker)}[\\s\\S]*?${Regex.escape(endMarker)}"
+        )
+        val legacyMarker = "<!-- __WASM_PRELOADS__ -->"
+        val queryVersionRegex = Regex(
+            """\?v=${Regex.escape(version)}(?:-[0-9a-f]{8})?"""
+        )
+
+        var html = indexFile.readText(Charsets.UTF_8)
+        val originalHtml = html
+        html = when {
+            markerBlockRegex.containsMatchIn(html) ->
+                markerBlockRegex.replace(html) { preloadBlock }
+            html.contains(legacyMarker) ->
+                html.replace(legacyMarker, preloadBlock)
+            else -> html
+        }
+        html = queryVersionRegex.replace(html) { "?v=$assetVersion" }
+        if (html != originalHtml) {
+            indexFile.writeText(html, Charsets.UTF_8)
+        }
+
+        // 3. Keep sw.js APP_VERSION in sync with stamped index.html ?v= tag
+        val swFile = dir.resolve("sw.js")
+        if (swFile.exists()) {
+            val swOriginal = swFile.readText(Charsets.UTF_8)
+            val swVersionRegex = Regex(
+                """const APP_VERSION = '${Regex.escape(version)}(?:-[0-9a-f]{8})?';"""
+            )
+            val swUpdated = swVersionRegex.replace(swOriginal) {
+                "const APP_VERSION = '$assetVersion';"
+            }
+            if (swUpdated != swOriginal) {
+                swFile.writeText(swUpdated, Charsets.UTF_8)
+            }
+        }
     }
 }

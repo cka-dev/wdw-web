@@ -91,6 +91,7 @@ fun SettingsPage(
 ) {
     val userProfile by viewModel.profileData.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
+    val isLoadingBlockedUsers by viewModel.isLoadingBlockedUsers.collectAsStateWithLifecycle()
     val isUnblocking by viewModel.isUnblocking.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val passkeys by viewModel.passkeys.collectAsStateWithLifecycle()
@@ -204,6 +205,7 @@ fun SettingsPage(
                         item {
                             PrivacySection(
                                 blockedUsers = blockedUsers,
+                                isLoading = isLoadingBlockedUsers,
                                 isUnblocking = isUnblocking,
                                 onUnblock = { userId ->
                                     viewModel.unblockUser(userId) { }
@@ -344,6 +346,7 @@ fun SettingsPage(
                                             )
                                             SettingsCategory.PRIVACY -> PrivacySection(
                                                 blockedUsers = blockedUsers,
+                                                isLoading = isLoadingBlockedUsers,
                                                 isUnblocking = isUnblocking,
                                                 onUnblock = { email ->
                                                     viewModel.unblockUser(email) { }
@@ -633,7 +636,15 @@ private fun SecuritySection(
                     }
                 }
 
-                if (passkeys.isEmpty() && !hasPasskey) {
+                if (isLoadingPasskeys && passkeys.isEmpty()) {
+                    ShimmerHost {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            repeat(passkeyCount.coerceIn(1, 3)) {
+                                PasskeyRowSkeleton()
+                            }
+                        }
+                    }
+                } else if (passkeys.isEmpty() && !hasPasskey) {
                     Text(
                         "No passkeys registered. Add one for faster, more secure login.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1160,6 +1171,7 @@ private fun ChangePasswordDialog(
 @Composable
 private fun PrivacySection(
     blockedUsers: List<BlockedUserInfo>,
+    isLoading: Boolean = false,
     isUnblocking: Boolean,
     onUnblock: (String) -> Unit
 ) {
@@ -1201,7 +1213,15 @@ private fun PrivacySection(
 
             HorizontalDivider(color = Color(0xFF444444))
 
-            if (blockedUsers.isEmpty()) {
+            if (isLoading && blockedUsers.isEmpty()) {
+                ShimmerHost {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(2) {
+                            PasskeyRowSkeleton()
+                        }
+                    }
+                }
+            } else if (blockedUsers.isEmpty()) {
                 Text(
                     "You haven't blocked anyone.",
                     color = Color.Gray,

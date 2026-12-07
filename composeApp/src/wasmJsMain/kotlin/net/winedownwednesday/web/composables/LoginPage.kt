@@ -150,15 +150,18 @@ fun LoginScreen(
 
                                 Spacer(modifier = Modifier.height(24.dp))
 
+                                val isLoading = uiState is LoginUIState.Loading
+
                                 OutlinedTextField(
                                     value = email,
                                     onValueChange = { viewModel.setEmail(it) },
                                     label = { Text("Email") },
                                     singleLine = true,
+                                    enabled = !isLoading,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onKeyEvent { event ->
-                                            if (event.type != KeyEventType.KeyDown) {
+                                            if (event.type != KeyEventType.KeyDown || isLoading) {
                                                 return@onKeyEvent false
                                             }
                                             return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
@@ -192,6 +195,7 @@ fun LoginScreen(
                                             }
                                         }
                                     },
+                                    enabled = !isLoading && email.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -213,6 +217,7 @@ fun LoginScreen(
                                         isRegistering = !isRegistering
                                         viewModel.checkIsNewUser(isRegistering)
                                     },
+                                    enabled = !isLoading,
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.textButtonColors(
                                         contentColor = Color(0xFF800020)
@@ -232,6 +237,7 @@ fun LoginScreen(
                                         isShowingOtherOptions = true
                                         viewModel.resetToIdle()
                                     },
+                                    enabled = !isLoading,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Other sign in options", color = Color.White)

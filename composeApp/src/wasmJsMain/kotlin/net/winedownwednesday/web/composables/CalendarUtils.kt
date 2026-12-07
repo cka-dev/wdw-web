@@ -205,6 +205,9 @@ object CalendarUtils {
             urlEncode(icsContent)
     }
 
+    private val AM_PM_REGEX = Regex("""(\d{1,2}):(\d{2})\s*(AM|PM)""")
+    private val H24_REGEX = Regex("""(\d{1,2}):(\d{2})""")
+
     /**
      * Parse time string like "8:00 PM", "20:00", "7:30 pm"
      * into (hour24, minute) pair.
@@ -213,10 +216,7 @@ object CalendarUtils {
         val cleaned = time.trim().uppercase()
 
         // Try "H:MM AM/PM" format
-        val amPmRegex = Regex(
-            """(\d{1,2}):(\d{2})\s*(AM|PM)"""
-        )
-        amPmRegex.find(cleaned)?.let { match ->
+        AM_PM_REGEX.find(cleaned)?.let { match ->
             var hour = match.groupValues[1].toInt()
             val minute = match.groupValues[2].toInt()
             val amPm = match.groupValues[3]
@@ -226,8 +226,7 @@ object CalendarUtils {
         }
 
         // Try "HH:MM" 24-hour format
-        val h24Regex = Regex("""(\d{1,2}):(\d{2})""")
-        h24Regex.find(cleaned)?.let { match ->
+        H24_REGEX.find(cleaned)?.let { match ->
             val hour = match.groupValues[1].toInt()
             val minute = match.groupValues[2].toInt()
             return hour to minute

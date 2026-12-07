@@ -89,10 +89,72 @@
     <link rel="apple-touch-icon" href="/wdw_new_logo.png">
     <link rel="manifest" href="/manifest.json">
 
-    <!-- ===== Preconnect Hints (performance) ===== -->
-    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+    <!-- ===== Preconnect & Preload Hints (performance) ===== -->
     <link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://us-central1-wdw-app-52a3c.cloudfunctions.net" crossorigin>
+    <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
+    <link rel="preload" as="script" href="/composeApp.js?v=__APP_VERSION__" fetchpriority="high">
+    <!-- __WASM_PRELOADS_START__ --><!-- __WASM_PRELOADS_END__ -->
+
+    <!-- ===== Speculative Early Initial Data Fetch (runs in parallel with Wasm download) ===== -->
+    <script>
+    (function() {
+        try {
+            if (typeof fetch !== 'function' || navigator.onLine === false) return;
+            var host = location.hostname;
+            var isProdHost = (
+                host === 'winedown.app' ||
+                host === 'www.winedown.app' ||
+                host === 'wdw-app-52a3c.web.app' ||
+                host === 'wdw-app-52a3c.firebaseapp.com'
+            );
+            // Skip speculative early fetch on non-Hosting localhost/dev origins to
+            // avoid CORS-failed duplicate requests against production Cloud Functions.
+            if (!isProdHost) return;
+            var url = '/api/initialData?platform=web&compact=1';
+            var headers = { 'Accept': 'application/json' };
+            var etag = null;
+            try { etag = localStorage.getItem('wdw_initial_data_etag'); } catch (_) {}
+            if (etag) headers['If-None-Match'] = etag;
+            window.__wdwEarlyInitialDataPromise = fetch(url, { headers: headers })
+                .then(function(r) {
+                    if (r.status === 304) {
+                        return {
+                            status: 304,
+                            text: '',
+                            etag: r.headers.get('etag') || headers['If-None-Match'] || '',
+                            failed: false,
+                            nonJson: false
+                        };
+                    }
+                    var ct = (r.headers.get('content-type') || '').toLowerCase();
+                    var isJson = ct.indexOf('application/json') !== -1;
+                    if (!r.ok || !isJson) {
+                        return {
+                            status: r.status,
+                            text: '',
+                            etag: '',
+                            failed: true,
+                            nonJson: r.ok && !isJson
+                        };
+                    }
+                    return r.text().then(function(text) {
+                        return {
+                            status: r.status,
+                            text: text,
+                            etag: r.headers.get('etag') || '',
+                            failed: false,
+                            nonJson: false
+                        };
+                    });
+                })
+                .catch(function() {
+                    return { status: 0, text: '', etag: '', failed: true, nonJson: false };
+                });
+        } catch (_) {}
+    })();
+    </script>
 
     <!-- ===== Stylesheets ===== -->
     <link type="text/css" rel="stylesheet" href="/styles.css?v=__APP_VERSION__">
@@ -164,18 +226,20 @@
     </style>
 
     <!-- ===== Scripts ===== -->
-    <script defer src="/webauthn-bridge.js?v=__APP_VERSION__"></script>
+    <!-- Bridge scripts MUST execute before composeApp.js so window.* globals and fetch patches exist -->
+    <script defer fetchpriority="high" src="/cache-bridge.js?v=__APP_VERSION__"></script>
     <script defer src="/firebase-bridge.js?v=__APP_VERSION__"></script>
-    <script defer src="/stream-bridge.js?v=__APP_VERSION__"></script>
-    <script defer src="/youtube-bridge.js?v=__APP_VERSION__"></script>
-    <script defer src="/ai-bridge.js?v=__APP_VERSION__"></script>
-    <script defer src="/composeApp.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="low" src="/webauthn-bridge.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="low" src="/stream-bridge.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="low" src="/youtube-bridge.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="low" src="/ai-bridge.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="high" src="/composeApp.js?v=__APP_VERSION__"></script>
 </head>
 <body>
 <!-- Lightweight inline splash screen shown while Wasm downloads; auto-removed once Compose mounts -->
 <div id="wdw-splash" role="status" aria-live="polite" aria-label="Loading Wine Down Wednesday">
     <div class="wdw-splash-ring">
-        <img class="wdw-splash-logo" src="/wdw_new_logo.png" alt="Wine Down Wednesday" width="60" height="60">
+        <img class="wdw-splash-logo" src="/wdw_splash_logo.webp" alt="Wine Down Wednesday" width="60" height="60" fetchpriority="high">
     </div>
     <p class="wdw-splash-title">Wine Down Wednesday</p>
     <p class="wdw-splash-sub">Uncorking your community…</p>
@@ -256,8 +320,11 @@
     var initialVersion = null;
     var latestVersion = null;
     var dismissedVersion = null;
+    var waitingSwWorker = null;
+    var dismissedSwWorker = null;
     var lastCheckTime = 0;
     var bannerEl = null;
+    var refreshing = false;
     var MIN_CHECK_INTERVAL = 5 * 60 * 1000;
     var FALLBACK_INTERVAL = 2 * 60 * 60 * 1000;
 
@@ -315,7 +382,41 @@
 
         div.querySelector('#wdw-update-btn')
             .addEventListener('click', function() {
-                location.reload();
+                if (refreshing) return;
+                refreshing = true;
+                var activateAndReload = function(worker) {
+                    if (!worker) {
+                        location.reload();
+                        return;
+                    }
+                    var reloaded = false;
+                    var doReload = function() {
+                        if (reloaded) return;
+                        reloaded = true;
+                        location.reload();
+                    };
+                    if ('serviceWorker' in navigator) {
+                        navigator.serviceWorker.addEventListener('controllerchange', doReload);
+                    }
+                    try {
+                        worker.postMessage({ type: 'SKIP_WAITING' });
+                    } catch (_) {
+                        doReload();
+                        return;
+                    }
+                    setTimeout(doReload, 1500);
+                };
+                if (waitingSwWorker) {
+                    activateAndReload(waitingSwWorker);
+                } else if ('serviceWorker' in navigator) {
+                    navigator.serviceWorker.getRegistration('/')
+                        .then(function(reg) {
+                            activateAndReload(reg && reg.waiting ? reg.waiting : null);
+                        })
+                        .catch(function() { location.reload(); });
+                } else {
+                    location.reload();
+                }
             });
         div.querySelector('#wdw-dismiss-btn')
             .addEventListener('click', function() {
@@ -324,6 +425,7 @@
                     div.style.display = 'none';
                 }, 400);
                 dismissedVersion = latestVersion;
+                dismissedSwWorker = waitingSwWorker;
             });
     }
 
@@ -334,16 +436,22 @@
     }
 
     function showBanner() {
-        if (latestVersion && latestVersion === dismissedVersion) return;
+        if (latestVersion && latestVersion === dismissedVersion && !waitingSwWorker) return;
         if (!bannerEl) injectBanner(getRenderRoot());
         bannerEl.style.display = 'flex';
         void bannerEl.offsetHeight;
         bannerEl.classList.add('visible');
     }
 
+    window.__wdwNotifySwUpdate = function(worker) {
+        if (!worker || worker === dismissedSwWorker) return;
+        waitingSwWorker = worker;
+        showBanner();
+    };
+
     function fetchVersion(cb) {
         fetch('/version.json?t=' + Date.now(),
-            { cache: 'no-store' })
+            { cache: 'no-store', priority: 'low' })
             .then(function(r) { return r.json(); })
             .then(function(d) { cb(d.version || null); })
             .catch(function() { /* silent */ });
@@ -360,6 +468,14 @@
                 showBanner();
             }
         });
+
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistration('/')
+                .then(function(reg) {
+                    if (reg) reg.update().catch(function() {});
+                })
+                .catch(function() {});
+        }
     }
 
     // Capture initial version
@@ -376,6 +492,37 @@
     // 2-hour safety net
     setInterval(checkForUpdate, FALLBACK_INTERVAL);
 })();
+</script>
+
+<!-- ===== Unified Offline-First + FCM Service Worker Registration ===== -->
+<script>
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    window.addEventListener('load', function() {
+        navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
+            .then(function(reg) {
+                if (window.wdwFirebaseBridge && !window.wdwFirebaseBridge.swRegistration) {
+                    window.wdwFirebaseBridge.swRegistration = reg;
+                }
+                if (reg.waiting && navigator.serviceWorker.controller) {
+                    if (typeof window.__wdwNotifySwUpdate === 'function') {
+                        window.__wdwNotifySwUpdate(reg.waiting);
+                    }
+                }
+                reg.addEventListener('updatefound', function() {
+                    var installing = reg.installing;
+                    if (!installing) return;
+                    installing.addEventListener('statechange', function() {
+                        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                            if (typeof window.__wdwNotifySwUpdate === 'function') {
+                                window.__wdwNotifySwUpdate(installing);
+                            }
+                        }
+                    });
+                });
+            })
+            .catch(function() { /* non-critical */ });
+    });
+}
 </script>
 </body>
 </html>

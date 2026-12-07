@@ -22,20 +22,24 @@ window.wdwYoutubeBridge = {
             console.warn("YoutubeBridge: showPlayer called with invalid videoId:", videoId);
             return;
         }
+        if (!(width > 1 && height > 1)) {
+            return;
+        }
 
         const iframe = document.createElement('iframe');
         iframe.id    = 'wdw-youtube-player';
-        iframe.src   = 'https://www.youtube.com/embed/' + encodeURIComponent(trimmedId) +
-                       '?autoplay=0&rel=0&modestbranding=1';
+        iframe.src   = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(trimmedId) +
+                       '?autoplay=1&rel=0&modestbranding=1';
         iframe.setAttribute('frameborder',     '0');
         iframe.setAttribute('allowfullscreen', 'true');
         iframe.setAttribute('allow',
             'accelerometer; autoplay; clipboard-write; encrypted-media; ' +
             'gyroscope; picture-in-picture; web-share');
-        iframe.style.border        = 'none';
-        iframe.style.pointerEvents = 'auto';
-        iframe.style.borderRadius  = '8px';
-        iframe.style.zIndex        = '9999';
+        iframe.style.border          = 'none';
+        iframe.style.pointerEvents   = 'auto';
+        iframe.style.borderRadius    = '8px';
+        iframe.style.backgroundColor = 'transparent';
+        iframe.style.zIndex          = '10';
 
         // ── Determine where to insert the iframe ────────────────────────────
         //
@@ -104,6 +108,18 @@ window.wdwYoutubeBridge = {
     /** Repositions an already-visible player without recreating the iframe. */
     updatePosition: function(left, top, width, height) {
         if (!this.player) return;
+        var vw = window.innerWidth || 0;
+        var vh = window.innerHeight || 0;
+        var hidden = !(width > 1 && height > 1) ||
+            (top + height) <= 0 || top >= vh ||
+            (left + width) <= 0 || left >= vw;
+        if (hidden) {
+            this.player.style.visibility = 'hidden';
+            this.player.style.pointerEvents = 'none';
+            return;
+        }
+        this.player.style.visibility = 'visible';
+        this.player.style.pointerEvents = 'auto';
         var parent = this.player.parentNode;
         if (this.player.style.position === 'absolute' && parent && parent.getBoundingClientRect) {
             var rect = parent.getBoundingClientRect();

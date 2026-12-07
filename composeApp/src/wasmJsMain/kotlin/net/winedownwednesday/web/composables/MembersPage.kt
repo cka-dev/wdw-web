@@ -1,11 +1,13 @@
 package net.winedownwednesday.web.composables
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -47,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +100,8 @@ fun MembersPage(
 ) {
     val viewModel: MembersPageViewModel = koinInject()
     val memberSections by viewModel.allMemberSections.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val lastError by viewModel.lastError.collectAsState()
     val selectedMember by viewModel.selectedMember.collectAsState()
     val searchQuery   by viewModel.searchQuery.collectAsState()
 
@@ -118,6 +125,9 @@ fun MembersPage(
             // ── Wide: persistent side-by-side list + detail ──────────────────
             MembersListDetailLayout(
                 memberSections   = memberSections,
+                isLoading        = isLoading,
+                lastError        = lastError,
+                onRetry          = { viewModel.refresh {} },
                 selectedMember   = selectedMember,
                 searchQuery      = searchQuery,
                 onMemberClick    = {
@@ -133,6 +143,9 @@ fun MembersPage(
             // ── Narrow: grid + modal dialog ───────────────────────────────────
             MembersGridLayout(
                 memberSections  = memberSections,
+                isLoading       = isLoading,
+                lastError       = lastError,
+                onRetry         = { viewModel.refresh {} },
                 selectedMember  = selectedMember,
                 searchQuery     = searchQuery,
                 onMemberClick   = {
@@ -167,6 +180,9 @@ fun MembersPage(
 @Composable
 private fun MembersListDetailLayout(
     memberSections:  List<MemberSection>,
+    isLoading:       Boolean,
+    lastError:       String?,
+    onRetry:         () -> Unit,
     selectedMember:  Member?,
     searchQuery:     String,
     onMemberClick:   (Member) -> Unit,
@@ -181,13 +197,39 @@ private fun MembersListDetailLayout(
     } else {
         true
     }
+    val filteredSections = remember(memberSections, searchQuery, includeEmailInSearch) {
+        memberSections.mapNotNull { section ->
+            val filtered = section.members.filter {
+                it.matchesQuery(searchQuery, includeEmail = includeEmailInSearch)
+            }
+            if (filtered.isEmpty()) null else section.title to filtered
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val fullWidth = maxWidth
+        val density = LocalDensity.current
 
-        // Pre-calculate the target column count based on the FINAL grid width
-        // so the grid restructures on frame 1, not mid-animation
-        val targetGridWidth = if (selectedMember != null) fullWidth * 0.55f else fullWidth
+        val hasDetail = selectedMember != null
+
+        // Pure GPU graphicsLayer slide + fade for the detail pane (260ms, zero layout thrash).
+        // Keep as State<Float> so .value is ONLY read inside derivedStateOf and graphicsLayer
+        // (zero 60fps recomposition of MembersListDetailLayout).
+        val detailRevealState = animateFloatAsState(
+            targetValue = if (hasDetail) 1f else 0f,
+            animationSpec = tween(260, easing = FastOutSlowInEasing),
+            label = "detailReveal",
+        )
+        val isDetailVisible by remember {
+            derivedStateOf { detailRevealState.value > 0.001f }
+        }
+
+        // Keep the grid at 55% until the exit slide completes so cards and the
+        // scrollbar never snap to 100% behind the sliding-out detail pane.
+        val keepGridNarrow = hasDetail || isDetailVisible
+        val targetGridWidth = if (keepGridNarrow) fullWidth * 0.55f else fullWidth
+        val detailPaneWidth = fullWidth * 0.45f
+        val detailPaneWidthPx = with(density) { detailPaneWidth.toPx() }
         val horizontalPadding = 40.dp  // 16.dp start + 24.dp end
         val spacing = 12.dp
         val minSize = 260.dp
@@ -196,30 +238,33 @@ private fun MembersListDetailLayout(
             ((targetGridWidth - horizontalPadding + spacing) / (minSize + spacing)).toInt()
         )
 
-        Row(
+        // Retain the last selected member for exit animation via LaunchedEffect
+        // (never mutating MutableState during composition).
+        var displayedMember by remember { mutableStateOf(selectedMember) }
+        LaunchedEffect(selectedMember) {
+            if (selectedMember != null) {
+                displayedMember = selectedMember
+            }
+        }
+        LaunchedEffect(isDetailVisible, hasDetail) {
+            if (!isDetailVisible && !hasDetail) {
+                displayedMember = null
+            }
+        }
+        val activeMember = selectedMember ?: displayedMember
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                .background(MaterialTheme.colorScheme.background)
         ) {
             // ── Left: scrollable member grid ─────────────────────────────────
             val gridState = rememberLazyGridState()
 
-            // Coordinated weight animation: both weights always sum to 1.0
-            val detailFraction by animateFloatAsState(
-                targetValue   = if (selectedMember != null) 0.45f else 0f,
-                animationSpec = tween(800),
-                label         = "detailFraction"
-            )
-            // Remember the last selected member so content stays visible during exit
-            var displayedMember by remember { mutableStateOf<Member?>(null) }
-            if (selectedMember != null) displayedMember = selectedMember
-            // Clear once animation finishes fully
-            if (detailFraction == 0f) displayedMember = null
-
             Column(
                 modifier = Modifier
-                    .weight(1f - detailFraction.coerceAtMost(0.449f))
+                    .align(Alignment.CenterStart)
+                    .width(targetGridWidth)
                     .fillMaxHeight()
             ) {
                 SearchBar(
@@ -232,67 +277,115 @@ private fun MembersListDetailLayout(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    LazyVerticalGrid(
-                        columns               = GridCells.Fixed(targetColumns),
-                        state                 = gridState,
-                        modifier              = Modifier.fillMaxSize(),
-                        contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
-                        verticalArrangement   = Arrangement.spacedBy(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        memberSections.forEach { section ->
-                            val filtered = section.members.filter {
-                                it.matchesQuery(searchQuery, includeEmail = includeEmailInSearch)
-                            }
-                            if (filtered.isNotEmpty()) {
-                                item(
-                                    key  = "header_${section.title}",
-                                    span = { GridItemSpan(maxLineSpan) }
+                    when {
+                        isLoading && memberSections.isEmpty() -> {
+                            ShimmerHost {
+                                LazyVerticalGrid(
+                                    columns               = GridCells.Fixed(targetColumns),
+                                    modifier              = Modifier.fillMaxSize(),
+                                    contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
+                                    verticalArrangement   = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    MemberSectionHeader(section.title)
-                                }
-                                itemsIndexed(
-                                    items = filtered,
-                                    key   = { _, member -> member.id }
-                                ) { index, member ->
-                                    GridItemReveal(
-                                        index    = index,
-                                        modifier = Modifier.animateItem(
-                                            placementSpec = tween(300),
-                                            fadeInSpec    = tween(300),
-                                            fadeOutSpec   = tween(300),
-                                        )
+                                    items(
+                                        count = 12,
+                                        key = { "member_skel_$it" },
+                                        contentType = { "member_skeleton" },
                                     ) {
-                                        MemberCard(
-                                            member     = member,
-                                            isSelected = member == selectedMember,
-                                            onClick    = { onMemberClick(member) },
-                                        )
+                                        MemberCardSkeleton()
                                     }
                                 }
                             }
                         }
+                        memberSections.isEmpty() && lastError != null -> {
+                            OfflineOrErrorState(
+                                title = "Couldn't load members",
+                                subtitle = lastError,
+                                onRetry = onRetry,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        filteredSections.isEmpty() && searchQuery.isNotBlank() -> {
+                            OfflineOrErrorState(
+                                title = "No members match \"$searchQuery\"",
+                                subtitle = "Try a different name, role, or interest.",
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        else -> {
+                            LazyVerticalGrid(
+                                columns               = GridCells.Fixed(targetColumns),
+                                state                 = gridState,
+                                modifier              = Modifier.fillMaxSize(),
+                                contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
+                                verticalArrangement   = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                filteredSections.forEach { (sectionTitle, filtered) ->
+                                    item(
+                                        key  = "header_$sectionTitle",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "member_header",
+                                    ) {
+                                        MemberSectionHeader(sectionTitle)
+                                    }
+                                    itemsIndexed(
+                                        items = filtered,
+                                        key   = { _, member -> member.id },
+                                        contentType = { _, _ -> "member_card" },
+                                    ) { index, member ->
+                                        GridItemReveal(
+                                            index    = index,
+                                            itemKey  = "member_desk_${member.id}",
+                                            modifier = Modifier.animateItem(
+                                                placementSpec = tween(240, easing = FastOutSlowInEasing),
+                                                fadeInSpec    = tween(200),
+                                                fadeOutSpec   = tween(200),
+                                            )
+                                        ) {
+                                            MemberCard(
+                                                member     = member,
+                                                isSelected = member == selectedMember,
+                                                onClick    = { onMemberClick(member) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            VerticalScrollbar(
+                                adapter  = rememberScrollbarAdapter(gridState),
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(end = 4.dp),
+                                style = wdwScrollbarStyle()
+                            )
+                        }
                     }
-                    VerticalScrollbar(
-                        adapter  = rememberScrollbarAdapter(gridState),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(end = 4.dp),
-                        style = wdwScrollbarStyle()
-                    )
                 }
             }
 
-            // ── Right: detail pane (coordinated weight animation) ─────────
-            if (detailFraction > 0.001f) {
+            // ── Right: detail pane (GPU slide + fade over 260ms) ──────────
+            if (isDetailVisible) {
+                val detailInteractionSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .weight(detailFraction.coerceAtLeast(0.001f))
+                        .align(Alignment.CenterEnd)
+                        .width(detailPaneWidth)
                         .fillMaxHeight()
-                        .graphicsLayer { alpha = (detailFraction / 0.45f).coerceIn(0f, 1f) }
+                        .graphicsLayer {
+                            val reveal = detailRevealState.value
+                            translationX = detailPaneWidthPx * (1f - reveal)
+                            alpha = reveal
+                        }
+                        // Absorb taps on empty detail background so they never click cards underneath
+                        .clickable(
+                            interactionSource = detailInteractionSource,
+                            indication = null,
+                            onClick = {},
+                        )
                 ) {
-                    displayedMember?.let { member ->
+                    activeMember?.let { member ->
                         MemberDetailPane(
                             member          = member,
                             onClose         = onDetailClose,
@@ -312,6 +405,9 @@ private fun MembersListDetailLayout(
 @Composable
 private fun MembersGridLayout(
     memberSections:  List<MemberSection>,
+    isLoading:       Boolean,
+    lastError:       String?,
+    onRetry:         () -> Unit,
     selectedMember:  Member?,
     searchQuery:     String,
     onMemberClick:   (Member) -> Unit,
@@ -327,6 +423,14 @@ private fun MembersGridLayout(
     } else {
         true
     }
+    val filteredSections = remember(memberSections, searchQuery, includeEmailInSearch) {
+        memberSections.mapNotNull { section ->
+            val filtered = section.members.filter {
+                it.matchesQuery(searchQuery, includeEmail = includeEmailInSearch)
+            }
+            if (filtered.isEmpty()) null else section.title to filtered
+        }
+    }
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         SearchBar(
             label         = "Search our members directory",
@@ -334,48 +438,83 @@ private fun MembersGridLayout(
             onQueryChange = onSearchChange,
         )
         Box(modifier = Modifier.fillMaxSize()) {
-            LazyVerticalGrid(
-                columns              = GridCells.Adaptive(minSize = 140.dp),
-                state                = gridState,
-                modifier             = Modifier.fillMaxSize(),
-                contentPadding       = PaddingValues(16.dp),
-                verticalArrangement  = Arrangement.spacedBy(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                memberSections.forEach { section ->
-                    val filtered = section.members.filter {
-                        it.matchesQuery(searchQuery, includeEmail = includeEmailInSearch)
-                    }
-                    if (filtered.isNotEmpty()) {
-                        item(
-                            key = "header_${section.title}",
-                            span = { GridItemSpan(maxLineSpan) }
+            when {
+                isLoading && memberSections.isEmpty() -> {
+                    ShimmerHost {
+                        LazyVerticalGrid(
+                            columns               = GridCells.Adaptive(minSize = 140.dp),
+                            modifier              = Modifier.fillMaxSize(),
+                            contentPadding        = PaddingValues(16.dp),
+                            verticalArrangement   = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            MemberSectionHeader(section.title)
-                        }
-                        itemsIndexed(
-                            items = filtered,
-                            key = { _, member -> member.id }
-                        ) { index, member ->
-                            GridItemReveal(index = index) {
-                                MemberCard(
-                                    member    = member,
-                                    isSelected = false,
-                                    onClick   = { onMemberClick(member) },
-                                )
+                            items(
+                                count = 10,
+                                key = { "member_compact_skel_$it" },
+                                contentType = { "member_skeleton" },
+                            ) {
+                                MemberCardSkeleton()
                             }
                         }
                     }
                 }
+                memberSections.isEmpty() && lastError != null -> {
+                    OfflineOrErrorState(
+                        title = "Couldn't load members",
+                        subtitle = lastError,
+                        onRetry = onRetry,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                filteredSections.isEmpty() && searchQuery.isNotBlank() -> {
+                    OfflineOrErrorState(
+                        title = "No members match \"$searchQuery\"",
+                        subtitle = "Try a different name, role, or interest.",
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                else -> {
+                    LazyVerticalGrid(
+                        columns              = GridCells.Adaptive(minSize = 140.dp),
+                        state                = gridState,
+                        modifier             = Modifier.fillMaxSize(),
+                        contentPadding       = PaddingValues(16.dp),
+                        verticalArrangement  = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        filteredSections.forEach { (sectionTitle, filtered) ->
+                            item(
+                                key = "header_$sectionTitle",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "member_header",
+                            ) {
+                                MemberSectionHeader(sectionTitle)
+                            }
+                            itemsIndexed(
+                                items = filtered,
+                                key = { _, member -> member.id },
+                                contentType = { _, _ -> "member_card" },
+                            ) { index, member ->
+                                GridItemReveal(index = index, itemKey = "member_mob_${member.id}") {
+                                    MemberCard(
+                                        member    = member,
+                                        isSelected = false,
+                                        onClick   = { onMemberClick(member) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    VerticalScrollbar(
+                        adapter  = rememberScrollbarAdapter(gridState),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(end = 2.dp),
+                        style = wdwScrollbarStyle()
+                    )
+                }
             }
-            VerticalScrollbar(
-                adapter  = rememberScrollbarAdapter(gridState),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .padding(end = 2.dp),
-                style = wdwScrollbarStyle()
-            )
         }
     }
 

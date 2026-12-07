@@ -88,6 +88,8 @@ private suspend fun postContactForm(url: String, body: String) =
         )
     }
 
+private val CONTACT_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+
 // ── Dialog ────────────────────────────────────────────────────────────────────
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,7 +109,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
         var ok = true
         nameErr  = if (name.isBlank())  { ok = false; "Name is required"    } else ""
         emailErr = if (email.isBlank()) { ok = false; "Email is required"   }
-                   else if (!Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+\$").matches(email))
+                   else if (!CONTACT_EMAIL_REGEX.matches(email))
                              { ok = false; "Invalid email" }
                    else ""
         msgErr   = if (message.isBlank()) { ok = false; "Message is required" } else ""

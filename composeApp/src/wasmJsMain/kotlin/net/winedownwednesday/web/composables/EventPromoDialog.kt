@@ -38,7 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import kotlinx.browser.localStorage
 import net.winedownwednesday.web.data.models.EventPromo
 
@@ -184,10 +183,13 @@ fun EventPromoDialog(
                         .height(280.dp)
                 ) {
                     if (heroUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = heroUrl,
+                        WdwAsyncImage(
+                            url = heroUrl,
                             contentDescription = promo.eventName
                                 .ifBlank { "Event promotion" },
+                            decodeWidthPx = 960,
+                            decodeHeightPx = 560,
+                            cacheTag = "promo960",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -349,7 +351,7 @@ private fun UrgencyBadge(daysLeft: Int) {
 
     Box(
         modifier = Modifier
-            .alpha(alpha)
+            .graphicsLayer { this.alpha = alpha }
             .background(UrgencyRed, RoundedCornerShape(20.dp))
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {

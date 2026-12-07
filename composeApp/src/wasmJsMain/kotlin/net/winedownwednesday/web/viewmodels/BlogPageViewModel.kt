@@ -2,10 +2,14 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
@@ -13,32 +17,122 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import net.winedownwednesday.web.AiBridgeExt
 import net.winedownwednesday.web.FirebaseBridge
+import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.network.CloudFunctionUrls
+import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.repositories.AppRepository
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
 
 class BlogPageViewModel(
     private val appRepository: AppRepository,
 ) : ViewModel() {
     val blogPosts: StateFlow<List<BlogPost>?> = appRepository.blogPosts
 
-    /** Derived: true while blogPosts has not been populated yet. */
-    val isLoading: StateFlow<Boolean> = appRepository.blogPosts
-        .map { it == null }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    /** Derived: true while blogPosts has not hydrated and initial load is still in flight. */
+    val isLoading: StateFlow<Boolean> = combine(
+        appRepository.blogPosts,
+        appRepository.initialLoadComplete,
+    ) { posts, initialDone ->
+        posts == null && !initialDone
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val lastError: StateFlow<String?> = appRepository.lastError
 
     // ─── UI State (retained across navigation) ──────────────────────────────
 
     private val _selectedPost = MutableStateFlow<BlogPost?>(null)
     val selectedPost: StateFlow<BlogPost?> = _selectedPost.asStateFlow()
 
+    private val _isLoadingPostBody = MutableStateFlow(false)
+    val isLoadingPostBody: StateFlow<Boolean> = _isLoadingPostBody.asStateFlow()
+
+    private val _postBodyError = MutableStateFlow<String?>(null)
+    val postBodyError: StateFlow<String?> = _postBodyError.asStateFlow()
+
     private val _showTldr = MutableStateFlow(false)
     val showTldr: StateFlow<Boolean> = _showTldr.asStateFlow()
 
-    fun selectPost(post: BlogPost?) { _selectedPost.value = post }
+    private var loadPostBodyJob: Job? = null
+
+    /**
+     * Selects a post for reading. If the post came from a compact summary list
+     * (empty `content`), immediately checks IndexedDB and lazily fetches the
+     * full `BlogPost` body from `/api/blogPost`.
+     */
+    fun selectPost(post: BlogPost?) {
+        loadPostBodyJob?.cancel()
+        _selectedPost.value = post
+        _showTldr.value = false
+        _postBodyError.value = null
+        if (post == null) {
+            _isLoadingPostBody.value = false
+            return
+        }
+        // Hydrate any cached TL;DR summary from IndexedDB
+        viewModelScope.launch {
+            if (!_summaries.value.containsKey(post.id)) {
+                val cachedSummary = LocalCacheStore.loadBlogSummary(post.id)
+                if (cachedSummary != null) {
+                    _summaries.update { it + (post.id to cachedSummary) }
+                }
+            }
+        }
+        if (post.content.isEmpty() && post.id.isNotBlank()) {
+            loadPostBodyJob = viewModelScope.launch {
+                _isLoadingPostBody.value = true
+                _postBodyError.value = null
+                try {
+                    val cachedPost = LocalCacheStore.loadBlogPost(post.id)?.data
+                    if (cachedPost != null && cachedPost.content.isNotEmpty() &&
+                        _selectedPost.value?.id == post.id
+                    ) {
+                        _selectedPost.value = cachedPost
+                        _isLoadingPostBody.value = false
+                    }
+                    val full = appRepository.fetchBlogPostById(post.id)
+                    if (full != null && full.content.isNotEmpty() &&
+                        _selectedPost.value?.id == post.id
+                    ) {
+                        _selectedPost.value = full
+                        _postBodyError.value = null
+                    } else if (_selectedPost.value?.id == post.id &&
+                        _selectedPost.value?.content.isNullOrEmpty()
+                    ) {
+                        _postBodyError.value = if (!NetworkMonitor.isOnline.value) {
+                            "You're offline. Reconnect to load this article."
+                        } else {
+                            "Couldn't load this article. Please try again."
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (_selectedPost.value?.id == post.id &&
+                        _selectedPost.value?.content.isNullOrEmpty()
+                    ) {
+                        _postBodyError.value = if (!NetworkMonitor.isOnline.value) {
+                            "You're offline. Reconnect to load this article."
+                        } else {
+                            "Couldn't load this article. Please try again."
+                        }
+                    }
+                } finally {
+                    if (_selectedPost.value?.id == post.id) {
+                        _isLoadingPostBody.value = false
+                    }
+                }
+            }
+        } else {
+            _isLoadingPostBody.value = false
+            if (post.content.isNotEmpty()) {
+                viewModelScope.launch { LocalCacheStore.saveBlogPost(post) }
+            }
+        }
+    }
+
+    fun retryLoadSelectedPostBody() {
+        val current = _selectedPost.value ?: return
+        selectPost(current)
+    }
+
     fun setShowTldr(show: Boolean) { _showTldr.value = show }
 
     /** Set when navigating via a shared deep link with postId query param. */
@@ -58,10 +152,23 @@ class BlogPageViewModel(
     private val _summarizing = MutableStateFlow<Set<String>>(emptySet())
     val summarizing: StateFlow<Set<String>> = _summarizing.asStateFlow()
 
+    /** Map of postId → last TL;DR failure message */
+    private val _summaryErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val summaryErrors: StateFlow<Map<String, String>> = _summaryErrors.asStateFlow()
+
     fun summarizePost(postId: String, bodyText: String) {
         if (_summarizing.value.contains(postId)) return
         if (_summaries.value.containsKey(postId)) return
+        if (bodyText.trim().length < 50) return
 
+        _summaryErrors.update { it - postId }
+
+        if (!NetworkMonitor.isOnline.value) {
+            _summaryErrors.update {
+                it + (postId to "You're offline. Reconnect to generate a TL;DR summary.")
+            }
+            return
+        }
 
         viewModelScope.launch {
             _summarizing.update { it + postId }
@@ -69,7 +176,12 @@ class BlogPageViewModel(
                 val idToken = FirebaseBridge
                     .getIdToken()
                     .await<JsString?>()?.toString()
-                    ?: return@launch
+                if (idToken.isNullOrBlank()) {
+                    _summaryErrors.update {
+                        it + (postId to "Sign in to generate a TL;DR summary.")
+                    }
+                    return@launch
+                }
 
                 val bodyJson = buildJsonObject {
                     put("task", "summarize")
@@ -93,11 +205,28 @@ class BlogPageViewModel(
                         kotlinx.serialization.json.Json.decodeFromJsonElement(
                             kotlinx.serialization.json.JsonPrimitive.serializer(), it
                         ).content
-                    } ?: return@launch
+                    }?.takeIf { it.isNotBlank() }
+
+                if (result == null) {
+                    _summaryErrors.update {
+                        it + (postId to "Couldn't generate a summary right now. Please try again.")
+                    }
+                    return@launch
+                }
 
                 _summaries.update { it + (postId to result) }
+                _summaryErrors.update { it - postId }
+                LocalCacheStore.saveBlogSummary(postId, result)
             } catch (_: Exception) {
-                // Silent fail — TL;DR is non-critical
+                _summaryErrors.update {
+                    it + (
+                        postId to if (!NetworkMonitor.isOnline.value) {
+                            "You're offline. Reconnect to generate a TL;DR summary."
+                        } else {
+                            "Couldn't generate a summary right now. Please try again."
+                        }
+                    )
+                }
             } finally {
                 _summarizing.update { it - postId }
             }
@@ -106,11 +235,17 @@ class BlogPageViewModel(
 
     fun clearSummary(postId: String) {
         _summaries.update { it - postId }
+        _summaryErrors.update { it - postId }
+    }
+
+    fun clearSummaryError(postId: String) {
+        _summaryErrors.update { it - postId }
     }
 
     fun clearUserState() {
         _summaries.value = emptyMap()
         _summarizing.value = emptySet()
+        _summaryErrors.value = emptyMap()
         _showTldr.value = false
     }
 

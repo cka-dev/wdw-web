@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
@@ -31,8 +33,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -58,7 +64,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import net.winedownwednesday.web.data.Episode
 import net.winedownwednesday.web.hideYouTubePlayer
 import net.winedownwednesday.web.showYouTubePlayer
@@ -68,12 +73,19 @@ import net.winedownwednesday.web.viewmodels.matchesQuery
 import org.koin.compose.koinInject
 
 
+private val YT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
+private val YT_SHORT_PATTERN = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+private val YT_PATH_PATTERN = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
+
 @Composable
 fun PodcastsPage(
-    sizeInfo: WindowSizeInfo
+    sizeInfo: WindowSizeInfo,
+    isObscured: Boolean = false,
 ) {
     val viewModel: PodcastsPageViewModel = koinInject()
     val episodes by viewModel.episodes.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val lastError by viewModel.lastError.collectAsState()
     val sortedEpisodes = remember(episodes) {
         episodes?.sortedByDescending { it.date }
     }
@@ -122,11 +134,15 @@ fun PodcastsPage(
             // Compact + Medium → stacked card list
             CompactPodcastsScreen(
                 episodes = filteredEpisodes,
+                isLoading = isLoading,
+                lastError = lastError,
+                onRetry = { viewModel.refresh {} },
                 selectedEpisode = selectedEpisode.value,
                 searchQuery = searchQuery,
                 onSelectedEpisodeChange = { viewModel.setSelectedEpisode(it) },
                 onDismissRequest = { viewModel.clearSelectedEpisode() },
-                onSearchQueryChange = { viewModel.setSearchQuery(it) }
+                onSearchQueryChange = { viewModel.setSearchQuery(it) },
+                isObscured = isObscured,
             )
         } else {
             // Expanded / Large / XLarge → side-by-side list + video detail
@@ -142,10 +158,14 @@ fun PodcastsPage(
                 searchQuery = searchQuery,
                 onQueryChange = { viewModel.setSearchQuery(it) },
                 filteredEpisodes = filteredEpisodes,
+                isLoading = isLoading,
+                lastError = lastError,
+                onRetry = { viewModel.refresh {} },
                 onEpisodeSelected = { viewModel.setSelectedEpisode(it) },
                 selectedEpisode = selectedEpisode.value,
                 listWeight = listWeight,
-                detailWeight = detailWeight
+                detailWeight = detailWeight,
+                isObscured = isObscured,
             )
         }
     }
@@ -171,10 +191,14 @@ fun LargeScreenPodcastPage(
     searchQuery: String,
     onQueryChange: (String) -> Unit,
     filteredEpisodes: List<Episode>?,
+    isLoading: Boolean,
+    lastError: String?,
+    onRetry: () -> Unit,
     onEpisodeSelected: (Episode) -> Unit,
     selectedEpisode: Episode?,
     listWeight: Float = 1f,
-    detailWeight: Float = 2f
+    detailWeight: Float = 2f,
+    isObscured: Boolean = false,
 ){
     Row(
         modifier = Modifier
@@ -209,53 +233,72 @@ fun LargeScreenPodcastPage(
                 )
                 val episodeListState = rememberLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state          = episodeListState,
-                        modifier       = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 120.dp)
-                    ) {
-                        filteredEpisodes?.let { episodes ->
-                            if (episodes.isEmpty()) {
-                                item {
-                                    ComingSoonPlaceholder(
-                                        title = "Uncorked Conversations",
-                                        subtitle = "Our podcast episodes are coming soon! Stay tuned."
-                                    )
-                                }
-                            } else {
-                                items(episodes) { episode ->
-                                    ScrollReveal {
-                                        EpisodeListItem(
-                                            episode = episode,
-                                            isSelected = (
-                                                    if (selectedEpisode != null) {
-                                                        episode == selectedEpisode
-                                                    } else {
-                                                        false
-                                                    }),
-                                            onClick = {
-                                                onEpisodeSelected(episode)
-                                            }
-                                        )
+                    when {
+                        isLoading && filteredEpisodes == null -> {
+                            ShimmerHost {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(6, key = { "ep_skel_$it" }, contentType = { "ep_skeleton" }) {
+                                        PodcastItemSkeleton()
                                     }
-                                    Spacer(modifier = Modifier.height(16.dp))
                                 }
                             }
-                        } ?: item {
+                        }
+                        filteredEpisodes == null && lastError != null -> {
+                            OfflineOrErrorState(
+                                title = "Couldn't load episodes",
+                                subtitle = lastError,
+                                onRetry = onRetry,
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        filteredEpisodes.isNullOrEmpty() && searchQuery.isNotBlank() -> {
+                            OfflineOrErrorState(
+                                title = "No episodes match \"$searchQuery\"",
+                                subtitle = "Try a different title, guest, or keyword.",
+                                modifier = Modifier.align(Alignment.Center),
+                            )
+                        }
+                        filteredEpisodes.isNullOrEmpty() -> {
                             ComingSoonPlaceholder(
                                 title = "Uncorked Conversations",
                                 subtitle = "Our podcast episodes are coming soon! Stay tuned."
                             )
                         }
+                        else -> {
+                            LazyColumn(
+                                state          = episodeListState,
+                                modifier       = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 120.dp)
+                            ) {
+                                items(
+                                    items = filteredEpisodes,
+                                    key = { it.id },
+                                    contentType = { "episode_item" },
+                                ) { episode ->
+                                    ScrollReveal(itemKey = "ep_desk_${episode.id}") {
+                                        EpisodeListItem(
+                                            episode = episode,
+                                            isSelected = selectedEpisode != null && episode == selectedEpisode,
+                                            onClick = { onEpisodeSelected(episode) }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                }
+                            }
+                            VerticalScrollbar(
+                                adapter  = rememberScrollbarAdapter(episodeListState),
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(end = 2.dp),
+                                style    = wdwScrollbarStyle()
+                            )
+                        }
                     }
-                    VerticalScrollbar(
-                        adapter  = rememberScrollbarAdapter(episodeListState),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(end = 2.dp),
-                        style    = wdwScrollbarStyle()
-                    )
                 }
             }
 
@@ -286,7 +329,8 @@ fun LargeScreenPodcastPage(
                     }
                 } else {
                     EpisodeVideoDetail(
-                        episode = selectedEpisode
+                        episode = selectedEpisode,
+                        isObscured = isObscured,
                     )
                 }
             }
@@ -321,12 +365,17 @@ fun EpisodeListItem(
             Box(
                 modifier = Modifier
                     .size(80.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color.DarkGray)
             ) {
-                AsyncImage(
-                    model = episode.guestPictureUrl,
-                    contentDescription = "Guest ${episode.guestName}' s Picture",
+                WdwAsyncImage(
+                    url = episode.guestPictureUrl,
+                    contentDescription = "Guest ${episode.guestName}'s Picture",
+                    decodeWidthPx = 240,
+                    decodeHeightPx = 240,
+                    cacheTag = "guest240",
                     contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
 
@@ -359,23 +408,40 @@ fun EpisodeListItem(
 
 @Composable
 fun EpisodeVideoDetail(
-    episode: Episode
+    episode: Episode,
+    isObscured: Boolean = false,
 ) {
     // Right panel is dedicated to the video on large screens.
     // Episode title / guest info are shown in the left list — no need to repeat them here.
     Box(modifier = Modifier.fillMaxSize()) {
-        KmpYoutubeVideoPlayer(url = episode.videoUrl)
+        KmpYoutubeVideoPlayer(
+            url = episode.videoUrl,
+            isObscured = isObscured,
+        )
     }
 }
 
 
 @Composable
-fun KmpYoutubeVideoPlayer(url: String) {
-    val videoId  = extractYouTubeVideoId(url)
+fun KmpYoutubeVideoPlayer(
+    url: String,
+    isObscured: Boolean = false,
+) {
+    val videoId  = remember(url) { extractYouTubeVideoId(url) }
     val density  = LocalDensity.current.density
+    var isPlaying by remember(videoId) { mutableStateOf(false) }
     // Track which videoId the bridge is currently showing so we can
     // call updatePosition on layout changes instead of recreating the iframe.
-    val shownId  = remember { androidx.compose.runtime.mutableStateOf("") }
+    val shownId  = remember { mutableStateOf("") }
+
+    // Remember the latest CSS-pixel layout bounds even before Play is tapped so
+    // the click handler can call showYouTubePlayer() synchronously inside the
+    // browser user-gesture event stack (required for Safari/iOS autoplay).
+    var lastLeft by remember { mutableFloatStateOf(0f) }
+    var lastTop by remember { mutableFloatStateOf(0f) }
+    var lastWidth by remember { mutableFloatStateOf(0f) }
+    var lastHeight by remember { mutableFloatStateOf(0f) }
+    var hasBounds by remember { mutableStateOf(false) }
 
     // Always hide when this composable LEAVES the composition entirely
     // (e.g. navigating away from Podcasts). Without this, the iframe stays
@@ -392,30 +458,146 @@ fun KmpYoutubeVideoPlayer(url: String) {
         }
     }
 
+    // Hide the native DOM iframe whenever a Compose modal/drawer opens above it
+    // so dialogs and drawers never render behind the iframe.
+    LaunchedEffect(isObscured) {
+        if (isObscured && (isPlaying || shownId.value.isNotEmpty())) {
+            hideYouTubePlayer()
+            shownId.value = ""
+            isPlaying = false
+        }
+    }
+
+    if (videoId.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = "No video available", color = Color.White)
+        }
+        return
+    }
+
+    // Unified container: keeps the thumbnail rendered underneath while the
+    // YouTube iframe loads (no black flash) and tracks layout bounds at all
+    // times so Play invokes showYouTubePlayer() inside the click gesture.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .onGloballyPositioned { coordinates ->
-                if (videoId.isNotEmpty()) {
-                    val loc = coordinates.positionInWindow()
-                    val sz  = coordinates.size
-                    val l = loc.x             / density
-                    val t = loc.y             / density
-                    val w = sz.width.toFloat()  / density
-                    val h = sz.height.toFloat() / density
-                    if (shownId.value != videoId) {
+                val loc = coordinates.positionInWindow()
+                val sz  = coordinates.size
+                val bounds = coordinates.boundsInWindow()
+                val l = loc.x             / density
+                val t = loc.y             / density
+                val w = sz.width.toFloat()  / density
+                val h = sz.height.toFloat() / density
+                lastLeft = l
+                lastTop = t
+                lastWidth = w
+                lastHeight = h
+                hasBounds = w > 1f && h > 1f
+
+                val clippedOut = bounds.width <= 1f || bounds.height <= 1f ||
+                    (sz.height > 0 && bounds.height < sz.height * 0.6f) ||
+                    (sz.width > 0 && bounds.width < sz.width * 0.6f)
+
+                if (isPlaying && !isObscured) {
+                    if (clippedOut) {
+                        if (shownId.value == videoId) {
+                            updateYouTubePlayerPosition(0f, 0f, 0f, 0f)
+                        }
+                    } else if (shownId.value != videoId && hasBounds) {
                         showYouTubePlayer(videoId, l, t, w, h)
                         shownId.value = videoId
-                    } else {
+                    } else if (shownId.value == videoId) {
                         updateYouTubePlayerPosition(l, t, w, h)
                     }
                 }
             },
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
-        if (videoId.isEmpty()) {
-            Text(text = "No video available", color = Color.White)
+        // Keep thumbnail rendered behind the loading/playing iframe area
+        WdwAsyncImage(
+            url = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            contentDescription = if (isPlaying) "Loading video" else "Video thumbnail — tap to play",
+            decodeWidthPx = 640,
+            decodeHeightPx = 360,
+            cacheTag = "yt640",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        if (!isPlaying) {
+            // Lightweight YouTube Thumbnail Facade — defers iframe + ~800 KB YouTube player JS
+            // until the user explicitly taps Play.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .clickable(enabled = !isObscured) {
+                        isPlaying = true
+                        if (hasBounds && shownId.value != videoId) {
+                            showYouTubePlayer(
+                                videoId,
+                                lastLeft,
+                                lastTop,
+                                lastWidth,
+                                lastHeight,
+                            )
+                            shownId.value = videoId
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFFF7F33),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.size(72.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Play episode",
+                                tint = Color.White,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                    ) {
+                        Text(
+                            text = "Watch on YouTube",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            // Subtle loading scrim over thumbnail until the DOM iframe finishes painting
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = Color(0xFFFF7F33),
+                    modifier = Modifier.size(36.dp),
+                )
+            }
         }
     }
 }
@@ -428,16 +610,12 @@ fun extractYouTubeVideoId(url: String): String {
         return ""
     }
 
-    val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
-
     // Short share URL: https://youtu.be/<id>
-    val shortMatch = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
-        .find(trimmed)
+    val shortMatch = YT_SHORT_PATTERN.find(trimmed)
     if (shortMatch != null) return shortMatch.groupValues[1]
 
     // Path-based formats: /shorts/<id>, /embed/<id>, /live/<id>
-    val pathMatch = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
-        .find(trimmed)
+    val pathMatch = YT_PATH_PATTERN.find(trimmed)
     if (pathMatch != null) return pathMatch.groupValues[1]
 
     // Standard watch URL query parameter: ?v=<id> or &v=<id>
@@ -449,7 +627,7 @@ fun extractYouTubeVideoId(url: String): String {
         val parts = param.split('=', limit = 2)
         if (parts.size == 2 && parts[0] == "v") {
             val candidate = parts[1].trim()
-            if (idPattern.matches(candidate)) return candidate
+            if (YT_ID_PATTERN.matches(candidate)) return candidate
         }
     }
 
@@ -459,16 +637,20 @@ fun extractYouTubeVideoId(url: String): String {
 @Composable
 fun CompactPodcastsScreen(
     episodes: List<Episode>?,
+    isLoading: Boolean,
+    lastError: String?,
+    onRetry: () -> Unit,
     selectedEpisode: Episode?,
     searchQuery: String,
     onSelectedEpisodeChange: (Episode) -> Unit,
     onDismissRequest: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isObscured: Boolean = false,
 ) {
 
     Column(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
     ) {
 
         SearchBar(
@@ -476,50 +658,83 @@ fun CompactPodcastsScreen(
             query = searchQuery,
             onQueryChange = onSearchQueryChange
         )
-        val filteredEpisodes = episodes?.filter { it.matchesQuery(searchQuery) }
 
         val compactListState = rememberLazyListState()
         Box(
             modifier = Modifier
                 .fillMaxSize()
         ) {
-            LazyColumn(
-                state = compactListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 120.dp)
-            ) {
-                if (!filteredEpisodes.isNullOrEmpty()) {
-                    itemsIndexed(filteredEpisodes) { index, episode ->
-                        GridItemReveal(index = index) {
-                            EpisodeCard(
-                                episode = episode,
-                                onClick = { onSelectedEpisodeChange(episode) }
-                            )
+            when {
+                isLoading && episodes == null -> {
+                    ShimmerHost {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(5, key = { "ep_compact_skel_$it" }, contentType = { "ep_skeleton" }) {
+                                PodcastItemSkeleton()
+                            }
                         }
                     }
-                } else {
-                    item {
-                        ComingSoonPlaceholder(
-                            title = "Uncorked Conversations",
-                            subtitle = "Our podcast episodes are coming soon! Stay tuned."
-                        )
+                }
+                episodes == null && lastError != null -> {
+                    OfflineOrErrorState(
+                        title = "Couldn't load episodes",
+                        subtitle = lastError,
+                        onRetry = onRetry,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                episodes.isNullOrEmpty() && searchQuery.isNotBlank() -> {
+                    OfflineOrErrorState(
+                        title = "No episodes match \"$searchQuery\"",
+                        subtitle = "Try a different title, guest, or keyword.",
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                episodes.isNullOrEmpty() -> {
+                    ComingSoonPlaceholder(
+                        title = "Uncorked Conversations",
+                        subtitle = "Our podcast episodes are coming soon! Stay tuned."
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        state = compactListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 120.dp)
+                    ) {
+                        itemsIndexed(
+                            items = episodes,
+                            key = { _, ep -> ep.id },
+                            contentType = { _, _ -> "episode_card" },
+                        ) { index, episode ->
+                            GridItemReveal(index = index, itemKey = "ep_mob_${episode.id}") {
+                                EpisodeCard(
+                                    episode = episode,
+                                    onClick = { onSelectedEpisodeChange(episode) }
+                                )
+                            }
+                        }
                     }
+
+                    VerticalScrollbar(
+                        adapter  = rememberScrollbarAdapter(compactListState),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(end = 2.dp),
+                        style    = wdwScrollbarStyle()
+                    )
                 }
             }
-
-            VerticalScrollbar(
-                adapter  = rememberScrollbarAdapter(compactListState),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .padding(end = 2.dp),
-                style    = wdwScrollbarStyle()
-            )
 
             if (selectedEpisode != null) {
                 EpisodeVideoPopup(
                     episode = selectedEpisode,
-                    onDismissRequest = { onDismissRequest() }
+                    onDismissRequest = { onDismissRequest() },
+                    isObscured = isObscured,
                 )
             }
         }
@@ -541,13 +756,16 @@ fun EpisodeCard(episode: Episode, onClick: () -> Unit) {
         Row(
             modifier = Modifier.padding(16.dp)
         ) {
-            AsyncImage(
-                model = episode.guestPictureUrl,
-                contentDescription =  "${episode.guestName}'s Picture",
+            WdwAsyncImage(
+                url = episode.guestPictureUrl,
+                contentDescription = "${episode.guestName}'s Picture",
+                decodeWidthPx = 240,
+                decodeHeightPx = 240,
+                cacheTag = "guest240",
                 modifier = Modifier
                     .size(80.dp)
                     .clip(CircleShape),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Crop,
             )
 
             Spacer(modifier = Modifier.width(16.dp))
@@ -583,19 +801,25 @@ fun EpisodeCard(episode: Episode, onClick: () -> Unit) {
 }
 
 @Composable
-fun EpisodeVideoPopup(episode: Episode, onDismissRequest: () -> Unit) {
-    Box(
+fun EpisodeVideoPopup(
+    episode: Episode,
+    onDismissRequest: () -> Unit,
+    isObscured: Boolean = false,
+) {
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f))
             .clickable(onClick = onDismissRequest)
     ) {
+        val maxPopupHeight = (maxHeight * 0.88f).coerceAtLeast(280.dp)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.9f)
+                .heightIn(max = maxPopupHeight)
                 .padding(16.dp)
                 // Consume clicks so tapping inside the popup
                 // does not propagate to the scrim and dismiss.
@@ -606,19 +830,27 @@ fun EpisodeVideoPopup(episode: Episode, onDismissRequest: () -> Unit) {
                     }
                 ) { /* intentionally empty — swallows the event */ }
         ) {
-            EpisodeVideoContent(episode = episode, onCloseClick = onDismissRequest)
+            EpisodeVideoContent(
+                episode = episode,
+                onCloseClick = onDismissRequest,
+                isObscured = isObscured,
+            )
         }
     }
 }
 
 @Composable
-fun EpisodeVideoContent(episode: Episode, onCloseClick: () -> Unit) {
-
+fun EpisodeVideoContent(
+    episode: Episode,
+    onCloseClick: () -> Unit,
+    isObscured: Boolean = false,
+) {
+    // Keep the header and 16:9 YouTube player pinned inside the popup while
+    // scrolling ONLY the description below so the DOM iframe can never scroll
+    // outside the popup over top/bottom navigation bars.
     Column(
-        modifier = Modifier
-            .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.Center
+        modifier = Modifier.padding(16.dp),
+        verticalArrangement = Arrangement.Top
     ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -629,6 +861,8 @@ fun EpisodeVideoContent(episode: Episode, onCloseClick: () -> Unit) {
                     text = episode.title,
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
                         .semantics { heading() }
@@ -642,7 +876,7 @@ fun EpisodeVideoContent(episode: Episode, onCloseClick: () -> Unit) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Box(
                 modifier = Modifier
@@ -654,16 +888,26 @@ fun EpisodeVideoContent(episode: Episode, onCloseClick: () -> Unit) {
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    KmpYoutubeVideoPlayer((episode.videoUrl))
+                    KmpYoutubeVideoPlayer(
+                        url = episode.videoUrl,
+                        isObscured = isObscured,
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = episode.description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = episode.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
 }

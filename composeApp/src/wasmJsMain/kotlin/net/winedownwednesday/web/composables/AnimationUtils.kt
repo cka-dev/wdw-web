@@ -1,20 +1,16 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
@@ -30,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,83 +34,152 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
- * Scales the composable up smoothly on mouse hover (web/desktop).
+ * Scales the composable up smoothly on mouse hover (web/desktop) using a
+ * lightweight [ModifierNodeElement] with draw-phase layer transforms — zero
+ * recompositions on hover and no deprecated `Modifier.composed` overhead.
  * Effectively a no-op on touch-only devices.
  */
-fun Modifier.hoverScale(scale: Float = 1.04f): Modifier = composed {
-    var hovered by remember { mutableStateOf(false) }
-    val animatedScale by animateFloatAsState(
-        targetValue = if (hovered) scale else 1f,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "hoverScale"
-    )
-    this
-        .graphicsLayer {
-            scaleX = animatedScale
-            scaleY = animatedScale
+fun Modifier.hoverScale(scale: Float = 1.04f): Modifier =
+    this.then(HoverScaleElement(scale))
+
+private data class HoverScaleElement(
+    val targetScale: Float,
+) : ModifierNodeElement<HoverScaleNode>() {
+    override fun create(): HoverScaleNode = HoverScaleNode(targetScale)
+
+    override fun update(node: HoverScaleNode) {
+        node.targetScale = targetScale
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "hoverScale"
+        properties["targetScale"] = targetScale
+    }
+}
+
+private class HoverScaleNode(
+    var targetScale: Float,
+) : Modifier.Node(), PointerInputModifierNode, LayoutModifierNode {
+
+    private var scaleAnim = Animatable(1f)
+    private var animJob: Job? = null
+
+    private val layerBlock: GraphicsLayerScope.() -> Unit = {
+        val s = scaleAnim.value
+        scaleX = s
+        scaleY = s
+    }
+
+    private fun animateTo(target: Float) {
+        if (!isAttached) return
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            scaleAnim.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = 180,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
         }
-        .pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent()
-                    when (event.type) {
-                        PointerEventType.Enter -> hovered = true
-                        PointerEventType.Exit  -> hovered = false
-                        else                   -> Unit
-                    }
-                }
+    }
+
+    override fun onAttach() {
+        if (scaleAnim.value != 1f) {
+            animJob?.cancel()
+            animJob = coroutineScope.launch {
+                scaleAnim.snapTo(1f)
             }
         }
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+    }
+
+    override fun onReset() {
+        animJob?.cancel()
+        animJob = null
+        if (scaleAnim.value != 1f) {
+            scaleAnim = Animatable(1f)
+        }
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize,
+    ) {
+        if (pass != PointerEventPass.Main) return
+        when (pointerEvent.type) {
+            PointerEventType.Enter -> animateTo(targetScale)
+            PointerEventType.Exit -> animateTo(1f)
+            else -> Unit
+        }
+    }
+
+    override fun onCancelPointerInput() {
+        animateTo(1f)
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0, layerBlock = layerBlock)
+        }
+    }
 }
 
 /**
- * Animated shimmer brush for skeleton loading placeholders.
+ * Bounded session registry of grid/list keys that have already completed their
+ * entrance reveal so background SWR cache revalidations never flash visible
+ * cards back to alpha 0.
  */
-@Composable
-fun shimmerBrush(
-    baseColor: Color      = Color.Unspecified,
-    highlightColor: Color = Color.Unspecified
-): Brush {
-    val isDark = LocalIsDarkTheme.current
-    val base      = if (baseColor      == Color.Unspecified) {
-        if (isDark) Color(0xFF2A2A2A) else Color(0xFFE0E0E0)
-    } else baseColor
-    val highlight = if (highlightColor == Color.Unspecified) {
-        if (isDark) Color(0xFF404040) else Color(0xFFC8C8C8)
-    } else highlightColor
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val translateX by transition.animateFloat(
-        initialValue = -600f,
-        targetValue  = 1400f,
-        animationSpec = infiniteRepeatable(
-            animation  = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmerX"
-    )
-    return Brush.linearGradient(
-        colors = listOf(base, highlight, base),
-        start  = Offset(translateX, 0f),
-        end    = Offset(translateX + 400f, 200f)
-    )
+private val revealedItemKeys = LinkedHashSet<Any>()
+private const val MAX_REVEALED_KEYS = 500
+
+private fun markItemRevealed(key: Any) {
+    if (revealedItemKeys.size >= MAX_REVEALED_KEYS) {
+        val iterator = revealedItemKeys.iterator()
+        if (iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
+    }
+    revealedItemKeys.add(key)
 }
 
 /**
@@ -135,11 +201,11 @@ fun SlideInCard(delayMs: Int = 0, content: @Composable () -> Unit) {
     }
     val progress by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(durationMillis = 1000, easing = EaseOutExpo),
+        animationSpec = tween(durationMillis = 360, easing = EaseOutExpo),
         label        = "slideInProgress"
     )
     val density = LocalDensity.current
-    val slideOffsetPx = remember(density) { with(density) { 60.dp.toPx() } }
+    val slideOffsetPx = remember(density) { with(density) { 20.dp.toPx() } }
     Box(
         modifier = Modifier.graphicsLayer {
             translationX = slideOffsetPx * (1f - progress)
@@ -161,7 +227,7 @@ fun FadeInPage(content: @Composable () -> Unit) {
     LaunchedEffect(Unit) { appeared = true }
     val alpha by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(durationMillis = 400, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label        = "pageAlpha"
     )
     Box(
@@ -174,7 +240,7 @@ fun FadeInPage(content: @Composable () -> Unit) {
 }
 
 /**
- * Animates dialog card content: scale 0.88→1.0 + linear alpha over ~400ms.
+ * Animates dialog card content: scale 0.92→1.0 + alpha over ~220ms.
  * Use as: Dialog { DialogReveal { Surface/Card { content } } }
  * The dark backdrop appears instantly (browser limitation), but the card entrance is smooth.
  */
@@ -183,13 +249,13 @@ fun DialogReveal(content: @Composable () -> Unit) {
     var appeared by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { appeared = true }
     val scale by animateFloatAsState(
-        targetValue  = if (appeared) 1f else 0.88f,
-        animationSpec = tween(400, easing = EaseOut),
+        targetValue  = if (appeared) 1f else 0.92f,
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label        = "dialogScale"
     )
     val alpha by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(380, easing = LinearEasing),
+        animationSpec = tween(200, easing = LinearEasing),
         label        = "dialogAlpha"
     )
     Box(
@@ -205,18 +271,8 @@ fun DialogReveal(content: @Composable () -> Unit) {
 
 /**
  * Replaces the platform Dialog composable with a fully-animated in-place overlay.
- * Animates the dark scrim (fade in over 350ms) AND the dialog card (scale + fade over 380ms).
+ * Animates the dark scrim (fade in over 200ms) AND the dialog card (scale + fade over 240ms).
  * Must be placed inside a Box(Modifier.fillMaxSize()) parent to cover the full screen.
- *
- * Usage:
- *   Box(Modifier.fillMaxSize()) {
- *       // ... page content ...
- *       if (showDialog) {
- *           AnimatedScrimOverlay(onDismiss = { showDialog = false }) {
- *               YourDialogCard(...)
- *           }
- *       }
- *   }
  */
 @Composable
 fun AnimatedScrimOverlay(
@@ -227,17 +283,17 @@ fun AnimatedScrimOverlay(
     LaunchedEffect(Unit) { appeared = true }
     val scrimAlpha by animateFloatAsState(
         targetValue  = if (appeared) 0.65f else 0f,
-        animationSpec = tween(350, easing = LinearEasing),
+        animationSpec = tween(200, easing = LinearEasing),
         label        = "scrimAlpha"
     )
     val dialogScale by animateFloatAsState(
-        targetValue  = if (appeared) 1f else 0.88f,
-        animationSpec = tween(400, easing = EaseOut),
+        targetValue  = if (appeared) 1f else 0.92f,
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
         label        = "dialogScale"
     )
     val dialogAlpha by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(380, easing = LinearEasing),
+        animationSpec = tween(200, easing = LinearEasing),
         label        = "dialogAlpha"
     )
     Box(modifier = Modifier.fillMaxSize()) {
@@ -265,24 +321,36 @@ fun AnimatedScrimOverlay(
 
 /**
  * Bottom-up staggered reveal for grid items.
- * Each card rises subtly from 24dp below with a compact stagger (capped at 150ms).
- * Fade + translationY animate together over 300ms EaseOut.
- * Usage: GridItemReveal(index = index) { YourCard(...) }
+ * Each card rises subtly from 16dp below over 220ms EaseOut. Only the first
+ * viewport (indices 0..7) staggers (20ms/item); items scrolled into view later
+ * animate immediately without lag. Supplying [itemKey] prevents SWR background
+ * refreshes from flashing already-revealed items invisible.
  */
 @Composable
-fun GridItemReveal(index: Int, animationKey: Any? = Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val delayMs = minOf(index * 25L, 150L)
-    var appeared by remember(animationKey) { mutableStateOf(false) }
-    LaunchedEffect(animationKey) {
-        appeared = false   // reset on key change before stagger delay
+fun GridItemReveal(
+    index: Int,
+    animationKey: Any? = Unit,
+    itemKey: Any? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val trackingKey = remember(animationKey, itemKey) {
+        if (itemKey != null) animationKey to itemKey else null
+    }
+    val alreadyRevealed = trackingKey != null && trackingKey in revealedItemKeys
+    val delayMs = if (index < 8) index * 20L else 0L
+    var appeared by remember(animationKey, itemKey) { mutableStateOf(alreadyRevealed) }
+    LaunchedEffect(animationKey, itemKey) {
+        if (appeared) return@LaunchedEffect
         if (delayMs > 0L) delay(delayMs)
         appeared = true
+        if (trackingKey != null) markItemRevealed(trackingKey)
     }
     val density = LocalDensity.current
-    val offsetPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val offsetPx = remember(density) { with(density) { 16.dp.toPx() } }
     val progress by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(300, easing = EaseOut),
+        animationSpec = tween(220, easing = EaseOut),
         label        = "gridItemReveal"
     )
     Box(
@@ -297,20 +365,29 @@ fun GridItemReveal(index: Int, animationKey: Any? = Unit, modifier: Modifier = M
 
 /**
  * Scroll-triggered slide-up reveal for lazy list items.
- * Because LazyColumn only composes items when they enter the viewport,
- * LaunchedEffect(Unit) fires naturally the moment each item scrolls into view.
- * The item slides up 80dp while fading in over 500ms EaseOut.
- * (Re-animates on re-entry — intentional "live feed" feel.)
+ * Slides up 20dp while fading in over 240ms EaseOut.
+ * Supplying [itemKey] avoids re-flashing items on SWR refreshes.
  */
 @Composable
-fun ScrollReveal(content: @Composable () -> Unit) {
-    var appeared by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { appeared = true }
+fun ScrollReveal(
+    itemKey: Any? = null,
+    content: @Composable () -> Unit,
+) {
+    val trackingKey = remember(itemKey) {
+        if (itemKey != null) "scroll_$itemKey" else null
+    }
+    val alreadyRevealed = trackingKey != null && trackingKey in revealedItemKeys
+    var appeared by remember(itemKey) { mutableStateOf(alreadyRevealed) }
+    LaunchedEffect(itemKey) {
+        if (appeared) return@LaunchedEffect
+        appeared = true
+        if (trackingKey != null) markItemRevealed(trackingKey)
+    }
     val density = LocalDensity.current
-    val offsetPx = remember(density) { with(density) { 80.dp.toPx() } }
+    val offsetPx = remember(density) { with(density) { 20.dp.toPx() } }
     val progress by animateFloatAsState(
         targetValue  = if (appeared) 1f else 0f,
-        animationSpec = tween(500, easing = EaseOut),
+        animationSpec = tween(240, easing = EaseOut),
         label        = "scrollReveal"
     )
     Box(
@@ -379,12 +456,23 @@ fun MarqueeText(
     initialDelayMs: Int = 1500,
     endPauseMs: Int = 2000,
     scrollSpeedDpPerSec: Float = 60f,
-    autoStartDelayMs: Int = 3000,
+    autoStartDelayMs: Int = 2000,
     fadeEdgeWidth: Dp = 24.dp,
+    enabled: Boolean = true,
 ) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     val surfaceColor = MaterialTheme.colorScheme.surface
+    val rightFadeBrush = remember(surfaceColor) {
+        Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, surfaceColor),
+        )
+    }
+    val leftFadeBrush = remember(surfaceColor) {
+        Brush.horizontalGradient(
+            colors = listOf(surfaceColor, Color.Transparent),
+        )
+    }
 
     // Measure container vs text width to detect overflow
     var containerWidthPx by remember { mutableIntStateOf(0) }
@@ -392,18 +480,50 @@ fun MarqueeText(
     val isOverflowing = textWidthPx > containerWidthPx &&
         containerWidthPx > 0
 
+    // Gate edge fades behind derivedStateOf so pixel-by-pixel scroll updates
+    // don't recompose MarqueeText on every frame.
+    val showRightFade by remember(isOverflowing) {
+        derivedStateOf {
+            isOverflowing && scrollState.value < scrollState.maxValue
+        }
+    }
+    val showLeftFade by remember(isOverflowing) {
+        derivedStateOf {
+            isOverflowing && scrollState.value > 0
+        }
+    }
+
     var scrollRunning by remember { mutableStateOf(false) }
 
-    // Auto-start after delay when overflow is detected
-    LaunchedEffect(isOverflowing) {
-        if (!isOverflowing) return@LaunchedEffect
+    // Reset horizontal offset when displayed text changes
+    LaunchedEffect(text) {
+        if (scrollState.value != 0) {
+            scrollState.scrollTo(0)
+        }
+    }
+
+    // Auto-start after delay when overflow is detected and marquee is enabled
+    LaunchedEffect(isOverflowing, enabled) {
+        if (!isOverflowing) {
+            scrollRunning = false
+            if (scrollState.value != 0) {
+                scrollState.scrollTo(0)
+            }
+            return@LaunchedEffect
+        }
+        if (!enabled) {
+            // Pause in place without snapping back to x=0 so outgoing carousel
+            // slides keep their scroll offset while sliding out; disposal resets.
+            scrollRunning = false
+            return@LaunchedEffect
+        }
         delay(autoStartDelayMs.toLong())
         scrollRunning = true
     }
 
-    // Drive the scroll cycle
-    LaunchedEffect(scrollRunning) {
-        if (!scrollRunning) return@LaunchedEffect
+    // Drive the scroll cycle only while active and enabled
+    LaunchedEffect(scrollRunning, enabled) {
+        if (!scrollRunning || !enabled) return@LaunchedEffect
         // Small delay for scroll state to compute maxValue
         delay(50)
         val maxScroll = scrollState.maxValue
@@ -467,42 +587,26 @@ fun MarqueeText(
             )
         }
         // Right edge fade (when not fully scrolled)
-        if (isOverflowing &&
-            scrollState.value < scrollState.maxValue
-        ) {
+        if (showRightFade) {
             Box(modifier = Modifier.matchParentSize()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
                         .width(fadeEdgeWidth)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    surfaceColor
-                                )
-                            )
-                        )
+                        .background(rightFadeBrush)
                 )
             }
         }
         // Left edge fade (when scrolled past start)
-        if (isOverflowing && scrollState.value > 0) {
+        if (showLeftFade) {
             Box(modifier = Modifier.matchParentSize()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .fillMaxHeight()
                         .width(fadeEdgeWidth)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    surfaceColor,
-                                    Color.Transparent
-                                )
-                            )
-                        )
+                        .background(leftFadeBrush)
                 )
             }
         }
@@ -512,18 +616,18 @@ fun MarqueeText(
 // ── ContentReveal: subtle slide-up + fade for card content ───────────────
 
 /**
- * Wraps content in a slide-up + fade-in reveal animation.
+ * Wraps content in a crisp slide-up + fade-in reveal animation.
  * Triggers on initial composition — re-triggers when the composable
  * re-enters the composition tree (e.g., card transitions).
  *
- * @param offsetDp  How far below the content starts (default 20dp)
- * @param durationMs  Animation duration (default 500ms)
+ * @param offsetDp  How far below the content starts (default 12dp)
+ * @param durationMs  Animation duration (default 240ms)
  */
 @Composable
 fun ContentReveal(
-    offsetDp: Dp = 20.dp,
-    durationMs: Int = 500,
-    delayMs: Int = 150,
+    offsetDp: Dp = 12.dp,
+    durationMs: Int = 240,
+    delayMs: Int = 40,
     content: @Composable () -> Unit
 ) {
     var appeared by remember { mutableStateOf(false) }

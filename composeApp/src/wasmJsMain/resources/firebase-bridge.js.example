@@ -60,6 +60,12 @@ window.wdwFirebaseBridge = {
     _initFailed: false,
     _initError: null,
     _initPromise: null,
+    _authReadyPromise: null,
+    _authReadyResolve: null,
+    _appCheckSettledPromise: null,
+    _appCheckSettledResolve: null,
+    _messagingInitPromise: null,
+    _foregroundHandlerBound: false,
     _getAppCheckTokenFn: null,
     getTokenFn: null,
     onMessageFn: null,
@@ -128,23 +134,58 @@ window.wdwFirebaseBridge = {
         return this.appCheckSettled === true;
     },
 
+    whenAppCheckSettled: function(maxWaitMs = 800) {
+        if (this.appCheckSettled === true || this._lastAppCheckToken) {
+            return Promise.resolve(true);
+        }
+        if (!this._initPromise) {
+            this.initFirebase().catch(() => {});
+        }
+        const settlePromise = this._appCheckSettledPromise || Promise.resolve(true);
+        return Promise.race([
+            settlePromise.then(() => true),
+            new Promise(resolve => setTimeout(() => resolve(true), maxWaitMs))
+        ]);
+    },
+
     initFirebase: async function() {
-        if (this.app) return;
+        if (this.auth) return;
         if (this._initPromise) return this._initPromise;
 
         this._initFailed = false;
         this._initError = null;
         this.appCheckSettled = false;
 
+        this._authReadyPromise = new Promise((resolve) => {
+            this._authReadyResolve = resolve;
+        });
+        this._appCheckSettledPromise = new Promise((resolve) => {
+            this._appCheckSettledResolve = resolve;
+        });
+
         this._initPromise = (async () => {
             try {
-                const [appModule, authModule, appCheckModule] = await Promise.all([
+                // Phase 1: Core App + Auth first (fast path — unblocks auth immediately).
+                // Start firebase-app-check.js import in parallel so reCAPTCHA Enterprise
+                // warms earlier without delaying Auth readiness.
+                const appCheckImportPromise = import(
+                    "https://www.gstatic.com/firebasejs/11.2.0/firebase-app-check.js"
+                ).catch((err) => {
+                    console.warn("FirebaseBridge: App Check module import failed:", err);
+                    return null;
+                });
+
+                const [appModule, authModule] = await Promise.all([
                     import("https://www.gstatic.com/firebasejs/11.2.0/firebase-app.js"),
-                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-auth.js"),
-                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-app-check.js")
+                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-auth.js")
                 ]);
 
-                this.app = appModule.initializeApp(this.firebaseConfig);
+                const existingApps = typeof appModule.getApps === 'function'
+                    ? appModule.getApps()
+                    : [];
+                this.app = existingApps.length > 0
+                    ? appModule.getApp()
+                    : appModule.initializeApp(this.firebaseConfig);
                 this.auth = authModule.getAuth(this.app);
                 this.modularSignInWithCustomToken = authModule.signInWithCustomToken;
                 this.setPersistenceFunc = authModule.setPersistence;
@@ -152,37 +193,96 @@ window.wdwFirebaseBridge = {
                 this._onAuthStateChanged = authModule.onAuthStateChanged;
                 this._sendEmailVerification = authModule.sendEmailVerification;
 
-                // ── App Check (reCAPTCHA Enterprise) — initialized BEFORE Messaging ──
+                if (this._authReadyResolve) {
+                    this._authReadyResolve(true);
+                    this._authReadyResolve = null;
+                }
+
+                // Phase 2: App Check asynchronously (never blocks Auth readiness)
                 this._lastAppCheckToken = '';
                 try {
-                    this.appCheck = appCheckModule.initializeAppCheck(this.app, {
-                        provider: new appCheckModule.ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
-                        isTokenAutoRefreshEnabled: true
-                    });
-                    this._getAppCheckTokenFn = appCheckModule.getToken;
-                    this._onAppCheckTokenChanged = appCheckModule.onTokenChanged;
-
-                    try {
-                        const result = await this._getAppCheckTokenFn(this.appCheck, false);
-                        this._lastAppCheckToken = result.token;
-                    } catch (e) {
-                        console.warn("FirebaseBridge: Initial App Check token unavailable:", e);
-                    }
-
-                    if (this._onAppCheckTokenChanged) {
-                        this._onAppCheckTokenChanged(this.appCheck, (tokenResult) => {
-                            this._lastAppCheckToken = tokenResult.token;
-                        }, (err) => {
-                            console.warn("FirebaseBridge: App Check token refresh error:", err);
+                    const appCheckModule = await appCheckImportPromise;
+                    if (appCheckModule) {
+                        this.appCheck = appCheckModule.initializeAppCheck(this.app, {
+                            provider: new appCheckModule.ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
+                            isTokenAutoRefreshEnabled: true
                         });
+                        this._getAppCheckTokenFn = appCheckModule.getToken;
+                        this._onAppCheckTokenChanged = appCheckModule.onTokenChanged;
+
+                        try {
+                            const result = await this._getAppCheckTokenFn(this.appCheck, false);
+                            this._lastAppCheckToken = result.token;
+                        } catch (e) {
+                            console.warn("FirebaseBridge: Initial App Check token unavailable:", e);
+                        }
+
+                        if (this._onAppCheckTokenChanged) {
+                            this._onAppCheckTokenChanged(this.appCheck, (tokenResult) => {
+                                this._lastAppCheckToken = tokenResult.token;
+                            }, (err) => {
+                                console.warn("FirebaseBridge: App Check token refresh error:", err);
+                            });
+                        }
                     }
                 } catch (e) {
                     console.error("FirebaseBridge: App Check init failed:", e);
                 } finally {
                     this.appCheckSettled = true;
+                    if (this._appCheckSettledResolve) {
+                        this._appCheckSettledResolve(true);
+                        this._appCheckSettledResolve = null;
+                    }
                 }
+            } catch (error) {
+                this._initFailed = true;
+                this._initError = error;
+                this.appCheckSettled = true;
+                if (this._authReadyResolve) {
+                    this._authReadyResolve(false);
+                    this._authReadyResolve = null;
+                }
+                if (this._appCheckSettledResolve) {
+                    this._appCheckSettledResolve(true);
+                    this._appCheckSettledResolve = null;
+                }
+                this._initPromise = null;
+                console.error("FirebaseBridge: Error during init:", error);
+                throw error;
+            }
+        })();
 
-                // ── Messaging (isolated so non-PWA iOS Safari / Firefox Private never abort init) ──
+        return this._initPromise;
+    },
+
+    _getSwRegistration: async function() {
+        if (!('serviceWorker' in navigator)) return null;
+        try {
+            const reg = await navigator.serviceWorker.register('/sw.js', {
+                scope: '/',
+                updateViaCache: 'none'
+            });
+            const readyReg = await navigator.serviceWorker.ready;
+            this.swRegistration = readyReg || reg;
+            return this.swRegistration;
+        } catch (e) {
+            console.error("FirebaseBridge: SW Registration failed", e);
+            return null;
+        }
+    },
+
+    /**
+     * Lazily loads firebase-messaging.js only when needed (authenticated user
+     * with granted notification permission or explicit opt-in).
+     */
+    _ensureMessaging: async function() {
+        if (this.messaging) return this.messaging;
+        if (this._messagingInitPromise) return this._messagingInitPromise;
+
+        this._messagingInitPromise = (async () => {
+            try {
+                await this.waitUntilInitialized();
+                if (!this.app) return null;
                 try {
                     const messagingModule = await import(
                         "https://www.gstatic.com/firebasejs/11.2.0/firebase-messaging.js"
@@ -202,14 +302,11 @@ window.wdwFirebaseBridge = {
                 }
 
                 if (this.messaging && 'serviceWorker' in navigator) {
-                    try {
-                        this.swRegistration = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
-                    } catch (e) {
-                        console.error("FirebaseBridge: SW Registration failed", e);
-                    }
+                    await this._getSwRegistration();
                 }
 
-                if (this.messaging && this.onMessageFn) {
+                if (this.messaging && this.onMessageFn && !this._foregroundHandlerBound) {
+                    this._foregroundHandlerBound = true;
                     this.onMessageFn(this.messaging, (payload) => {
                         let title = "New Message";
                         let body = "You have a new message.";
@@ -231,20 +328,23 @@ window.wdwFirebaseBridge = {
                         }
                     });
                 }
-            } catch (error) {
-                this._initFailed = true;
-                this._initError = error;
-                this.appCheckSettled = true;
-                this._initPromise = null;
-                console.error("FirebaseBridge: Error during init:", error);
-                throw error;
+                if (!this.messaging) {
+                    this._messagingInitPromise = null;
+                }
+                return this.messaging;
+            } catch (e) {
+                this._messagingInitPromise = null;
+                throw e;
             }
         })();
 
-        return this._initPromise;
+        return this._messagingInitPromise;
     },
 
     signInWithCustomToken: async function(token) {
+        if (!this.modularSignInWithCustomToken) {
+            await this.waitUntilInitialized();
+        }
         if (!this.modularSignInWithCustomToken) throw new Error("Auth not initialized");
         return await this.modularSignInWithCustomToken(this.auth, token);
     },
@@ -270,6 +370,10 @@ window.wdwFirebaseBridge = {
 
     observeAuthState: function(callback) {
         if (!this._onAuthStateChanged) {
+            if (this._initFailed) {
+                console.warn("FirebaseBridge: observeAuthState skipped after failed init");
+                return;
+            }
             console.warn("FirebaseBridge: observeAuthState called before init");
             setTimeout(() => this.observeAuthState(callback), 100);
             return;
@@ -280,15 +384,27 @@ window.wdwFirebaseBridge = {
     },
 
     waitUntilInitialized: async function(timeoutMs = 15000) {
-        const deadline = Date.now() + timeoutMs;
-        while (!this.auth) {
-            if (this._initFailed) {
+        if (this.auth) return true;
+        if (this._initFailed) {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                 throw this._initError || new Error("Firebase initialization failed");
             }
-            if (Date.now() >= deadline) {
-                throw new Error("Firebase initialization timed out");
-            }
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Retry initialization now that connectivity (or SW cache) may be available
+            this._initFailed = false;
+            this._initError = null;
+        }
+        if (!this._initPromise) {
+            this.initFirebase().catch(() => {});
+        }
+        const ready = this._authReadyPromise || Promise.resolve(false);
+        const ok = await Promise.race([
+            ready,
+            new Promise((_, reject) =>
+                setTimeout(() => reject(new Error("Firebase initialization timed out")), timeoutMs)
+            )
+        ]);
+        if (!ok || !this.auth) {
+            throw this._initError || new Error("Firebase initialization failed");
         }
         return true;
     },
@@ -298,16 +414,11 @@ window.wdwFirebaseBridge = {
     },
 
     getFcmToken: async function() {
+        await this._ensureMessaging();
         if (!this.messaging || !this.getTokenFn) return null;
         try {
             if (!this.swRegistration && 'serviceWorker' in navigator) {
-                try {
-                    this.swRegistration =
-                        (await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js')) ||
-                        (await navigator.serviceWorker.register('/firebase-messaging-sw.js'));
-                } catch (swErr) {
-                    console.warn("FirebaseBridge: SW lookup failed in getFcmToken:", swErr);
-                }
+                await this._getSwRegistration();
             }
             const tokenOptions = {
                 vapidKey: 'YOUR_VAPID_KEY' // REPLACE WITH YOUR VAPID KEY
@@ -323,7 +434,9 @@ window.wdwFirebaseBridge = {
     },
 
     setupForegroundNotifications: function() {
-        // Already set up in initFirebase
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            this._ensureMessaging().catch(() => {});
+        }
     },
 
     sendEmailVerification: async function() {
@@ -387,3 +500,9 @@ window.wdwFirebaseBridge = {
         return "Unknown";
     }
 };
+
+// Kick off Firebase Auth SDK dynamic import immediately in parallel with Wasm download
+// (succeeds offline too once sw.js caches the pinned Firebase 11.2.0 ESM modules)
+if (typeof window !== 'undefined') {
+    window.wdwFirebaseBridge.initFirebase().catch(() => {});
+}

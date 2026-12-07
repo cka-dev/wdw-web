@@ -21,6 +21,7 @@ external object FirebaseBridge {
     fun sendEmailVerification(): Promise<JsAny?>
     fun getAppCheckToken(): Promise<JsString?>
     fun isAppCheckSettled(): Boolean
+    fun whenAppCheckSettled(maxWaitMs: Int): Promise<JsAny?>
 
     fun getBrowserName(): String
     fun getOsName(): String

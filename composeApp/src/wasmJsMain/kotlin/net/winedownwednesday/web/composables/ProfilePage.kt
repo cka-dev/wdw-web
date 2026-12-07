@@ -61,7 +61,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.rememberAsyncImagePainter
 import io.github.vinceglb.filekit.compose.rememberFilePickerLauncher
 import io.github.vinceglb.filekit.core.PickerMode
 import io.github.vinceglb.filekit.core.PickerType
@@ -72,6 +71,7 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import net.winedownwednesday.web.NanpVisualTransformation
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.formatPhoneNumber
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import org.jetbrains.compose.resources.painterResource
@@ -95,6 +95,8 @@ fun ProfilePage(
 ) {
     val userProfile by viewModel.profileData.collectAsStateWithLifecycle()
     val isProfileLoading by viewModel.isFetchingProfile.collectAsStateWithLifecycle()
+    val profileFetchFailed by viewModel.profileFetchFailed.collectAsStateWithLifecycle()
+    val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
     val isProfileSaving by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     var editMode by remember { mutableStateOf(isNewUser) }
     // When profile data arrives and reveals the user hasn't completed
@@ -244,7 +246,6 @@ fun ProfilePage(
                                         },
                                         onCancel = {
                                             editMode = false
-                                            viewModel.fetchProfile(userEmail)
                                         },
                                         isNewUser = isNewUser,
                                         userEmail = userEmail,
@@ -279,17 +280,36 @@ fun ProfilePage(
                                     }
                                 }
                             } else {
-                                userProfile?.let {
+                                val currentProfile = userProfile
+                                if (currentProfile != null) {
                                     ProfileReadSection(
-                                        profile = it,
+                                        profile = currentProfile,
                                         editMode = editMode,
                                         onEdit = { editMode = true },
                                         viewModel = viewModel
                                     )
-                                }
-                                AnimatedVisibility(visible = isProfileLoading) {
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    LinearProgressBar()
+                                } else if (isProfileLoading) {
+                                    ProfileCardSkeleton()
+                                } else if (profileFetchFailed) {
+                                    OfflineOrErrorState(
+                                        title = if (!isOnline) {
+                                            "You're offline"
+                                        } else {
+                                            "Couldn't load your profile"
+                                        },
+                                        subtitle = if (!isOnline) {
+                                            "Connect to the internet to load your profile details."
+                                        } else {
+                                            "Please check your connection and try again."
+                                        },
+                                        onRetry = {
+                                            if (userEmail.isNotBlank()) {
+                                                viewModel.fetchProfile(userEmail, force = true)
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    ProfileCardSkeleton()
                                 }
                             }
                         }
@@ -300,6 +320,8 @@ fun ProfilePage(
 
                         if (!editMode) {
                             item {
+                                val canEditProfile = userProfile != null ||
+                                    (isNewUser && !isProfileLoading && !profileFetchFailed)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -308,6 +330,7 @@ fun ProfilePage(
                                 ) {
                                     Button(
                                         onClick = { editMode = true },
+                                        enabled = canEditProfile,
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
@@ -522,6 +545,8 @@ fun ProfileReadSection(
 }
 
 
+private val PROFILE_NUMERIC_REGEX = Regex("[^0-9]")
+
 @Composable
 fun ProfileEditSection(
     profile: UserProfileData?,
@@ -534,7 +559,7 @@ fun ProfileEditSection(
 ) {
     val flags = LocalFeatureFlags.current
     val enforced = flags.onboardingEnforcement
-    val numericRegex = Regex("[^0-9]")
+    val numericRegex = PROFILE_NUMERIC_REGEX
     var name by remember(profile) { mutableStateOf(profile?.name ?: "") }
     var email by remember(profile) { mutableStateOf(profile?.email ?: userEmail) }
     var phone by remember(profile) { mutableStateOf(profile?.phone?.replace(
@@ -1013,16 +1038,22 @@ fun ProfilePictureSection(
         }
 
         if (!profileImageUrl.isNullOrEmpty()) {
-            androidx.compose.foundation.Image(
-                painter = rememberAsyncImagePainter(profileImageUrl),
+            WdwAsyncImage(
+                url = profileImageUrl,
                 contentDescription = "Profile Picture",
+                decodeWidthPx = 320,
+                decodeHeightPx = 320,
+                cacheTag = "avatar320",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
             )
         } else {
             if (profileImageBitmap != null) {
+                val composeBitmap = remember(profileImageBitmap) {
+                    profileImageBitmap.asComposeImageBitmap()
+                }
                 androidx.compose.foundation.Image(
-                    bitmap = profileImageBitmap.asComposeImageBitmap(),
+                    bitmap = composeBitmap,
                     contentDescription = "Profile Picture",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
@@ -1191,15 +1222,23 @@ private fun FullScreenPhotoViewer(
                 contentAlignment = Alignment.Center
             ) {
                 if (!profileImageUrl.isNullOrEmpty()) {
-                    androidx.compose.foundation.Image(
-                        painter = rememberAsyncImagePainter(profileImageUrl),
+                    WdwAsyncImage(
+                        url = profileImageUrl,
                         contentDescription = "Profile Picture Full Screen",
+                        decodeWidthPx = 1200,
+                        decodeHeightPx = 1200,
+                        scale = coil3.size.Scale.FIT,
+                        cacheTag = "full1200",
+                        contentScale = ContentScale.Fit,
+                        placeholderColor = Color.Transparent,
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
                     )
                 } else if (profileImageBitmap != null) {
+                    val composeBitmap = remember(profileImageBitmap) {
+                        profileImageBitmap.asComposeImageBitmap()
+                    }
                     androidx.compose.foundation.Image(
-                        bitmap = profileImageBitmap.asComposeImageBitmap(),
+                        bitmap = composeBitmap,
                         contentDescription = "Profile Picture Full Screen",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit

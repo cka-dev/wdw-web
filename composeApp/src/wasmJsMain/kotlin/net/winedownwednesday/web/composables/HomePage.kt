@@ -1,13 +1,16 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,7 +69,7 @@ import androidx.compose.ui.unit.dp
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import coil3.compose.AsyncImage
+import coil3.size.Scale
 import kotlinx.coroutines.delay
 import kotlin.time.Clock
 import kotlinx.datetime.TimeZone
@@ -79,6 +82,27 @@ import net.winedownwednesday.web.viewmodels.HomePageViewModel
 import org.koin.compose.koinInject
 import kotlin.math.abs
 
+
+private val HOME_WHITESPACE_REGEX = Regex("\\s+")
+private val BIRTHDAY_MONTH_NAMES_LOWER = mapOf(
+    "january" to 1, "jan" to 1,
+    "february" to 2, "feb" to 2,
+    "march" to 3, "mar" to 3,
+    "april" to 4, "apr" to 4,
+    "may" to 5,
+    "june" to 6, "jun" to 6,
+    "july" to 7, "jul" to 7,
+    "august" to 8, "aug" to 8,
+    "september" to 9, "sep" to 9, "sept" to 9,
+    "october" to 10, "oct" to 10,
+    "november" to 11, "nov" to 11,
+    "december" to 12, "dec" to 12,
+)
+private val BIRTHDAY_FULL_MONTH_NAMES = listOf(
+    "January", "February", "March", "April",
+    "May", "June", "July", "August",
+    "September", "October", "November", "December",
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -97,18 +121,7 @@ fun HomePage(
     val spotlightLoaded by viewModel.spotlightLoaded.collectAsState()
     val campaignName by viewModel.campaignName.collectAsState()
     val campaignDescription by viewModel.campaignDescription.collectAsState()
-
-    var currentIndex by remember { mutableIntStateOf(0) }
-    val maxListSize = maxOf(upcomingEvents.size, featuredWines.size)
-    LaunchedEffect(maxListSize) {
-        if (maxListSize >= 1) {
-            delay(1800L) // wait for all cards to finish sliding in (~1650ms total)
-            while (true) {
-                delay(5000L)
-                currentIndex = (currentIndex + 1) % maxListSize
-            }
-        }
-    }
+    val lastError by viewModel.lastError.collectAsState()
 
     var selectedEvent by remember { mutableStateOf<Event?>(null) }
     var selectedWine by remember { mutableStateOf<Wine?>(null) }
@@ -133,27 +146,36 @@ fun HomePage(
                 state = homeListState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp)
-                    .animateContentSize(),
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(bottom = 120.dp)
             ) {
-            item {
+            item(key = "home_hero", contentType = "hero") {
                 val fullTitle = "Welcome to the Wine Down Wednesday Social Club"
-                var displayedTitle by remember { mutableStateOf("") }
-                var subtitleVisible by remember { mutableStateOf(false) }
+                var displayedTitle by remember {
+                    mutableStateOf(if (viewModel.hasPlayedHeroIntro) fullTitle else "")
+                }
+                var subtitleVisible by remember {
+                    mutableStateOf(viewModel.hasPlayedHeroIntro)
+                }
                 val subtitleAlpha by animateFloatAsState(
                     targetValue  = if (subtitleVisible) 1f else 0f,
-                    animationSpec = tween(700, easing = EaseOut),
+                    animationSpec = tween(320, easing = EaseOut),
                     label        = "subtitleFade"
                 )
                 LaunchedEffect(Unit) {
+                    if (viewModel.hasPlayedHeroIntro) {
+                        displayedTitle = fullTitle
+                        subtitleVisible = true
+                        return@LaunchedEffect
+                    }
                     for (i in 1..fullTitle.length) {
-                        delay(38L)
+                        delay(16L)
                         displayedTitle = fullTitle.take(i)
                     }
                     subtitleVisible = true
+                    viewModel.hasPlayedHeroIntro = true
                 }
                 val playfair = displayFontFamily()
                 Column(
@@ -165,6 +187,7 @@ fun HomePage(
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                         fontFamily = playfair,
                         textAlign = TextAlign.Center,
+                        minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.semantics { heading() }
                     )
@@ -207,41 +230,48 @@ fun HomePage(
                     }
                 }
             }
-            item {
+            item(key = "home_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(verticalPadding))
             }
-            item {
-                FlowRow(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    SlideInCard(delayMs = 200) {
-                        AutoScrollingEventDisplay(
-                            events = upcomingEvents,
-                            currentIndex = currentIndex,
-                            sizeInfo = sizeInfo,
-                            onEventDetailsClick = { event -> selectedEvent = event },
-                            isLoaded = eventsLoaded
-                        )
-                    }
-                    SlideInCard(delayMs = 400) {
-                        AutoScrollingWineListHorizontal(
-                            title = campaignName,
-                            description = campaignDescription,
-                            wines = featuredWines,
-                            currentIndex = currentIndex,
-                            sizeInfo = sizeInfo,
-                            onWineDetailsClick = { wine -> selectedWine = wine },
-                            isLoaded = winesLoaded
-                        )
-                    }
-                    SlideInCard(delayMs = 650) {
-                        MemberSpotlightCard(
-                            members = highlightedMembers,
-                            sizeInfo = sizeInfo,
-                            isLoaded = spotlightLoaded
-                        )
+            item(key = "home_cards", contentType = "cards") {
+                val anyCardsLoading = !eventsLoaded || !winesLoaded || !spotlightLoaded
+                ShimmerHost(active = anyCardsLoading) {
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        SlideInCard(delayMs = 0) {
+                            AutoScrollingEventDisplay(
+                                events = upcomingEvents,
+                                sizeInfo = sizeInfo,
+                                onEventDetailsClick = { event -> selectedEvent = event },
+                                isLoaded = eventsLoaded,
+                                lastError = lastError,
+                                onRetry = { viewModel.refresh {} },
+                            )
+                        }
+                        SlideInCard(delayMs = 60) {
+                            AutoScrollingWineListHorizontal(
+                                title = campaignName,
+                                description = campaignDescription,
+                                wines = featuredWines,
+                                sizeInfo = sizeInfo,
+                                onWineDetailsClick = { wine -> selectedWine = wine },
+                                isLoaded = winesLoaded,
+                                lastError = lastError,
+                                onRetry = { viewModel.refresh {} },
+                            )
+                        }
+                        SlideInCard(delayMs = 120) {
+                            MemberSpotlightCard(
+                                members = highlightedMembers,
+                                sizeInfo = sizeInfo,
+                                isLoaded = spotlightLoaded,
+                                lastError = lastError,
+                                onRetry = { viewModel.refresh {} },
+                            )
+                        }
                     }
                 }
             }
@@ -306,17 +336,37 @@ fun AutoScrollingEventDisplay(
     title: String = "Upcoming Gatherings",
     events: List<Event>,
     onEventDetailsClick: (Event) -> Unit = {},
-    currentIndex: Int,
+    currentIndex: Int? = null,
     sizeInfo: WindowSizeInfo,
     isLoaded: Boolean = false,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (events.size <= 1) {
-        SingleEventOrEmptyHorizontal(title, events, onEventDetailsClick, sizeInfo, isLoaded, modifier)
+        SingleEventOrEmptyHorizontal(
+            title = title,
+            events = events,
+            onEventDetailsClick = onEventDetailsClick,
+            sizeInfo = sizeInfo,
+            isLoaded = isLoaded,
+            lastError = lastError,
+            onRetry = onRetry,
+            modifier = modifier,
+        )
         return
     }
-    val effectiveIndex = carouselEffectiveIndex(currentIndex, events.size)
-    val transition = updateTransition(targetState = effectiveIndex, label = "eventSlide")
+    var localIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(events.size, currentIndex) {
+        if (currentIndex != null) return@LaunchedEffect
+        localIndex = localIndex.coerceIn(0, events.lastIndex)
+        while (true) {
+            delay(5000L)
+            localIndex = (localIndex + 1) % events.size
+        }
+    }
+    val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, events.size) }
+        ?: localIndex.coerceIn(0, events.lastIndex)
     val cardWidthMod = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> Modifier.fillMaxWidth()
         WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
@@ -343,7 +393,6 @@ fun AutoScrollingEventDisplay(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(16.dp)
-                .animateContentSize()
         ) {
             Text(
                 text = title,
@@ -352,32 +401,28 @@ fun AutoScrollingEventDisplay(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Box(modifier = Modifier.fillMaxSize()) {
-                events.forEachIndexed { index, event ->
-                    val offset by transition.animateFloat(
-                        transitionSpec = {
-                            tween(
-                                durationMillis = 500,
-                                easing = LinearOutSlowInEasing
-                            )
-                        },
-                        label = "eventOffset"
-                    ) { target ->
-                        carouselItemOffset(index, target, events.size)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = offset * size.width
-                                alpha = if (abs(offset) <= 1f) 1f - abs(offset) else 0f
-                            }
-                    ) {
-                        HomePageEventCard(
-                            event = event,
-                            onDetailsClick = { onEventDetailsClick(event) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                AnimatedContent(
+                    targetState = effectiveIndex,
+                    transitionSpec = {
+                        (slideInHorizontally(
+                            animationSpec = tween(380, easing = LinearOutSlowInEasing),
+                            initialOffsetX = { fullWidth -> fullWidth },
+                        ) + fadeIn(tween(260))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(380, easing = LinearOutSlowInEasing),
+                                targetOffsetX = { fullWidth -> -fullWidth },
+                            ) + fadeOut(tween(220)))
+                    },
+                    label = "eventCarouselSlide",
+                    modifier = Modifier.fillMaxSize(),
+                ) { slideIndex ->
+                    val event = events[slideIndex.coerceIn(0, events.lastIndex)]
+                    HomePageEventCard(
+                        event = event,
+                        onDetailsClick = { onEventDetailsClick(event) },
+                        marqueeEnabled = slideIndex == effectiveIndex,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -390,17 +435,38 @@ fun AutoScrollingWineListHorizontal(
     description: String = "",
     wines: List<Wine>,
     onWineDetailsClick: (Wine) -> Unit = {},
-    currentIndex: Int,
+    currentIndex: Int? = null,
     sizeInfo: WindowSizeInfo,
     isLoaded: Boolean = false,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (wines.size <= 1) {
-        SingleWineOrEmptyHorizontal(title, description, wines, onWineDetailsClick, sizeInfo, isLoaded, modifier)
+        SingleWineOrEmptyHorizontal(
+            title = title,
+            description = description,
+            wines = wines,
+            onWineDetailsClick = onWineDetailsClick,
+            sizeInfo = sizeInfo,
+            isLoaded = isLoaded,
+            lastError = lastError,
+            onRetry = onRetry,
+            modifier = modifier,
+        )
         return
     }
-    val effectiveIndex = carouselEffectiveIndex(currentIndex, wines.size)
-    val transition = updateTransition(targetState = effectiveIndex, label = "wineSlide")
+    var localIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(wines.size, currentIndex) {
+        if (currentIndex != null) return@LaunchedEffect
+        localIndex = localIndex.coerceIn(0, wines.lastIndex)
+        while (true) {
+            delay(5000L)
+            localIndex = (localIndex + 1) % wines.size
+        }
+    }
+    val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, wines.size) }
+        ?: localIndex.coerceIn(0, wines.lastIndex)
     val wineCardWidthMod = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> Modifier.fillMaxWidth()
         WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
@@ -427,7 +493,6 @@ fun AutoScrollingWineListHorizontal(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(16.dp)
-                .animateContentSize()
         ) {
             Text(
                 text = title,
@@ -443,32 +508,30 @@ fun AutoScrollingWineListHorizontal(
             }
             Spacer(modifier = Modifier.height(8.dp))
             Box(modifier = Modifier.fillMaxSize()) {
-                wines.forEachIndexed { index, wine ->
-                    val offset by transition.animateFloat(
-                        transitionSpec = {
-                            tween(
-                                durationMillis = 500,
-                                easing = LinearOutSlowInEasing
-                            )
-                        },
-                        label = "wineOffset"
-                    ) { target ->
-                        carouselItemOffset(index, target, wines.size)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = offset * size.width
-                                alpha = if (abs(offset) <= 1f) 1f - abs(offset) else 0f
-                            }
-                    ) {
+                AnimatedContent(
+                    targetState = effectiveIndex,
+                    transitionSpec = {
+                        (slideInHorizontally(
+                            animationSpec = tween(380, easing = LinearOutSlowInEasing),
+                            initialOffsetX = { fullWidth -> fullWidth },
+                        ) + fadeIn(tween(260))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(380, easing = LinearOutSlowInEasing),
+                                targetOffsetX = { fullWidth -> -fullWidth },
+                            ) + fadeOut(tween(220)))
+                    },
+                    label = "wineCarouselSlide",
+                    modifier = Modifier.fillMaxSize(),
+                ) { slideIndex ->
+                    val wine = wines[slideIndex.coerceIn(0, wines.lastIndex)]
+                    Box(modifier = Modifier.fillMaxSize()) {
                         WineCard(
                             wine = wine,
                             onDetailsClick = { onWineDetailsClick(wine) },
+                            marqueeEnabled = slideIndex == effectiveIndex,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .fillMaxWidth()
+                                .fillMaxWidth(),
                         )
                     }
                 }
@@ -484,6 +547,8 @@ private fun SingleEventOrEmptyHorizontal(
     onEventDetailsClick: (Event) -> Unit,
     sizeInfo: WindowSizeInfo,
     isLoaded: Boolean = false,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val seWidthMod = when (sizeInfo.widthClass) {
@@ -520,7 +585,22 @@ private fun SingleEventOrEmptyHorizontal(
             )
             Spacer(modifier = Modifier.height(8.dp))
             if (events.isEmpty()) {
-                if (isLoaded) {
+                if (!isLoaded) {
+                    HomeCardSkeleton(isSpotlight = false)
+                } else if (lastError != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OfflineOrErrorState(
+                            title = "Couldn't load gatherings",
+                            subtitle = lastError,
+                            onRetry = onRetry,
+                        )
+                    }
+                } else {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -544,12 +624,6 @@ private fun SingleEventOrEmptyHorizontal(
                             )
                         }
                     }
-                } else {
-                    Text(
-                        text = "Fetching upcoming events",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    LinearProgressBar()
                 }
             } else {
                 HomePageEventCard(
@@ -570,6 +644,8 @@ private fun SingleWineOrEmptyHorizontal(
     onWineDetailsClick: (Wine) -> Unit,
     sizeInfo: WindowSizeInfo,
     isLoaded: Boolean = false,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val swWidthMod = when (sizeInfo.widthClass) {
@@ -613,7 +689,22 @@ private fun SingleWineOrEmptyHorizontal(
             }
             Spacer(modifier = Modifier.height(8.dp))
             if (wines.isEmpty()) {
-                if (isLoaded) {
+                if (!isLoaded) {
+                    HomeCardSkeleton(isSpotlight = false)
+                } else if (lastError != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OfflineOrErrorState(
+                            title = "Couldn't load featured wines",
+                            subtitle = lastError,
+                            onRetry = onRetry,
+                        )
+                    }
+                } else {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -637,12 +728,6 @@ private fun SingleWineOrEmptyHorizontal(
                             )
                         }
                     }
-                } else {
-                    Text(
-                        text = "Fetching wines",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    LinearProgressBar()
                 }
             } else {
                 WineCard(
@@ -659,6 +744,7 @@ private fun SingleWineOrEmptyHorizontal(
 fun HomePageEventCard(
     event: Event,
     onDetailsClick: () -> Unit = {},
+    marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -674,6 +760,7 @@ fun HomePageEventCard(
                 text = event.name,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                enabled = marqueeEnabled,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Box(
@@ -682,9 +769,12 @@ fun HomePageEventCard(
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp))
             ) {
-                AsyncImage(
-                    model = event.imageUrl,
+                WdwAsyncImage(
+                    url = event.imageUrl,
                     contentDescription = null,
+                    decodeWidthPx = 800,
+                    decodeHeightPx = 450,
+                    cacheTag = "card800x450",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -721,6 +811,7 @@ fun HomePageEventCard(
 fun WineCard(
     wine: Wine,
     onDetailsClick: () -> Unit = {},
+    marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -736,6 +827,7 @@ fun WineCard(
                 text = wine.name,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                enabled = marqueeEnabled,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Box(
@@ -744,9 +836,12 @@ fun WineCard(
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp))
             ) {
-                AsyncImage(
-                    model = wine.imageUrl,
+                WdwAsyncImage(
+                    url = wine.imageUrl,
                     contentDescription = null,
+                    decodeWidthPx = 800,
+                    decodeHeightPx = 450,
+                    cacheTag = "wine800x450",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -800,9 +895,12 @@ fun EventDetailsDialog(
                     .padding(16.dp)
                     .verticalScroll(scrollState)
             ) {
-                AsyncImage(
-                    model = event.imageUrl,
+                WdwAsyncImage(
+                    url = event.imageUrl,
                     contentDescription = "${event.name} image",
+                    decodeWidthPx = 900,
+                    decodeHeightPx = 450,
+                    cacheTag = "eventDlg900",
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(200.dp)
@@ -874,12 +972,17 @@ fun WineDetailsDialog(wine: Wine, isCompactScreen: Boolean, onDismiss: () -> Uni
                     .verticalScroll(rememberScrollState())
             ) {
                 if (!wine.imageUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = wine.imageUrl,
+                    WdwAsyncImage(
+                        url = wine.imageUrl,
                         contentDescription = "${wine.name} image",
+                        decodeWidthPx = 700,
+                        decodeHeightPx = 700,
+                        scale = Scale.FIT,
+                        cacheTag = "wineDlg700",
+                        placeholderColor = Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .wrapContentHeight()
+                            .height(260.dp)
                             .clip(RoundedCornerShape(8.dp)),
                         contentScale = ContentScale.Fit
                     )
@@ -941,14 +1044,16 @@ fun MemberSpotlightCard(
     members: List<Member>,
     sizeInfo: WindowSizeInfo,
     isLoaded: Boolean = true,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showDetailsMember by remember { mutableStateOf<Member?>(null) }
 
     // Auto-scroll carousel index for multiple members
     var spotlightIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(members) {
-        spotlightIndex = 0
+    LaunchedEffect(members.size) {
+        spotlightIndex = if (members.isEmpty()) 0 else spotlightIndex.coerceIn(0, members.lastIndex)
         if (members.size > 1) {
             while (true) {
                 delay(5000L)
@@ -985,9 +1090,7 @@ fun MemberSpotlightCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .animateContentSize()
+            modifier = Modifier.padding(16.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically
@@ -1000,6 +1103,7 @@ fun MemberSpotlightCard(
                 )
                 // Dot indicator for multiple members
                 if (members.size > 1) {
+                    val activeDot = spotlightIndex.coerceIn(0, members.lastIndex)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1007,10 +1111,10 @@ fun MemberSpotlightCard(
                         members.forEachIndexed { index, _ ->
                             Box(
                                 modifier = Modifier
-                                    .size(if (index == spotlightIndex) 8.dp else 6.dp)
+                                    .size(if (index == activeDot) 8.dp else 6.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (index == spotlightIndex)
+                                        if (index == activeDot)
                                             WdwOrange
                                         else
                                             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
@@ -1024,13 +1128,13 @@ fun MemberSpotlightCard(
 
             if (members.isEmpty()) {
                 if (!isLoaded) {
-                    Column {
-                        Text(
-                            text = "Fetching featured member",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                        )
-                        LinearProgressBar()
-                    }
+                    HomeCardSkeleton(isSpotlight = true)
+                } else if (lastError != null) {
+                    OfflineOrErrorState(
+                        title = "Couldn't load spotlight",
+                        subtitle = lastError,
+                        onRetry = onRetry,
+                    )
                 } else {
                     Text(
                         text = "Check back soon for our next featured member spotlight!",
@@ -1041,7 +1145,7 @@ fun MemberSpotlightCard(
             } else {
                 val currentIndex = spotlightIndex.coerceIn(0, members.lastIndex)
                 Crossfade(targetState = currentIndex) { idx ->
-                    val featuredMember = members[idx]
+                    val featuredMember = members[idx.coerceIn(0, members.lastIndex)]
                     Column {
                         // Reason badge
                         val isBirthdayMonth = if (featuredMember.spotlightReason != null) {
@@ -1066,12 +1170,16 @@ fun MemberSpotlightCard(
                             modifier = Modifier.padding(bottom = 16.dp),
                             elevation = cardElevation(defaultElevation = 8.dp)
                         ) {
-                            AsyncImage(
-                                model = featuredMember.profilePictureUrl,
+                            WdwAsyncImage(
+                                url = featuredMember.profilePictureUrl,
                                 contentDescription = "${featuredMember.name}'s profile picture",
+                                decodeWidthPx = 600,
+                                decodeHeightPx = 450,
+                                cacheTag = "spotlight600",
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 300.dp)
+                                    .aspectRatio(4f / 3f),
                             )
                         }
                         Text(
@@ -1138,13 +1246,18 @@ private fun MemberDetailsDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp)
             ) {
-                AsyncImage(
-                    model = member.profilePictureUrl,
+                WdwAsyncImage(
+                    url = member.profilePictureUrl,
                     contentDescription = "${member.name}'s profile picture",
+                    decodeWidthPx = 640,
+                    decodeHeightPx = 640,
+                    scale = Scale.FIT,
+                    cacheTag = "spotlight640",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 300.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -1228,12 +1341,6 @@ private fun MemberDetailsDialog(
 }
 
 private fun isBirthdayInCurrentMonth(birthday: String): Boolean {
-    val monthNames = mapOf(
-        "january" to 1, "february" to 2, "march" to 3,
-        "april" to 4, "may" to 5, "june" to 6,
-        "july" to 7, "august" to 8, "september" to 9,
-        "october" to 10, "november" to 11, "december" to 12
-    )
     val currentMonth = Clock.System.now()
         .toLocalDateTime(TimeZone.currentSystemDefault())
         .date.month.ordinal + 1
@@ -1247,9 +1354,9 @@ private fun isBirthdayInCurrentMonth(birthday: String): Boolean {
         }
     }
     // Try "Month Day" format
-    val parts = trimmed.split("\\s+".toRegex())
+    val parts = trimmed.split(HOME_WHITESPACE_REGEX)
     if (parts.isNotEmpty()) {
-        val monthNum = monthNames[parts[0].lowercase()]
+        val monthNum = BIRTHDAY_MONTH_NAMES_LOWER[parts[0].lowercase()]
         if (monthNum != null) {
             return monthNum == currentMonth
         }
@@ -1263,12 +1370,6 @@ private fun isBirthdayInCurrentMonth(birthday: String): Boolean {
  * "May 1" → "May 1st", "March 14" → "March 14th".
  */
 private fun formatBirthdayDisplay(birthday: String): String {
-    val monthNames = listOf(
-        "January", "February", "March", "April",
-        "May", "June", "July", "August",
-        "September", "October", "November", "December"
-    )
-
     fun ordinal(day: Int): String = when {
         day in 11..13 -> "${day}th"
         day % 10 == 1 -> "${day}st"
@@ -1288,14 +1389,14 @@ private fun formatBirthdayDisplay(birthday: String): String {
             if (month != null && day != null &&
                 month in 1..12
             ) {
-                return "${monthNames[month - 1]} ${ordinal(day)}"
+                return "${BIRTHDAY_FULL_MONTH_NAMES[month - 1]} ${ordinal(day)}"
             }
         }
     }
 
     // "Month Day" format — already human-readable,
     // just add ordinal
-    val parts = trimmed.split("\\s+".toRegex())
+    val parts = trimmed.split(HOME_WHITESPACE_REGEX)
     if (parts.size >= 2) {
         val day = parts[1].toIntOrNull()
         if (day != null) {

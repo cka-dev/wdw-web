@@ -62,8 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import coil3.compose.AsyncImage
-import coil3.compose.rememberAsyncImagePainter
+import coil3.size.Scale
 import net.winedownwednesday.web.data.Wine
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.WinePageViewModel
@@ -86,7 +85,9 @@ fun WinePage(
     val pendingWineName by viewModel.pendingWineName.collectAsState()
     val recommendations by viewModel.vinoRecommendations.collectAsState()
     val isFetchingRecs by viewModel.isFetchingRecs.collectAsState()
-    val isWinesLoaded = wines != null
+    val isLoadingWines by viewModel.isLoading.collectAsState()
+    val winesLastError by viewModel.lastError.collectAsState()
+    val isWinesLoaded = !isLoadingWines
 
     val recPanelExpanded by viewModel.recPanelExpanded.collectAsState()
 
@@ -137,6 +138,8 @@ fun WinePage(
                 recommendations = recommendations,
                 isFetchingRecs = isFetchingRecs,
                 isLoaded = isWinesLoaded,
+                lastError = winesLastError,
+                onRetry = { viewModel.refresh {} },
                 recPanelExpanded = recPanelExpanded,
                 onRecPanelExpandedChange = { viewModel.setRecPanelExpanded(it) }
             )
@@ -156,6 +159,8 @@ fun WinePage(
                 recommendations = recommendations,
                 isFetchingRecs = isFetchingRecs,
                 isLoaded = isWinesLoaded,
+                lastError = winesLastError,
+                onRetry = { viewModel.refresh {} },
                 recPanelExpanded = recPanelExpanded,
                 onRecPanelExpandedChange = { viewModel.setRecPanelExpanded(it) }
             )
@@ -200,17 +205,17 @@ fun WineListItem(
             modifier = Modifier
                 .padding(16.dp)
         ){
-            Box(
+            WdwAsyncImage(
+                url = wine.imageUrl,
+                contentDescription = "${wine.name}'s picture",
+                decodeWidthPx = 240,
+                decodeHeightPx = 240,
+                cacheTag = "wineThumb240",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(80.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                AsyncImage(
-                    model = wine.imageUrl,
-                    contentDescription = "${wine.name}' s picture",
-                    contentScale = ContentScale.Crop
-                )
-            }
+                    .clip(RoundedCornerShape(8.dp)),
+            )
             Spacer(modifier = Modifier.width(16.dp))
 
             Column(
@@ -246,7 +251,9 @@ fun WineDetail(
     val isLoadingReviews by viewModel.isLoadingReviews.collectAsState()
     val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsState()
     val isSubmittingReview by viewModel.isSubmittingReview.collectAsState()
+    val isDeletingReview by viewModel.isDeletingReview.collectAsState()
     val reviewSubmitError by viewModel.reviewSubmitError.collectAsState()
+    val reviewDeleteError by viewModel.reviewDeleteError.collectAsState()
     val isFlaggingReview by viewModel.isFlaggingReview.collectAsState()
     val flagSuccess by viewModel.flagSuccess.collectAsState()
     val flagError by viewModel.flagError.collectAsState()
@@ -294,14 +301,19 @@ fun WineDetail(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Image(
-            painter = rememberAsyncImagePainter(wine.imageUrl),
+        WdwAsyncImage(
+            url = wine.imageUrl,
             contentDescription = "Wine Image",
+            decodeWidthPx = 800,
+            decodeHeightPx = 600,
+            scale = coil3.size.Scale.FIT,
+            cacheTag = "wineDetail800",
             contentScale = ContentScale.Fit,
+            placeholderColor = Color.Transparent,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 350.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .height(300.dp)
+                .clip(RoundedCornerShape(16.dp)),
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -331,6 +343,13 @@ fun WineDetail(
             )
         }
 
+        reviewDeleteError?.let { deleteErr ->
+            ReviewDeleteErrorBanner(
+                message = deleteErr,
+                onDismiss = { viewModel.clearReviewDeleteError() },
+            )
+        }
+
         ReviewsSection(
             wineId = wine.id,
             isLoggedIn = isLoggedIn,
@@ -339,6 +358,7 @@ fun WineDetail(
             reviews = reviews,
             myReview = myReview,
             isLoading = isLoadingReviews,
+            isDeletingReview = isDeletingReview,
             hasFetchedReviews = hasFetchedReviews,
             isFlaggingReview = isFlaggingReview,
             flagSuccess = flagSuccess,
@@ -387,13 +407,18 @@ fun WineCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            AsyncImage(
-                model = wine.imageUrl,
+            WdwAsyncImage(
+                url = wine.imageUrl,
                 contentDescription = "${wine.name} Image",
+                decodeWidthPx = 720,
+                decodeHeightPx = 720,
+                scale = Scale.FIT,
+                cacheTag = "wine720",
                 contentScale = ContentScale.Fit,
+                placeholderColor = Color.Transparent,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp)
+                    .height(260.dp)
                     .clip(RoundedCornerShape(16.dp))
             )
 
@@ -481,6 +506,7 @@ fun WineDetailContent(
     val isSubmittingReview by viewModel.isSubmittingReview.collectAsState()
     val isDeletingReview by viewModel.isDeletingReview.collectAsState()
     val reviewSubmitError by viewModel.reviewSubmitError.collectAsState()
+    val reviewDeleteError by viewModel.reviewDeleteError.collectAsState()
     val isFlaggingReview by viewModel.isFlaggingReview.collectAsState()
     val flagSuccess by viewModel.flagSuccess.collectAsState()
     val flagError by viewModel.flagError.collectAsState()
@@ -587,13 +613,18 @@ fun WineDetailContent(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        AsyncImage(
-            model = wine.imageUrl,
+        WdwAsyncImage(
+            url = wine.imageUrl,
             contentDescription = "${wine.name} Image",
+            decodeWidthPx = 720,
+            decodeHeightPx = 720,
+            scale = Scale.FIT,
+            cacheTag = "wine720",
             contentScale = ContentScale.Fit,
+            placeholderColor = Color.Transparent,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 300.dp)
+                .height(280.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .align(Alignment.CenterHorizontally),
         )
@@ -621,6 +652,13 @@ fun WineDetailContent(
             Text(
                 text = wine.whyWeLovedIt,
                 style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
+        reviewDeleteError?.let { deleteErr ->
+            ReviewDeleteErrorBanner(
+                message = deleteErr,
+                onDismiss = { viewModel.clearReviewDeleteError() },
             )
         }
 
@@ -673,6 +711,43 @@ fun WineDetailContent(
 }
 
 @Composable
+private fun ReviewDeleteErrorBanner(
+    message: String,
+    onDismiss: () -> Unit,
+) {
+    Spacer(modifier = Modifier.height(12.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Red.copy(alpha = 0.12f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Dismiss error",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
 fun CompactScreenWinePage(
     favoriteWines: List<Wine>,
     selectedWine: Wine?,
@@ -684,88 +759,97 @@ fun CompactScreenWinePage(
     recommendations: List<WineRecommendation> = emptyList(),
     isFetchingRecs: Boolean = false,
     isLoaded: Boolean = false,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     recPanelExpanded: Boolean = false,
     onRecPanelExpandedChange: (Boolean) -> Unit = {}
 ) {
     val searchQuery by viewModel.searchQuery.collectAsState()
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        item {
-            SearchBar(
-                label = "Search our wine list",
-                query = searchQuery,
-                onQueryChange = { viewModel.setSearchQuery(it) }
-            )
-        }
-
-        // Only show panel if there are results or a fetch is in flight
-        if (isLoggedIn && (recommendations.isNotEmpty() || isFetchingRecs)) {
-            item {
-                WineRecommendationPanel(
-                    recommendations = recommendations,
-                    isLoading = isFetchingRecs,
-                    expanded = recPanelExpanded,
-                    onExpandedChange = onRecPanelExpandedChange,
-                    onWineClick = { name ->
-                        val match = favoriteWines.firstOrNull {
-                            it.name.equals(name, ignoreCase = true)
-                        }
-                        if (match != null) {
-                            viewModel.setSelectedWine(match)
-                        }
-                    }
+    ShimmerHost(active = !isLoaded && favoriteWines.isEmpty()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            item(key = "wine_compact_search", contentType = "search") {
+                SearchBar(
+                    label = "Search our wine list",
+                    query = searchQuery,
+                    onQueryChange = { viewModel.setSearchQuery(it) }
                 )
             }
-        }
 
-        item {
-            Text(
-                text = "Our Favorites",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier
-                    .padding(16.dp)
-                    .semantics { heading() }
-            )
-        }
-
-        if (!isLoaded) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Loading wines",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            // Only show panel if there are results or a fetch is in flight
+            if (isLoggedIn && (recommendations.isNotEmpty() || isFetchingRecs)) {
+                item(key = "wine_compact_recs", contentType = "recs") {
+                    WineRecommendationPanel(
+                        recommendations = recommendations,
+                        isLoading = isFetchingRecs,
+                        expanded = recPanelExpanded,
+                        onExpandedChange = onRecPanelExpandedChange,
+                        onWineClick = { name ->
+                            val match = favoriteWines.firstOrNull {
+                                it.name.equals(name, ignoreCase = true)
+                            }
+                            if (match != null) {
+                                viewModel.setSelectedWine(match)
+                            }
+                        }
                     )
-                    LinearProgressBar()
                 }
             }
-        } else if (favoriteWines.isEmpty()) {
-            item {
-                ComingSoonPlaceholder(
-                    title = "Wine Collection",
-                    subtitle = "Our curated wine list is being prepared. Check back soon!"
+
+            item(key = "wine_compact_heading", contentType = "heading") {
+                Text(
+                    text = "Our Favorites",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .semantics { heading() }
                 )
             }
-        } else {
-            itemsIndexed(
-                items = favoriteWines,
-                key = { _, wine -> wine.id }
-            ) { index, wine ->
-                GridItemReveal(index = index) {
-                    WineCard(
-                        wine = wine,
-                        isFavorite = true,
-                        onClick = {
-                            hapticVibrate(HapticDuration.TICK, HapticCategory.DIALOGS)
-                            viewModel.setSelectedWine(wine)
-                        }
-                    )
+
+            if (!isLoaded && favoriteWines.isEmpty()) {
+                items(4, key = { "wine_compact_skel_$it" }, contentType = { "wine_skel" }) {
+                    WineCardSkeleton()
+                }
+            } else if (favoriteWines.isEmpty()) {
+                item(key = "wine_compact_empty") {
+                    if (lastError != null && searchQuery.isBlank()) {
+                        OfflineOrErrorState(
+                            title = "Couldn't load wines",
+                            subtitle = lastError,
+                            onRetry = onRetry,
+                        )
+                    } else if (searchQuery.isNotBlank()) {
+                        OfflineOrErrorState(
+                            title = "No wines match \"$searchQuery\"",
+                            subtitle = "Try a different grape, region, or wine name.",
+                        )
+                    } else {
+                        ComingSoonPlaceholder(
+                            title = "Wine Collection",
+                            subtitle = "Our curated wine list is being prepared. Check back soon!"
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = favoriteWines,
+                    key = { _, wine -> wine.id },
+                    contentType = { _, _ -> "wine_card" },
+                ) { index, wine ->
+                    GridItemReveal(index = index, itemKey = "wine_mob_${wine.id}") {
+                        WineCard(
+                            wine = wine,
+                            isFavorite = true,
+                            onClick = {
+                                hapticVibrate(HapticDuration.TICK, HapticCategory.DIALOGS)
+                                viewModel.setSelectedWine(wine)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -797,6 +881,8 @@ fun LargeScreenWinePage(
     recommendations: List<WineRecommendation> = emptyList(),
     isFetchingRecs: Boolean = false,
     isLoaded: Boolean = false,
+    lastError: String? = null,
+    onRetry: (() -> Unit)? = null,
     recPanelExpanded: Boolean = false,
     onRecPanelExpandedChange: (Boolean) -> Unit = {}
 ) {
@@ -816,22 +902,33 @@ fun LargeScreenWinePage(
                 onQueryChange = { viewModel.setSearchQuery(it) }
             )
 
-            if (!isLoaded) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "Loading wines",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    LinearProgressBar()
+            if (!isLoaded && filteredWines.isEmpty()) {
+                ShimmerHost {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        repeat(6) { WineListItemSkeleton() }
+                    }
                 }
             } else if (filteredWines.isEmpty()) {
-                ComingSoonPlaceholder(
-                    title = "Wine Collection",
-                    subtitle = "Our curated wine list is being prepared. Check back soon!"
-                )
+                if (lastError != null && searchQuery.isBlank()) {
+                    OfflineOrErrorState(
+                        title = "Couldn't load wines",
+                        subtitle = lastError,
+                        onRetry = onRetry,
+                    )
+                } else if (searchQuery.isNotBlank()) {
+                    OfflineOrErrorState(
+                        title = "No wines match \"$searchQuery\"",
+                        subtitle = "Try a different grape, region, or wine name.",
+                    )
+                } else {
+                    ComingSoonPlaceholder(
+                        title = "Wine Collection",
+                        subtitle = "Our curated wine list is being prepared. Check back soon!"
+                    )
+                }
             } else {
                 Card(
                     modifier = Modifier
@@ -854,8 +951,12 @@ fun LargeScreenWinePage(
                             modifier       = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 120.dp)
                         ) {
-                            items(filteredWines) { wine ->
-                                ScrollReveal {
+                            items(
+                                items = filteredWines,
+                                key = { it.id },
+                                contentType = { "wine_list_item" },
+                            ) { wine ->
+                                ScrollReveal(itemKey = "wine_desk_${wine.id}") {
                                     WineListItem(
                                         wine = wine,
                                         isSelected = (wine == selectedWine),
@@ -972,9 +1073,13 @@ fun WineRecommendationPanel(
                         .clip(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = VinoAvatarUrl,
+                    WdwAsyncImage(
+                        url = VinoAvatarUrl,
                         contentDescription = "Vino",
+                        decodeWidthPx = 96,
+                        decodeHeightPx = 96,
+                        cacheTag = "avatar96",
+                        showShimmerWhileLoading = false,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )

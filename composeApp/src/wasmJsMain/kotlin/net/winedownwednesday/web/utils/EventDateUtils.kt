@@ -2,6 +2,8 @@ package net.winedownwednesday.web.utils
 
 import kotlinx.datetime.LocalDate
 
+private val ISO_DATE_REGEX = Regex("""\d{4}-\d{2}-\d{2}""")
+
 /**
  * Parses an event date string that may be in one of two formats:
  *   - Legacy comma format:  "2025, 3, 19"  (old backend behavior)
@@ -19,11 +21,11 @@ fun String.toEventLocalDate(): LocalDate? {
             // ISO 8601 datetime: "2025-03-19T00:00:00" or "2025-03-19T00:00:00.000Z" — extract date part
             trimmed.contains("T") -> {
                 val datePart = trimmed.substringBefore("T")
-                if (datePart.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) LocalDate.parse(datePart) else null
+                if (datePart.matches(ISO_DATE_REGEX)) LocalDate.parse(datePart) else null
             }
 
             // ISO 8601 date only: "2025-03-19"
-            trimmed.matches(Regex("""\d{4}-\d{2}-\d{2}""")) ->
+            trimmed.matches(ISO_DATE_REGEX) ->
                 LocalDate.parse(trimmed)
 
             // Legacy comma format: "2025, 3, 19"

@@ -97,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -125,6 +126,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.size.Scale
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -134,7 +137,6 @@ import net.winedownwednesday.web.JsChannelMember
 import net.winedownwednesday.web.JsChatChannel
 import net.winedownwednesday.web.JsChatMessage
 import net.winedownwednesday.web.JsStreamUser
-import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.clearDragDropCallbacks
@@ -158,6 +160,7 @@ data class ChatAttachment(
 
 val LocalMembers = androidx.compose.runtime.compositionLocalOf<List<Member?>> { emptyList() }
 val LocalChannelMembers = androidx.compose.runtime.compositionLocalOf<List<JsChannelMember>> { emptyList() }
+private val LocalTodayDateKey = androidx.compose.runtime.compositionLocalOf { "" }
 
 private data class MentionEntry(
     val id: String,
@@ -256,28 +259,31 @@ fun MessagingScreen(
 
     val viewModel: MessagingViewModel = koinInject()
     val streamToken by viewModel.streamToken.collectAsState()
+    val effectiveCurrentUserId by viewModel.effectiveCurrentUserId.collectAsState()
+    val currentUserId = streamToken?.userId ?: effectiveCurrentUserId
+    val channelMembers by viewModel.channelMembers.collectAsState()
+    val todayDateKey by viewModel.todayDateKey.collectAsState()
     val isConnecting by viewModel.isConnecting.collectAsState()
     val error by viewModel.error.collectAsState()
     val channels by viewModel.channels.collectAsState()
+    val isLoadingChannels by viewModel.isLoadingChannels.collectAsState()
     val messages by viewModel.messages.collectAsState()
+    val isLoadingMessages by viewModel.isLoadingMessages.collectAsState()
     val selectedChannelId by viewModel.selectedChannelId.collectAsState()
     val replyingTo by viewModel.replyingTo.collectAsState()
     val editingMessage by viewModel.editingMessage.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val typingUsers by viewModel.typingUsers.collectAsState()
-    val searchResults by viewModel.searchResults.collectAsState()
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsState()
     val channelSearchQuery by viewModel.channelSearchQuery.collectAsState()
     val messageSearchQuery by viewModel.messageSearchQuery.collectAsState()
     val threadParentMessage by viewModel.threadParentMessage.collectAsState()
-    val threadReplies by viewModel.threadReplies.collectAsState()
     val membersList by viewModel.members.collectAsState()
     val blockedEmails by viewModel.blockedEmails.collectAsState()
     val blockedUserProfiles by viewModel.blockedUserProfiles.collectAsState()
     val moderationLoading by viewModel.moderationLoading.collectAsState()
     val vinoResponding by viewModel.vinoResponding.collectAsState()
     val smartReplies by viewModel.smartReplies.collectAsState()
-    val threadSmartReplies by viewModel.threadSmartReplies.collectAsState()
     val aiRewriteState by viewModel.aiRewriteState.collectAsState()
     val catchUpState by viewModel.catchUpState.collectAsState()
     val translations by viewModel.translations.collectAsState()
@@ -305,36 +311,31 @@ fun MessagingScreen(
         )
     }
 
-    // Report dialog (driven by ViewModel state — survives layout/resize changes)
-    val reportTarget by viewModel.reportDialogTarget.collectAsState()
-    reportTarget?.let { target ->
-        ReportUserDialog(
-            userName = target.userName,
-            isLoading = moderationLoading,
-            onDismiss = { viewModel.dismissReportDialog() },
-            onSubmit = { reason, category ->
-                // Keep the dialog open — flagUser will dismiss via moderationMessage
-                viewModel.flagUser(target.userId, reason, category) { _ ->
-                    viewModel.dismissReportDialog()
-                }
-            }
-        )
-    }
+    // Isolated dialog host — prevents reportTarget changes from recomposing ChatLayout
+    ReportUserDialogHost(
+        viewModel = viewModel,
+        moderationLoading = moderationLoading,
+    )
 
     LaunchedEffect(Unit) {
         viewModel.connectToChat()
         viewModel.fetchBlockedUsers()
     }
 
+    LaunchedEffect(todayDateKey) {
+        kotlinx.coroutines.delay(jsMsUntilLocalMidnight().toLong())
+        viewModel.refreshTodayDateKey()
+    }
+
     val moderationCallbacks = remember(
-        streamToken?.userId,
+        currentUserId,
         blockedEmails,
         blockedUserProfiles,
         moderationLoading
     )
     {
         ModerationCallbacks(
-            currentUserId = streamToken?.userId,
+            currentUserId = currentUserId,
             blockedUserIds = blockedEmails,
             blockedUserProfiles = blockedUserProfiles,
             isModerationLoading = moderationLoading,
@@ -386,39 +387,64 @@ fun MessagingScreen(
         }
         CompositionLocalProvider(
             LocalMembers provides membersList,
+            LocalChannelMembers provides channelMembers,
             LocalModeration provides moderationCallbacks,
-            LocalAi provides aiCallbacks
+            LocalAi provides aiCallbacks,
+            LocalTodayDateKey provides todayDateKey
         ) {
             when {
-                isConnecting -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color(0xFFFF7F33))
+                isConnecting && channels.isEmpty() -> {
+                    ShimmerHost {
+                        Row(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(if (isCompactScreen) 1f else 0.3f)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                repeat(6) { ChatChannelSkeleton() }
+                            }
+                            if (!isCompactScreen) {
+                                Spacer(Modifier.width(16.dp))
+                                Column(
+                                    modifier = Modifier.weight(0.7f).fillMaxHeight(),
+                                    verticalArrangement = Arrangement.Bottom,
+                                ) {
+                                    ChatMessageSkeleton(isOwn = false)
+                                    ChatMessageSkeleton(isOwn = true)
+                                    ChatMessageSkeleton(isOwn = false)
+                                    ChatMessageSkeleton(isOwn = true)
+                                }
+                            }
+                        }
                     }
                 }
 
-                error != null -> {
+                error != null && channels.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = error ?: "",
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center
+                        OfflineOrErrorState(
+                            title = "Couldn't connect to chat",
+                            subtitle = error ?: "Please check your internet connection.",
+                            onRetry = { viewModel.connectToChat() },
                         )
                     }
                 }
 
-                streamToken != null -> {
+                streamToken != null || channels.isNotEmpty() -> {
                     Row(modifier = Modifier.fillMaxSize()) {
                         ChatLayout(
                             isCompactScreen = isCompactScreen,
                             channels = channels,
+                            isLoadingChannels = isLoadingChannels,
                             messages = messages,
+                            isLoadingMessages = isLoadingMessages,
                             selectedChannelId = selectedChannelId,
-                            currentUserId = streamToken?.userId,
+                            currentUserId = currentUserId,
                             isAdmin = isAdmin,
                             replyingTo = replyingTo,
                             editingMessage = editingMessage,
@@ -470,6 +496,11 @@ fun MessagingScreen(
                             onOpenVinoDm = { viewModel.openVinoDm() },
                             onClearVinoChat = { viewModel.clearVinoChat() },
                             onHideChannel = { viewModel.hideChannel(it) },
+                            onRefreshChannelMembers = {
+                                selectedChannelId?.let { chId ->
+                                    viewModel.refreshChannelMembers(chId, forceRefresh = true)
+                                }
+                            },
                             isVinoDm = viewModel.isVinoDmChannel(),
                             vinoResponding = vinoResponding,
                             modifier = Modifier
@@ -485,24 +516,18 @@ fun MessagingScreen(
                                     .fillMaxHeight()
                                     .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                             )
-                            ThreadPanel(
+                            ThreadPanelHost(
+                                viewModel = viewModel,
                                 parentMessage = parentMsg,
-                                replies = threadReplies,
-                                currentUserId = streamToken?.userId,
-                                threadSmartReplies = threadSmartReplies,
-                                onClose = { viewModel.closeThread() },
-                                onSendReply = { text, file -> viewModel.sendThreadReply(text, file) },
-                                onSendGif = { url, title -> viewModel.sendGiphyMessage(url, title, parentMsg.id) },
-                                onSendSmartReply = { viewModel.sendThreadSmartReply(it) },
-                                onClearSmartReplies = { viewModel.clearThreadSmartReplies() },
+                                currentUserId = currentUserId,
                                 isGroupChannel = channels.find { it.id == selectedChannelId }?.isDirectMessage == false,
                                 modifier = Modifier
                                     .weight(0.35f)
-                                    .fillMaxHeight()
+                                    .fillMaxHeight(),
                             )
                         }
                     }
-                    
+
                     // Thread panel overlay on compact screens
                     val parentMsgCompact = threadParentMessage
                     androidx.compose.animation.AnimatedVisibility(
@@ -511,18 +536,12 @@ fun MessagingScreen(
                         exit = androidx.compose.animation.slideOutHorizontally { it }
                     ) {
                         if (parentMsgCompact != null) {
-                            ThreadPanel(
+                            ThreadPanelHost(
+                                viewModel = viewModel,
                                 parentMessage = parentMsgCompact,
-                                replies = threadReplies,
-                                currentUserId = streamToken?.userId,
-                                threadSmartReplies = threadSmartReplies,
-                                onClose = { viewModel.closeThread() },
-                                onSendReply = { text, file -> viewModel.sendThreadReply(text, file) },
-                                onSendGif = { url, title -> viewModel.sendGiphyMessage(url, title, parentMsgCompact.id) },
-                                onSendSmartReply = { viewModel.sendThreadSmartReply(it) },
-                                onClearSmartReplies = { viewModel.clearThreadSmartReplies() },
+                                currentUserId = currentUserId,
                                 isGroupChannel = channels.find { it.id == selectedChannelId }?.isDirectMessage == false,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }
@@ -536,34 +555,13 @@ fun MessagingScreen(
             }
         } // CompositionLocalProvider
 
-        // Moderation feedback toast
-        val moderationMsg by viewModel.moderationMessage.collectAsState()
-        moderationMsg?.let { msg ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 32.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .background(
-                            color = if (msg.contains("Failed") || msg.contains("Error"))
-                                Color(0xCC_C0392B.toInt())
-                            else Color(0xCC_2E7D32.toInt()),
-                            shape = RoundedCornerShape(24.dp)
-                        )
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                        .clickable { viewModel.clearModerationMessage() }
-                ) {
-                    Text(
-                        text = msg,
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
+        // Moderation feedback toast (isolated collection scope)
+        ModerationFeedbackToastHost(
+            viewModel = viewModel,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 32.dp),
+        )
 
         // Moderation loading overlay — shown while block/unblock/flag is in-flight
         if (moderationLoading) {
@@ -590,27 +588,125 @@ fun MessagingScreen(
     }
 
     if (showNewChatDialog) {
-        NewChatDialog(
-            searchResults = searchResults,
-            onSearch = { viewModel.searchUsers(it) },
-            onSelectUser = {
-                viewModel.startDirectMessage(it)
-                showNewChatDialog = false
-                viewModel.clearSearch()
-            },
-            onDismiss = {
-                showNewChatDialog = false
-                viewModel.clearSearch()
+        NewChatDialogHost(
+            viewModel = viewModel,
+            onDismiss = { showNewChatDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun ReportUserDialogHost(
+    viewModel: MessagingViewModel,
+    moderationLoading: Boolean,
+) {
+    val reportTarget by viewModel.reportDialogTarget.collectAsState()
+    reportTarget?.let { target ->
+        ReportUserDialog(
+            userName = target.userName,
+            isLoading = moderationLoading,
+            onDismiss = { viewModel.dismissReportDialog() },
+            onSubmit = { reason, category ->
+                viewModel.flagUser(target.userId, reason, category) { _ ->
+                    viewModel.dismissReportDialog()
+                }
             }
         )
     }
 }
 
 @Composable
+private fun ThreadPanelHost(
+    viewModel: MessagingViewModel,
+    parentMessage: JsChatMessage,
+    currentUserId: String?,
+    isGroupChannel: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val threadReplies by viewModel.threadReplies.collectAsState()
+    val isLoadingThread by viewModel.isLoadingThread.collectAsState()
+    val threadSmartReplies by viewModel.threadSmartReplies.collectAsState()
+    ThreadPanel(
+        parentMessage = parentMessage,
+        replies = threadReplies,
+        isLoadingReplies = isLoadingThread,
+        currentUserId = currentUserId,
+        threadSmartReplies = threadSmartReplies,
+        onClose = { viewModel.closeThread() },
+        onSendReply = { text, file -> viewModel.sendThreadReply(text, file) },
+        onSendGif = { url, title -> viewModel.sendGiphyMessage(url, title, parentMessage.id) },
+        onSendSmartReply = { viewModel.sendThreadSmartReply(it) },
+        onClearSmartReplies = { viewModel.clearThreadSmartReplies() },
+        isGroupChannel = isGroupChannel,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ModerationFeedbackToastHost(
+    viewModel: MessagingViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val moderationMsg by viewModel.moderationMessage.collectAsState()
+    moderationMsg?.let { msg ->
+        val isErrorToast = msg.contains("Failed", ignoreCase = true) ||
+            msg.contains("Error", ignoreCase = true) ||
+            msg.contains("offline", ignoreCase = true)
+        Box(modifier = modifier) {
+            Box(
+                modifier = Modifier
+                    .background(
+                        color = if (isErrorToast)
+                            Color(0xCC_C0392B.toInt())
+                        else Color(0xCC_2E7D32.toInt()),
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .clickable { viewModel.clearModerationMessage() }
+            ) {
+                Text(
+                    text = msg,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewChatDialogHost(
+    viewModel: MessagingViewModel,
+    onDismiss: () -> Unit,
+) {
+    val searchResults by viewModel.searchResults.collectAsState()
+    val isSearchingUsers by viewModel.isSearchingUsers.collectAsState()
+    val userSearchError by viewModel.userSearchError.collectAsState()
+    NewChatDialog(
+        searchResults = searchResults,
+        isLoading = isSearchingUsers,
+        errorMessage = userSearchError,
+        onSearch = { viewModel.searchUsers(it) },
+        onSelectUser = {
+            viewModel.startDirectMessage(it)
+            onDismiss()
+            viewModel.clearSearch()
+        },
+        onDismiss = {
+            onDismiss()
+            viewModel.clearSearch()
+        }
+    )
+}
+
+@Composable
 fun ChatLayout(
     isCompactScreen: Boolean,
     channels: List<JsChatChannel>,
+    isLoadingChannels: Boolean = false,
     messages: List<JsChatMessage>,
+    isLoadingMessages: Boolean = false,
     selectedChannelId: String?,
     currentUserId: String?,
     isAdmin: Boolean,
@@ -643,6 +739,7 @@ fun ChatLayout(
     onOpenVinoDm: () -> Unit = {},
     onClearVinoChat: () -> Unit = {},
     onHideChannel: (String) -> Unit = {},
+    onRefreshChannelMembers: () -> Unit = {},
     isVinoDm: Boolean = false,
     vinoResponding: Boolean = false,
     modifier: Modifier = Modifier
@@ -660,6 +757,7 @@ fun ChatLayout(
                         .weight(if (isCompactScreen) 1f else splitRatio)
                         .fillMaxHeight(),
                     channels = channels,
+                    isLoadingChannels = isLoadingChannels,
                     selectedChannelId = selectedChannelId,
                     onChannelSelect = onChannelSelect,
                     onNewChatClick = onNewChatClick,
@@ -714,6 +812,7 @@ fun ChatLayout(
                     ChatArea(
                         modifier = Modifier.fillMaxSize(),
                         messages = messages,
+                        isLoadingMessages = isLoadingMessages,
                         channelName = selectedChannelName,
                         selectedChannelId = selectedChannelId,
                         currentUserId = currentUserId,
@@ -743,6 +842,7 @@ fun ChatLayout(
                         channels = channels,
                         onOpenSettings = onOpenSettings,
                         onClearVinoChat = onClearVinoChat,
+                        onRefreshChannelMembers = onRefreshChannelMembers,
                         isVinoDm = isVinoDm,
                         vinoResponding = vinoResponding
                     )
@@ -756,6 +856,7 @@ fun ChatLayout(
 fun ChannelSidebar(
     modifier: Modifier,
     channels: List<JsChatChannel>,
+    isLoadingChannels: Boolean = false,
     selectedChannelId: String?,
     onChannelSelect: (String) -> Unit,
     onNewChatClick: () -> Unit,
@@ -823,7 +924,16 @@ fun ChannelSidebar(
                 else channels.filter { it.name.contains(searchQuery, ignoreCase = true) }
             }
 
-            if (filteredChannels.isEmpty()) {
+            if (isLoadingChannels && channels.isEmpty()) {
+                ShimmerHost {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        repeat(6) { ChatChannelSkeleton() }
+                    }
+                }
+            } else if (filteredChannels.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         if (channels.isEmpty()) "No conversations yet" else "No matching conversations",
@@ -831,17 +941,20 @@ fun ChannelSidebar(
                     )
                 }
             } else {
-                val groupChats = filteredChannels.filter { !it.isDirectMessage }
-                val dms = filteredChannels.filter { it.isDirectMessage }
-                val blockedIds = LocalModeration.current.blockedUserIds
-                // Exclude the Vino DM — it's always represented by the pinned entry
-                val unblockedDMs = dms.filter {
-                    it.otherUserId !in blockedIds && it.otherUserId != "vino-bot"
+                val moderation = LocalModeration.current
+                val blockedIds = moderation.blockedUserIds
+                val (groupChats, unblockedDMs, blockedDMs) = remember(filteredChannels, blockedIds) {
+                    val groups = filteredChannels.filter { !it.isDirectMessage }
+                    val dms = filteredChannels.filter { it.isDirectMessage }
+                    // Exclude the Vino DM — it's always represented by the pinned entry
+                    val unblocked = dms.filter {
+                        it.otherUserId !in blockedIds && it.otherUserId != "vino-bot"
+                    }
+                    val blocked = dms.filter { it.otherUserId in blockedIds }
+                    Triple(groups, unblocked, blocked)
                 }
-                val blockedDMs = dms.filter { it.otherUserId in blockedIds }
                 var blockedExpanded by remember { mutableStateOf(false) }
                 var unblockTarget by remember { mutableStateOf<JsChatChannel?>(null) }
-                val moderation = LocalModeration.current
 
                 // Unblock confirmation dialog
                 unblockTarget?.let { ch ->
@@ -962,8 +1075,12 @@ fun ChannelSidebar(
                                     ) {
                                         var avatarFailed by remember { mutableStateOf(false) }
                                         if (!avatarFailed) {
+                                            val ctx = LocalPlatformContext.current
+                                            val req = remember(ctx) {
+                                                wdwImageRequest(ctx, VinoAvatarUrl, 128, 128, Scale.FILL, "avatar128")
+                                            }
                                             AsyncImage(
-                                                model = VinoAvatarUrl,
+                                                model = req,
                                                 contentDescription = "Vino avatar",
                                                 modifier = Modifier.fillMaxSize().clip(CircleShape),
                                                 contentScale = ContentScale.Crop,
@@ -1173,8 +1290,12 @@ fun ChannelItem(
                     contentAlignment = Alignment.Center
                 ) {
                     if (channel.image.isNotEmpty()) {
+                        val ctx = LocalPlatformContext.current
+                        val req = remember(channel.image, ctx) {
+                            wdwImageRequest(ctx, channel.image, 128, 128, Scale.FILL, "avatar128")
+                        }
                         AsyncImage(
-                            model = channel.image,
+                            model = req,
                             contentDescription = "${channel.name} avatar",
                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                             contentScale = ContentScale.Crop
@@ -1301,6 +1422,7 @@ fun ChannelItem(
 fun ChatArea(
     modifier: Modifier,
     messages: List<JsChatMessage>,
+    isLoadingMessages: Boolean = false,
     channelName: String,
     selectedChannelId: String?,
     currentUserId: String?,
@@ -1328,6 +1450,7 @@ fun ChatArea(
     channels: List<JsChatChannel>,
     onOpenSettings: () -> Unit = {},
     onClearVinoChat: () -> Unit = {},
+    onRefreshChannelMembers: () -> Unit = {},
     isVinoDm: Boolean = false,
     vinoResponding: Boolean = false
 ) {
@@ -1351,8 +1474,8 @@ fun ChatArea(
         return
     }
 
-    var channelMembers by
-        remember { mutableStateOf<List<JsChannelMember>>(emptyList()) }
+    val channelMembers = LocalChannelMembers.current
+    val todayDateKey = LocalTodayDateKey.current
 
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
@@ -1370,22 +1493,6 @@ fun ChatArea(
         }
     }
 
-    // Fetch channel members for @mention autocomplete when channel changes
-    LaunchedEffect(selectedChannelId) {
-        val requestedChannelId = selectedChannelId
-        channelMembers = emptyList()
-        StreamBridge.getChannelMembers(requestedChannelId).then { members ->
-            if (requestedChannelId == selectedChannelId) {
-                channelMembers = (0 until members.length)
-                    .mapNotNull { members[it] }
-            }
-            null
-        }
-    }
-
-    CompositionLocalProvider(
-        LocalChannelMembers provides channelMembers
-    ) {
     Box(modifier = modifier) {
         Column(
             modifier = Modifier.fillMaxSize()
@@ -1468,11 +1575,7 @@ fun ChatArea(
                     IconButton(onClick = {
                         isChannelInfoOpen = !isChannelInfoOpen
                         if (isChannelInfoOpen) {
-                            StreamBridge.getChannelMembers(selectedChannelId).then { members ->
-                                channelMembers = (0 until members.length)
-                                    .mapNotNull { members[it] }
-                                null
-                            }
+                            onRefreshChannelMembers()
                         }
                     }) {
                         TextWithNotoImageEmoji(
@@ -1686,6 +1789,20 @@ fun ChatArea(
                 val lastVinoBotIndex = remember(filteredMessages) {
                     filteredMessages.indexOfLast { it.userId == "vino-bot" }
                 }
+                if (isLoadingMessages && filteredMessages.isEmpty()) {
+                    ShimmerHost {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
+                            verticalArrangement = Arrangement.Bottom,
+                        ) {
+                            ChatMessageSkeleton(isOwn = false)
+                            ChatMessageSkeleton(isOwn = true)
+                            ChatMessageSkeleton(isOwn = false)
+                            ChatMessageSkeleton(isOwn = false)
+                            ChatMessageSkeleton(isOwn = true)
+                        }
+                    }
+                } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -1705,10 +1822,17 @@ fun ChatArea(
                         }
                     ) { index, message ->
                         // Date separator: show when local date changes from previous message
-                        val currentDate = extractDatePart(message.createdAt)
-                        val previousDate =
-                            if (index > 0) extractDatePart(filteredMessages[index - 1].createdAt) else null
+                        val currentDate = remember(message.createdAt) {
+                            extractDatePart(message.createdAt)
+                        }
+                        val prevCreatedAt = if (index > 0) filteredMessages[index - 1].createdAt else null
+                        val previousDate = remember(prevCreatedAt) {
+                            prevCreatedAt?.let { extractDatePart(it) }
+                        }
                         if (currentDate != previousDate) {
+                            val formattedDateLabel = remember(currentDate, todayDateKey) {
+                                formatDateLabel(currentDate)
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1716,7 +1840,7 @@ fun ChatArea(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = formatDateLabel(currentDate),
+                                    text = formattedDateLabel,
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                                     fontSize = 11.sp,
                                     modifier = Modifier
@@ -1762,6 +1886,7 @@ fun ChatArea(
                             isLastVinoMessage = index == lastVinoBotIndex,
                         )
                     }
+                }
                 }
 
                 // Scroll-to-bottom FAB with unread badge
@@ -1970,7 +2095,6 @@ fun ChatArea(
             }
         }
     } // end Box
-    } // end CompositionLocalProvider
 }
 
 @Composable
@@ -1995,36 +2119,48 @@ fun MessageBubble(
     isLastVinoMessage: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
     val swipeThreshold = 60f
+    val currentOnReply by rememberUpdatedState(onReply)
+    val showSwipeReply by remember(message.id) { derivedStateOf { dragOffsetX > 8f } }
     var showProfilePopover by remember { mutableStateOf(false) }
     val isVinoBot = message.userId == "vino-bot"
+
+    LaunchedEffect(message.isDeleted) {
+        if (message.isDeleted) {
+            dragOffsetX = 0f
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
     ) {
-        // Reply arrow icon (hidden behind the bubble, revealed on drag)
-        if (dragOffsetX > 0) {
-            val progress = (dragOffsetX / swipeThreshold).coerceIn(0f, 1f)
+        // Reply arrow icon (hidden behind the bubble, scaled/faded in draw phase on drag)
+        if (showSwipeReply) {
             Box(
                 modifier = Modifier
-                    .align(if (isMe) Alignment.CenterStart else Alignment.CenterStart)
-                    .offset { IntOffset(0, 0) }
+                    .align(Alignment.CenterStart)
                     .padding(start = 16.dp)
+                    .graphicsLayer {
+                        val p = (dragOffsetX / swipeThreshold).coerceIn(0f, 1f)
+                        scaleX = p
+                        scaleY = p
+                        alpha = p
+                    }
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = progress),
-                    modifier = Modifier.size(32.dp * progress)
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.size(32.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             WdwIcons.Reply,
                             contentDescription = "Reply",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = progress),
-                            modifier = Modifier.size(16.dp * progress)
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -2037,15 +2173,15 @@ fun MessageBubble(
                 .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
                 .let {
                     if (!message.isDeleted) {
-                        it.pointerInput(Unit) {
+                        it.pointerInput(message.id) {
                             detectHorizontalDragGestures(
-                                onHorizontalDrag = { change, dragAmount ->
+                                onHorizontalDrag = { _, dragAmount ->
                                     dragOffsetX =
-                                        (dragOffsetX + dragAmount).coerceAtLeast(0f)
+                                        (dragOffsetX + dragAmount).coerceIn(0f, swipeThreshold * 1.5f)
                                 },
                                 onDragEnd = {
                                     if (dragOffsetX >= swipeThreshold) {
-                                        onReply()
+                                        currentOnReply()
                                     }
                                     dragOffsetX = 0f
                                 },
@@ -2067,12 +2203,7 @@ fun MessageBubble(
                         .then(
                             if (isVinoBot) Modifier.border(
                                 2.dp,
-                                Brush.linearGradient(
-                                    listOf(
-                                        Color(0xFF9C6ADE),
-                                        Color(0xFF6C5CE7)
-                                    )
-                                ),
+                                VINO_AVATAR_BORDER_BRUSH,
                                 CircleShape
                             ) else Modifier
                         )
@@ -2090,8 +2221,12 @@ fun MessageBubble(
                     ) {
                         val userImg = message.userImage
                         if (userImg.isNotEmpty()) {
+                            val ctx = LocalPlatformContext.current
+                            val req = remember(userImg, ctx) {
+                                wdwImageRequest(ctx, userImg, 128, 128, Scale.FILL, "avatar128")
+                            }
                             AsyncImage(
-                                model = userImg,
+                                model = req,
                                 contentDescription = message.userName,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
@@ -2390,20 +2525,27 @@ fun MessageBubble(
                                                 "giphy" || (attachment.imageUrl.isNotEmpty() &&
                                                         attachment.title.isEmpty())
                                             ) {
-                                                val imageSource = attachment.imageUrl.ifEmpty {
+                                                val fullImageSource = attachment.imageUrl.ifEmpty {
                                                     attachment.thumbUrl
                                                 }
-                                                val isGif = imageSource
+                                                val previewSource = attachment.thumbUrl.ifEmpty {
+                                                    fullImageSource
+                                                }
+                                                val isGif = fullImageSource
                                                     .contains("tenor", ignoreCase = true) ||
-                                                        imageSource.endsWith(
+                                                        fullImageSource.endsWith(
                                                             ".gif",
                                                             ignoreCase = true
                                                         ) || attachment.type == "giphy"
+                                                val imgCtx = LocalPlatformContext.current
                                                 if (isGif) {
+                                                    val gifReq = remember(previewSource, imgCtx) {
+                                                        wdwImageRequest(imgCtx, previewSource, 480, 480, Scale.FIT, "chatGif480")
+                                                    }
                                                     // Static GIF preview with "GIF" badge — click to view in lightbox
                                                     Box {
                                                         AsyncImage(
-                                                            model = imageSource,
+                                                            model = gifReq,
                                                             contentDescription = "GIF",
                                                             modifier = Modifier
                                                                 .then(
@@ -2416,7 +2558,7 @@ fun MessageBubble(
                                                                 .clip(RoundedCornerShape(8.dp))
                                                                 .clickable {
                                                                     onImageClick(
-                                                                        imageSource
+                                                                        fullImageSource
                                                                     )
                                                                 },
                                                             contentScale = ContentScale.Fit
@@ -2430,7 +2572,7 @@ fun MessageBubble(
                                                                 .padding(6.dp)
                                                                 .clickable {
                                                                     onImageClick(
-                                                                        imageSource
+                                                                        fullImageSource
                                                                     )
                                                                 }
                                                         ) {
@@ -2447,8 +2589,11 @@ fun MessageBubble(
                                                         }
                                                     }
                                                 } else {
+                                                    val imgReq = remember(previewSource, imgCtx) {
+                                                        wdwImageRequest(imgCtx, previewSource, 600, 600, Scale.FIT, "chatImg600")
+                                                    }
                                                     AsyncImage(
-                                                        model = imageSource,
+                                                        model = imgReq,
                                                         contentDescription = "Attached Image",
                                                         modifier = Modifier
                                                             .then(
@@ -2464,7 +2609,7 @@ fun MessageBubble(
                                                                     8.dp)
                                                             )
                                                             .clickable {
-                                                                onImageClick(imageSource)
+                                                                onImageClick(fullImageSource)
                                                             },
                                                         contentScale = ContentScale.Fit
                                                     )
@@ -2594,15 +2739,23 @@ fun MessageBubble(
 
                 // Timestamp + action row
                 val chatTsFlags = LocalFeatureFlags.current
+                val todayDateKey = LocalTodayDateKey.current
+                val formattedMsgTime = remember(
+                    message.createdAt,
+                    chatTsFlags.chatTimestamps,
+                    todayDateKey
+                ) {
+                    formatMessageTime(
+                        message.createdAt,
+                        smartTimestamp = chatTsFlags.chatTimestamps
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp)
                 ) {
                     Text(
-                        text = formatMessageTime(
-                            message.createdAt,
-                            smartTimestamp = chatTsFlags.chatTimestamps
-                        ),
+                        text = formattedMsgTime,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                         fontSize = 9.sp
                     )
@@ -2827,7 +2980,11 @@ fun MessageBubble(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(start = 4.dp, end = 4.dp)
                         ) {
-                            items(cards.size) { i ->
+                            items(
+                                count = cards.size,
+                                key = { i -> "${message.id}_card_$i" },
+                                contentType = { "vino_card" },
+                            ) { i ->
                                 val card = cards[i]
                                 VinoCardItem(
                                     card = card,
@@ -3374,6 +3531,24 @@ private external fun jsTodayDate(): String
 @JsFun("() => { const d = new Date(); d.setDate(d.getDate() - 1); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }")
 private external fun jsYesterdayDate(): String
 
+@JsFun("""() => {
+    const now = new Date();
+    const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+    return Math.max(1000, next.getTime() - now.getTime());
+}""")
+private external fun jsMsUntilLocalMidnight(): Double
+
+private val VINO_AVATAR_BORDER_BRUSH = Brush.linearGradient(
+    listOf(Color(0xFF9C6ADE), Color(0xFF6C5CE7))
+)
+
+private val DATE_LABEL_MONTH_NAMES = listOf(
+    "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+)
+
+private val REACTION_JSON_REGEX = Regex(""""(\w+)":\{"count":(\d+),"own":(true|false)\}""")
+
 /**
  * Formats a local date string (YYYY-MM-DD) as "Today", "Yesterday", or "Mon DD, YYYY".
  */
@@ -3388,11 +3563,7 @@ private fun formatDateLabel(dateStr: String): String {
         if (parts.size == 3) {
             val month = parts[1].toIntOrNull() ?: return dateStr
             val day = parts[2].toIntOrNull() ?: return dateStr
-            val monthNames = listOf(
-                "", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-            )
-            "${monthNames.getOrElse(month) { "" }} $day, ${parts[0]}"
+            "${DATE_LABEL_MONTH_NAMES.getOrElse(month) { "" }} $day, ${parts[0]}"
         } else dateStr
     } catch (e: Exception) {
         dateStr
@@ -3405,8 +3576,7 @@ private fun formatDateLabel(dateStr: String): String {
 private fun parseReactions(json: String): Map<String, Pair<Int, Boolean>> {
     if (json.isEmpty() || json == "{}") return emptyMap()
     val result = mutableMapOf<String, Pair<Int, Boolean>>()
-    val pattern = Regex(""""(\w+)":\{"count":(\d+),"own":(true|false)\}""")
-    for (match in pattern.findAll(json)) {
+    for (match in REACTION_JSON_REGEX.findAll(json)) {
         val type = match.groupValues[1]
         val count = match.groupValues[2].toInt()
         val own = match.groupValues[3].toBoolean()
@@ -4204,90 +4374,93 @@ fun MessageInput(
     }
 }
 
+private val EMOJI_CATEGORIES = listOf(
+    "Smileys & People" to listOf(
+        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "🥲", "😊",
+        "😇", "🙂", "🙃", "😉", "😌", "😍", "🥰", "😘", "😗", "😚",
+        "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🫢", "🤫",
+        "🤔", "🫡", "🤐", "🤨", "😐", "😑", "😶", "🫥", "😏", "😒",
+        "🙄", "😬", "🤥", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕",
+        "🤢", "🤮", "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "🥸",
+        "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲", "😳",
+        "🥺", "🥹", "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣",
+        "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈",
+        "👿", "💀", "💩", "🤡", "👹", "👺", "👻", "👽", "👾", "🤖"
+    ),
+    "Gestures & Body" to listOf(
+        "👍", "👎", "👊", "✊", "🤛", "🤜", "👏", "🙌", "🫶", "🤝",
+        "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🤚", "✋", "🖖", "👌",
+        "🤌", "💪", "🦾", "🖕", "🫰", "🫵", "👈", "👉", "👆", "👇",
+        "☝️", "🫳", "🫴", "🤏", "🤜", "🤛", "✍️", "🙏", "💅", "🤳"
+    ),
+    "Animals & Nature" to listOf(
+        "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯",
+        "🦁", "🐮", "🐷", "🐸", "🐵", "🙈", "🙉", "🙊", "🐔", "🐧",
+        "🐦", "🦆", "🦅", "🦉", "🦇", "🐺", "🐴", "🦄", "🐝", "🦋",
+        "🐌", "🐞", "🐜", "🌸", "💐", "🌹", "🌺", "🌻", "🌼", "🌷",
+        "🌱", "🪴", "🌿", "🍀", "🍁", "🍂", "🍃", "🍄", "🌰"
+    ),
+    "Food & Drink" to listOf(
+        "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🫐", "🍈",
+        "🍒", "🍑", "🥭", "🍍", "🥥", "🥝", "🍅", "🥑", "🥦", "🌽",
+        "🌶️", "🥒", "🥕", "🍕", "🍔", "🍟", "🌭", "🍿", "🍳", "🥞",
+        "🍞", "🧀", "🥗", "🌮", "🌯", "🍜", "🍝", "🍣", "🍱", "🍛",
+        "☕", "🍵", "🧃", "🥤", "🍶", "🍺", "🍻", "🥂", "🍷", "🥃",
+        "🍸", "🍹", "🍾", "🍰", "🎂", "🍩", "🍪", "🍫", "🍬", "🍭"
+    ),
+    "Activities & Travel" to listOf(
+        "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🎱", "🏓", "🏸", "🥊",
+        "🎮", "🕹️", "🎰", "🎲", "🧩", "🎭", "🎨", "🎤", "🎧", "🎵",
+        "🚗", "🚕", "🚙", "🏎️", "🚑", "🚒", "✈️", "🚀", "🛸", "🚁",
+        "🏠", "🏢", "🏥", "🏨", "🏪", "🗼", "🗽", "🏰", "⛪", "🗿"
+    ),
+    "Hearts & Love" to listOf(
+        "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔",
+        "❤️‍🔥", "❤️‍🩹", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💟"
+    ),
+    "Symbols & Objects" to listOf(
+        "✅", "❌", "⭕", "❗", "❓", "⚡", "💡", "🔥", "⭐", "✨",
+        "🌟", "💫", "🎉", "🎊", "🎈", "🎁", "🏆", "🥇", "🥈", "🥉",
+        "🎯", "💬", "👀", "💯", "💢", "💥", "💤", "🚀", "📌", "🔔",
+        "🔒", "🔑", "🔎", "📎", "✏️", "📝", "📅", "📊", "⏰", "🗓️",
+        "🏁", "🚩", "🎌", "🏳️‍🌈"
+    )
+)
+
+private val EMOJI_SKIN_TONES = listOf(
+    "" to Color(0xFFFFD93D),              // Default yellow
+    "\uD83C\uDFFB" to Color(0xFFF5D0A9),  // Light
+    "\uD83C\uDFFC" to Color(0xFFE4B88A),  // Medium-Light
+    "\uD83C\uDFFD" to Color(0xFFC99A6B),  // Medium
+    "\uD83C\uDFFE" to Color(0xFFA57145),  // Medium-Dark
+    "\uD83C\uDFFF" to Color(0xFF6B4226)   // Dark
+)
+
+private val SKIN_TONE_SUPPORTED_EMOJIS = setOf(
+    "👍", "👎", "👊", "✊", "🤛", "🤜", "👏", "🙌", "🤝",
+    "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🤚", "✋", "🖖", "👌",
+    "🤌", "💪", "🖕", "🫰", "🫵", "👈", "👉", "👆", "👇",
+    "☝️", "🫳", "🫴", "🤏", "✍️", "🙏", "💅", "🤳"
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
     var searchQuery by remember { mutableStateOf("") }
 
-    val emojiCategories = listOf(
-        "Smileys & People" to listOf(
-            "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "🥲", "😊",
-            "😇", "🙂", "🙃", "😉", "😌", "😍", "🥰", "😘", "😗", "😚",
-            "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🫢", "🤫",
-            "🤔", "🫡", "🤐", "🤨", "😐", "😑", "😶", "🫥", "😏", "😒",
-            "🙄", "😬", "🤥", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕",
-            "🤢", "🤮", "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "🥸",
-            "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲", "😳",
-            "🥺", "🥹", "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣",
-            "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈",
-            "👿", "💀", "💩", "🤡", "👹", "👺", "👻", "👽", "👾", "🤖"
-        ),
-        "Gestures & Body" to listOf(
-            "👍", "👎", "👊", "✊", "🤛", "🤜", "👏", "🙌", "🫶", "🤝",
-            "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🤚", "✋", "🖖", "👌",
-            "🤌", "💪", "🦾", "🖕", "🫰", "🫵", "👈", "👉", "👆", "👇",
-            "☝️", "🫳", "🫴", "🤏", "🤜", "🤛", "✍️", "🙏", "💅", "🤳"
-        ),
-        "Animals & Nature" to listOf(
-            "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯",
-            "🦁", "🐮", "🐷", "🐸", "🐵", "🙈", "🙉", "🙊", "🐔", "🐧",
-            "🐦", "🦆", "🦅", "🦉", "🦇", "🐺", "🐴", "🦄", "🐝", "🦋",
-            "🐌", "🐞", "🐜", "🌸", "💐", "🌹", "🌺", "🌻", "🌼", "🌷",
-            "🌱", "🪴", "🌿", "🍀", "🍁", "🍂", "🍃", "🍄", "🌰"
-        ),
-        "Food & Drink" to listOf(
-            "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🫐", "🍈",
-            "🍒", "🍑", "🥭", "🍍", "🥥", "🥝", "🍅", "🥑", "🥦", "🌽",
-            "🌶️", "🥒", "🥕", "🍕", "🍔", "🍟", "🌭", "🍿", "🍳", "🥞",
-            "🍞", "🧀", "🥗", "🌮", "🌯", "🍜", "🍝", "🍣", "🍱", "🍛",
-            "☕", "🍵", "🧃", "🥤", "🍶", "🍺", "🍻", "🥂", "🍷", "🥃",
-            "🍸", "🍹", "🍾", "🍰", "🎂", "🍩", "🍪", "🍫", "🍬", "🍭"
-        ),
-        "Activities & Travel" to listOf(
-            "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🎱", "🏓", "🏸", "🥊",
-            "🎮", "🕹️", "🎰", "🎲", "🧩", "🎭", "🎨", "🎤", "🎧", "🎵",
-            "🚗", "🚕", "🚙", "🏎️", "🚑", "🚒", "✈️", "🚀", "🛸", "🚁",
-            "🏠", "🏢", "🏥", "🏨", "🏪", "🗼", "🗽", "🏰", "⛪", "🗿"
-        ),
-        "Hearts & Love" to listOf(
-            "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔",
-            "❤️‍🔥", "❤️‍🩹", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💟"
-        ),
-        "Symbols & Objects" to listOf(
-            "✅", "❌", "⭕", "❗", "❓", "⚡", "💡", "🔥", "⭐", "✨",
-            "🌟", "💫", "🎉", "🎊", "🎈", "🎁", "🏆", "🥇", "🥈", "🥉",
-            "🎯", "💬", "👀", "💯", "💢", "💥", "💤", "🚀", "📌", "🔔",
-            "🔒", "🔑", "🔎", "📎", "✏️", "📝", "📅", "📊", "⏰", "🗓️",
-            "🏁", "🚩", "🎌", "🏳️‍🌈"
-        )
-    )
-
-    val filteredCategories = if (searchQuery.isBlank()) {
-        emojiCategories
-    } else {
-        emojiCategories.filter { (category, _) ->
-            category.contains(searchQuery, ignoreCase = true)
+    val filteredCategories = remember(searchQuery) {
+        if (searchQuery.isBlank()) {
+            EMOJI_CATEGORIES
+        } else {
+            EMOJI_CATEGORIES.filter { (category, _) ->
+                category.contains(searchQuery, ignoreCase = true)
+            }
         }
     }
 
-    // Skin tone modifiers
-    val skinTones = listOf(
-        "" to Color(0xFFFFD93D),      // Default yellow
-        "\uD83C\uDFFB" to Color(0xFFF5D0A9),  // Light
-        "\uD83C\uDFFC" to Color(0xFFE4B88A),  // Medium-Light
-        "\uD83C\uDFFD" to Color(0xFFC99A6B),  // Medium
-        "\uD83C\uDFFE" to Color(0xFFA57145),  // Medium-Dark
-        "\uD83C\uDFFF" to Color(0xFF6B4226)   // Dark
-    )
+    val skinTones = EMOJI_SKIN_TONES
     var selectedSkinTone by remember { mutableStateOf("") }
-
-    // Emojis that support skin tones
-    val skinToneEmojis = setOf(
-        "👍", "👎", "👊", "✊", "🤛", "🤜", "👏", "🙌", "🤝",
-        "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🤚", "✋", "🖖", "👌",
-        "🤌", "💪", "🖕", "🫰", "🫵", "👈", "👉", "👆", "👇",
-        "☝️", "🫳", "🫴", "🤏", "✍️", "🙏", "💅", "🤳"
-    )
+    val skinToneEmojis = SKIN_TONE_SUPPORTED_EMOJIS
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -4610,9 +4783,12 @@ fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
                 // OG Image
                 val imageSource = attachment.thumbUrl.ifEmpty { attachment.imageUrl }
                 if (imageSource.isNotEmpty()) {
-                    AsyncImage(
-                        model = imageSource,
+                    WdwAsyncImage(
+                        url = imageSource,
                         contentDescription = attachment.title,
+                        decodeWidthPx = 600,
+                        decodeHeightPx = 320,
+                        cacheTag = "og600",
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(140.dp)
@@ -4711,6 +4887,8 @@ private fun parseAttachments(jsonString: String): List<ChatAttachment> {
 @Composable
 fun NewChatDialog(
     searchResults: List<JsStreamUser>,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
     onSearch: (String) -> Unit,
     onSelectUser: (String) -> Unit,
     onDismiss: () -> Unit
@@ -4758,13 +4936,29 @@ fun NewChatDialog(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                if (searchResults.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (query.isBlank()) {
-                            CircularProgressIndicator(color = Color(0xFFFF7F33))
-                        } else {
-                            Text("No users found", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                if (isLoading && searchResults.isEmpty()) {
+                    ShimmerHost {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            repeat(4) { ChatChannelSkeleton() }
                         }
+                    }
+                } else if (errorMessage != null && searchResults.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        OfflineOrErrorState(
+                            title = "Couldn't load users",
+                            subtitle = errorMessage,
+                            onRetry = { onSearch(query) },
+                        )
+                    }
+                } else if (searchResults.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            if (query.isBlank()) "No users available right now" else "No users found",
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
                     }
                 } else {
                     val userListState = rememberLazyListState()
@@ -4791,8 +4985,12 @@ fun NewChatDialog(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (user.image.isNotEmpty()) {
+                                            val ctx = LocalPlatformContext.current
+                                            val req = remember(user.image, ctx) {
+                                                wdwImageRequest(ctx, user.image, 128, 128, Scale.FILL, "avatar128")
+                                            }
                                             AsyncImage(
-                                                model = user.image,
+                                                model = req,
                                                 contentDescription = "${user.name} avatar",
                                                 modifier = Modifier.fillMaxSize().clip(CircleShape),
                                                 contentScale = ContentScale.Crop
@@ -4834,6 +5032,7 @@ fun NewChatDialog(
 fun ThreadPanel(
     parentMessage: JsChatMessage,
     replies: List<JsChatMessage>,
+    isLoadingReplies: Boolean = false,
     currentUserId: String?,
     threadSmartReplies: List<String> = emptyList(),
     onClose: () -> Unit,
@@ -4848,6 +5047,7 @@ fun ThreadPanel(
     var isThreadGifPanelOpen by remember { mutableStateOf(false) }
     var threadLightboxUrl by remember { mutableStateOf<String?>(null) }
     val threadFlags = LocalFeatureFlags.current
+    val todayDateKey = LocalTodayDateKey.current
     val closePickers = {
         isThreadEmojiPickerOpen = false
         isThreadGifPanelOpen = false
@@ -4902,11 +5102,18 @@ fun ThreadPanel(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
+                    val parentFormattedTime = remember(
+                        parentMessage.createdAt,
+                        threadFlags.chatTimestamps,
+                        todayDateKey
+                    ) {
                         formatMessageTime(
                             parentMessage.createdAt,
                             smartTimestamp = threadFlags.chatTimestamps
-                        ),
+                        )
+                    }
+                    Text(
+                        parentFormattedTime,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                         fontSize = 10.sp,
                         modifier = Modifier.padding(top = 4.dp)
@@ -4932,6 +5139,18 @@ fun ThreadPanel(
                 }
             }
 
+            if (isLoadingReplies && replies.isEmpty()) {
+                ShimmerHost {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChatMessageSkeleton(isOwn = false)
+                        ChatMessageSkeleton(isOwn = true)
+                        ChatMessageSkeleton(isOwn = false)
+                    }
+                }
+            } else {
             LazyColumn(
                 state = repliesListState,
                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
@@ -4961,8 +5180,12 @@ fun ThreadPanel(
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (reply.userImage.isNotEmpty()) {
+                                    val ctx = LocalPlatformContext.current
+                                    val req = remember(reply.userImage, ctx) {
+                                        wdwImageRequest(ctx, reply.userImage, 128, 128, Scale.FILL, "avatar128")
+                                    }
                                     AsyncImage(
-                                        model = reply.userImage,
+                                        model = req,
                                         contentDescription = reply.userName,
                                         modifier = Modifier.fillMaxSize(),
                                         contentScale = ContentScale.Crop
@@ -4999,22 +5222,29 @@ fun ThreadPanel(
                                                 attachment.type == "giphy" ||
                                                 (attachment.imageUrl.isNotEmpty() && attachment.title.isEmpty())
                                             ) {
-                                                val imageSource = attachment.imageUrl.ifEmpty {
+                                                val fullImageSource = attachment.imageUrl.ifEmpty {
                                                     attachment.thumbUrl
                                                 }
-                                                val isGif = imageSource.contains("tenor", ignoreCase = true) ||
-                                                    imageSource.endsWith(".gif", ignoreCase = true) ||
+                                                val previewSource = attachment.thumbUrl.ifEmpty {
+                                                    fullImageSource
+                                                }
+                                                val isGif = fullImageSource.contains("tenor", ignoreCase = true) ||
+                                                    fullImageSource.endsWith(".gif", ignoreCase = true) ||
                                                     attachment.type == "giphy"
-                                                if (imageSource.isNotEmpty()) {
+                                                if (previewSource.isNotEmpty()) {
+                                                    val ctx = LocalPlatformContext.current
+                                                    val req = remember(previewSource, ctx) {
+                                                        wdwImageRequest(ctx, previewSource, 480, 480, Scale.FIT, "threadMedia480")
+                                                    }
                                                     Box {
                                                         AsyncImage(
-                                                            model = imageSource,
+                                                            model = req,
                                                             contentDescription = if (isGif) "GIF" else "Attached Image",
                                                             modifier = Modifier
                                                                 .widthIn(max = 220.dp)
                                                                 .heightIn(max = 180.dp)
                                                                 .clip(RoundedCornerShape(8.dp))
-                                                                .clickable { threadLightboxUrl = imageSource },
+                                                                .clickable { threadLightboxUrl = fullImageSource },
                                                             contentScale = ContentScale.Fit
                                                         )
                                                         if (isGif) {
@@ -5024,7 +5254,7 @@ fun ThreadPanel(
                                                                 modifier = Modifier
                                                                     .align(Alignment.BottomEnd)
                                                                     .padding(4.dp)
-                                                                    .clickable { threadLightboxUrl = imageSource }
+                                                                    .clickable { threadLightboxUrl = fullImageSource }
                                                             ) {
                                                                 Text(
                                                                     "GIF ▶",
@@ -5066,11 +5296,18 @@ fun ThreadPanel(
                                     }
                                 }
                             }
-                            Text(
+                            val replyFormattedTime = remember(
+                                reply.createdAt,
+                                threadFlags.chatTimestamps,
+                                todayDateKey
+                            ) {
                                 formatMessageTime(
                                     reply.createdAt,
                                     smartTimestamp = threadFlags.chatTimestamps
-                                ),
+                                )
+                            }
+                            Text(
+                                replyFormattedTime,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                                 fontSize = 9.sp,
                                 modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
@@ -5078,6 +5315,7 @@ fun ThreadPanel(
                         }
                     }
                 }
+            }
             }
 
             // Reply input
@@ -5093,7 +5331,7 @@ fun ThreadPanel(
 
             // Override LocalAi for thread scope so smart reply chips target the thread
             val baseAi = LocalAi.current
-            val threadAi = remember(threadSmartReplies, onSendSmartReply, onClearSmartReplies) {
+            val threadAi = remember(baseAi, threadSmartReplies, onSendSmartReply, onClearSmartReplies) {
                 baseAi.copy(
                     smartReplies = threadSmartReplies,
                     onSendSmartReply = onSendSmartReply,
@@ -5259,8 +5497,13 @@ fun GifSearchPanel(
                                                 onGifSelected(fullUrl, title)
                                             }
                                     ) {
+                                        val ctx = LocalPlatformContext.current
+                                        val gifThumbUrl = gifResults[idx].first
+                                        val req = remember(gifThumbUrl, ctx) {
+                                            wdwImageRequest(ctx, gifThumbUrl, 240, 240, Scale.FILL, "gifGrid240")
+                                        }
                                         AsyncImage(
-                                            model = gifResults[idx].first,
+                                            model = req,
                                             contentDescription = gifResults[idx].third,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop
@@ -5418,8 +5661,12 @@ fun UserProfilePopover(
                         contentAlignment = Alignment.Center
                     ) {
                         if (profileImage.isNotEmpty()) {
+                            val ctx = LocalPlatformContext.current
+                            val req = remember(profileImage, ctx) {
+                                wdwImageRequest(ctx, profileImage, 240, 240, Scale.FILL, "avatar240")
+                            }
                             AsyncImage(
-                                model = profileImage,
+                                model = req,
                                 contentDescription = "$userName avatar",
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
@@ -5829,8 +6076,12 @@ fun ImageLightboxDialog(
                 .clickable { onDismiss() },
             contentAlignment = Alignment.Center
         ) {
+            val ctx = LocalPlatformContext.current
+            val lightboxReq = remember(imageUrl, ctx) {
+                wdwImageRequest(ctx, imageUrl, 1400, 1400, Scale.FIT, "chatLightbox1400")
+            }
             AsyncImage(
-                model = imageUrl,
+                model = lightboxReq,
                 contentDescription = "Full-size image",
                 modifier = Modifier
                     .fillMaxWidth(0.9f)
@@ -5869,8 +6120,9 @@ fun ForwardMessageDialog(
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    val filteredChannels = channels.filter {
-        it.name.contains(searchQuery, ignoreCase = true)
+    val filteredChannels = remember(channels, searchQuery) {
+        if (searchQuery.isBlank()) channels
+        else channels.filter { it.name.contains(searchQuery, ignoreCase = true) }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -5936,8 +6188,12 @@ fun ForwardMessageDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (channel.image.isNotEmpty()) {
+                                    val ctx = LocalPlatformContext.current
+                                    val req = remember(channel.image, ctx) {
+                                        wdwImageRequest(ctx, channel.image, 128, 128, Scale.FILL, "avatar128")
+                                    }
                                     AsyncImage(
-                                        model = channel.image,
+                                        model = req,
                                         contentDescription = channel.name,
                                         modifier = Modifier.size(32.dp).clip(
                                             CircleShape
@@ -6021,8 +6277,12 @@ fun ChannelInfoPanel(
                     ) {
                         Box {
                             if (member.userImage.isNotEmpty()) {
+                                val ctx = LocalPlatformContext.current
+                                val req = remember(member.userImage, ctx) {
+                                    wdwImageRequest(ctx, member.userImage, 128, 128, Scale.FILL, "avatar128")
+                                }
                                 AsyncImage(
-                                    model = member.userImage,
+                                    model = req,
                                     contentDescription = member.userName,
                                     modifier = Modifier.size(28.dp).clip(CircleShape),
                                     contentScale = ContentScale.Crop
@@ -6154,8 +6414,12 @@ private fun BlockedUsersSection(
                         contentAlignment = Alignment.Center
                     ) {
                         if (user.image.isNotEmpty()) {
+                            val ctx = LocalPlatformContext.current
+                            val req = remember(user.image, ctx) {
+                                wdwImageRequest(ctx, user.image, 128, 128, Scale.FILL, "avatar128")
+                            }
                             AsyncImage(
-                                model = user.image,
+                                model = req,
                                 contentDescription = "${user.name} avatar",
                                 modifier = Modifier
                                     .fillMaxSize()

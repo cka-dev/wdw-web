@@ -1,6 +1,6 @@
 package net.winedownwednesday.web.composables
 
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import net.winedownwednesday.web.data.models.FeatureFlags
 
 /**
@@ -15,4 +15,4 @@ import net.winedownwednesday.web.data.models.FeatureFlags
  * if (flags.deleteDmConversations) { /* show feature */ }
  * ```
  */
-val LocalFeatureFlags = staticCompositionLocalOf { FeatureFlags() }
+val LocalFeatureFlags = compositionLocalOf { FeatureFlags() }

@@ -24,6 +24,7 @@ import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
 import net.winedownwednesday.web.data.models.AuthenticationResponse
+import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.BlogPostsResponse
 import net.winedownwednesday.web.data.models.ChangePasswordRequest
 import net.winedownwednesday.web.data.models.EmailPasswordRequest
@@ -86,6 +87,54 @@ private external fun jsGetCachedAppCheckToken(): JsString
 )
 private external fun jsIsAppCheckSettled(): Boolean
 
+@JsFun(
+    """() => {
+    try {
+        const p = window.__wdwEarlyInitialDataPromise;
+        if (!p) return null;
+        window.__wdwEarlyInitialDataPromise = null;
+        return p;
+    } catch (_) { return null; }
+}"""
+)
+private external fun jsConsumeEarlyInitialDataPromise(): kotlin.js.Promise<JsAny?>?
+
+@JsFun("(obj) => (obj && typeof obj.status === 'number') ? obj.status : 0")
+private external fun jsEarlyStatus(obj: JsAny): Int
+
+@JsFun("(obj) => (obj && typeof obj.text === 'string') ? obj.text : ''")
+private external fun jsEarlyText(obj: JsAny): JsString
+
+@JsFun("(obj) => (obj && typeof obj.etag === 'string') ? obj.etag : ''")
+private external fun jsEarlyEtag(obj: JsAny): JsString
+
+@JsFun("(obj) => Boolean(obj && obj.failed === true)")
+private external fun jsEarlyFailed(obj: JsAny): Boolean
+
+@JsFun("(obj) => Boolean(obj && obj.nonJson === true)")
+private external fun jsEarlyNonJson(obj: JsAny): Boolean
+
+internal fun shouldConsumeEarlyInitialData(useCompact: Boolean): Boolean = useCompact
+
+internal fun shouldAcceptEarly304(ifNoneMatch: String?): Boolean = !ifNoneMatch.isNullOrBlank()
+
+sealed class InitialDataFetchResult {
+    data class Fresh(
+        val data: InitialDataResponse,
+        val rawJson: String,
+        val etag: String?,
+    ) : InitialDataFetchResult()
+
+    data class NotModified(val etag: String?) : InitialDataFetchResult()
+    data object Failed : InitialDataFetchResult()
+}
+
+sealed class ProfileFetchResult {
+    data class Found(val profile: UserProfileData) : ProfileFetchResult()
+    data object NotFound : ProfileFetchResult()
+    data object NetworkError : ProfileFetchResult()
+}
+
 class RemoteDataSource (
     private val client: HttpClient
 ): ApiService {
@@ -128,30 +177,82 @@ class RemoteDataSource (
     }
 
     /**
-     * Returns the cached App Check token. If the token isn't
-     * available yet (initFirebase still in progress), polls
-     * with short delays for up to ~2 s, exiting immediately
-     * once App Check initialization settles (success or failure).
-     *
-     * We cannot use Promise.await() here because the WASM
-     * compiler crashes on it.  Polling + coroutine delay
-     * yields the event loop so the JS-side token fetch can
-     * complete.
+     * Synchronously returns the cached App Check token (0 ms wait).
+     * Used on public GET endpoints so initial content loads never stall
+     * behind reCAPTCHA Enterprise initialization.
+     */
+    private fun cachedAppCheckTokenOrNull(): String? {
+        return jsGetCachedAppCheckToken().toString().takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Returns the cached App Check token for authenticated/mutation endpoints.
+     * Waits via the JS bridge promise (capped at 800 ms, 0 polling) if App Check
+     * is still initializing.
      */
     private suspend fun appCheckToken(): String? {
-        // Fast path — token already cached or App Check already settled
-        val immediate = jsGetCachedAppCheckToken().toString()
-        if (immediate.isNotEmpty()) return immediate
+        val immediate = cachedAppCheckTokenOrNull()
+        if (immediate != null) return immediate
         if (jsIsAppCheckSettled()) return null
 
-        // Slow path — wait for initFirebase App Check to settle
-        repeat(10) {
-            kotlinx.coroutines.delay(200)
-            val t = jsGetCachedAppCheckToken().toString()
-            if (t.isNotEmpty()) return t
-            if (jsIsAppCheckSettled()) return null
+        try {
+            FirebaseBridge.whenAppCheckSettled(800).await<JsAny?>()
+        } catch (_: Exception) {
+            // Fall through to cached read
         }
-        return null
+        return cachedAppCheckTokenOrNull()
+    }
+
+    /**
+     * Performs a public GET request, preferring same-origin `/api/...` on
+     * production Firebase Hosting (zero CORS preflight + CDN edge cache) and
+     * transparently falling back to [fallbackUrl] if the rewrite is absent or
+     * returns non-JSON (e.g., before Hosting rules deploy).
+     */
+    private suspend fun getPublicJsonWithFallback(
+        sameOriginPath: String,
+        fallbackUrl: String,
+        ifNoneMatch: String? = null,
+        queryParams: Map<String, String> = emptyMap(),
+        skipSameOrigin: Boolean = false,
+    ): HttpResponse? {
+        val act = cachedAppCheckTokenOrNull()
+        if (!skipSameOrigin && CloudFunctionUrls.useSameOriginPublicApi()) {
+            try {
+                val resp = client.get(sameOriginPath) {
+                    if (queryParams.isNotEmpty()) {
+                        url {
+                            queryParams.forEach { (k, v) -> parameters.append(k, v) }
+                        }
+                    }
+                    act?.let { header(APP_CHECK_HEADER, it) }
+                    if (!ifNoneMatch.isNullOrBlank()) {
+                        header(HttpHeaders.IfNoneMatch, ifNoneMatch)
+                    }
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                }
+                if (resp.status == HttpStatusCode.NotModified) return resp
+                val ct = resp.headers[HttpHeaders.ContentType].orEmpty().lowercase()
+                if (resp.status.isSuccess() && ct.contains("application/json")) {
+                    return resp
+                }
+            } catch (_: Exception) {
+                // Fall through to direct Cloud Functions URL
+            }
+        }
+        val resp = client.get(fallbackUrl) {
+            if (queryParams.isNotEmpty()) {
+                url {
+                    queryParams.forEach { (k, v) -> parameters.append(k, v) }
+                }
+            }
+            act?.let { header(APP_CHECK_HEADER, it) }
+            if (!ifNoneMatch.isNullOrBlank()) {
+                header(HttpHeaders.IfNoneMatch, ifNoneMatch)
+            }
+            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+        }
+        return resp
     }
 
     companion object {
@@ -160,30 +261,102 @@ class RemoteDataSource (
             "X-Firebase-AppCheck"
     }
 
-    override suspend fun fetchInitialData(): InitialDataResponse? {
-        return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getInitialData"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
+    /**
+     * Fetches `/getInitialData` with optional `If-None-Match` ETag support and
+     * consumes any speculative early fetch kicked off by `index.html` during
+     * Wasm download.
+     */
+    suspend fun fetchInitialDataConditional(
+        ifNoneMatch: String? = null,
+        useCompact: Boolean = true,
+    ): InitialDataFetchResult {
+        var skipSameOriginRetry = false
+        // Fast path: consume speculative compact fetch started in index.html <head>
+        // only when caller also requested compact mode.
+        if (shouldConsumeEarlyInitialData(useCompact)) {
+            try {
+                val earlyPromise = jsConsumeEarlyInitialDataPromise()
+                if (earlyPromise != null) {
+                    val earlyResult = earlyPromise.await<JsAny?>()
+                    if (earlyResult != null) {
+                        val status = jsEarlyStatus(earlyResult)
+                        val etag = jsEarlyEtag(earlyResult).toString().takeIf { it.isNotBlank() }
+                        val failed = jsEarlyFailed(earlyResult)
+                        val nonJson = jsEarlyNonJson(earlyResult)
+                        if (status == 304) {
+                            // Reject early 304 when caller has no cached payload/ETag
+                            // (prevents blank-app 304 loop from orphaned localStorage ETag).
+                            if (shouldAcceptEarly304(ifNoneMatch)) {
+                                return InitialDataFetchResult.NotModified(etag ?: ifNoneMatch)
+                            }
+                        } else if (!failed && status in 200..299) {
+                            val raw = jsEarlyText(earlyResult).toString()
+                            if (raw.isNotBlank()) {
+                                val parsed = JsonInstanceProvider.json
+                                    .decodeFromString<InitialDataResponse>(raw)
+                                return InitialDataFetchResult.Fresh(parsed, raw, etag)
+                            }
+                        } else if (failed) {
+                            if (status == 404 || nonJson) {
+                                // Same-origin /api rewrite absent or served SPA HTML;
+                                // skip re-requesting /api/initialData and fall back directly.
+                                skipSameOriginRetry = true
+                            } else {
+                                // Early fetch already failed against /api/initialData;
+                                // avoid firing a duplicate request to the same failing endpoint.
+                                return InitialDataFetchResult.Failed
+                            }
+                        }
+                    }
                 }
-            }.body()
+            } catch (_: Exception) {
+                // Fall through to standard Ktor request
+            }
+        }
+
+        return try {
+            val query = if (useCompact) "?platform=web&compact=1" else "?platform=web"
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = "${CloudFunctionUrls.API_INITIAL_DATA}$query",
+                fallbackUrl = "$SERVER_URL/getInitialData$query",
+                ifNoneMatch = ifNoneMatch,
+                skipSameOrigin = skipSameOriginRetry,
+            ) ?: return InitialDataFetchResult.Failed
+
+            val respEtag = response.headers[HttpHeaders.ETag]?.takeIf { it.isNotBlank() }
+            if (response.status == HttpStatusCode.NotModified) {
+                return if (shouldAcceptEarly304(ifNoneMatch)) {
+                    InitialDataFetchResult.NotModified(respEtag ?: ifNoneMatch)
+                } else {
+                    InitialDataFetchResult.Failed
+                }
+            }
+            if (!response.status.isSuccess()) {
+                return InitialDataFetchResult.Failed
+            }
+            val raw = response.bodyAsText()
+            val parsed = JsonInstanceProvider.json.decodeFromString<InitialDataResponse>(raw)
+            InitialDataFetchResult.Fresh(parsed, raw, respEtag)
         } catch (e: Exception) {
             logError("fetchInitialData", e)
-            null
+            InitialDataFetchResult.Failed
+        }
+    }
+
+    override suspend fun fetchInitialData(): InitialDataResponse? {
+        return when (val result = fetchInitialDataConditional()) {
+            is InitialDataFetchResult.Fresh -> result.data
+            else -> null
         }
     }
 
     override suspend fun fetchEpisodes(): List<Episode>? {
         return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getEpisodes"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_EPISODES,
+                fallbackUrl = "$SERVER_URL/getEpisodes",
+            ) ?: return null
+            if (response.status.isSuccess()) response.body() else null
         } catch (e: Exception) {
             logError("fetchEpisodes", e)
             null
@@ -192,28 +365,38 @@ class RemoteDataSource (
 
     override suspend fun fetchBlogPosts(): BlogPostsResponse? {
         return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getBlogPosts"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = "${CloudFunctionUrls.API_BLOG_POSTS}?summaryOnly=1",
+                fallbackUrl = "$SERVER_URL/getBlogPosts?summaryOnly=1",
+            ) ?: return null
+            if (response.status.isSuccess()) response.body() else null
         } catch (e: Exception) {
             logError("fetchBlogPosts", e)
             null
         }
     }
 
+    override suspend fun fetchBlogPost(id: String): BlogPost? {
+        return try {
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_BLOG_POST,
+                fallbackUrl = "$SERVER_URL/getBlogPost",
+                queryParams = mapOf("id" to id),
+            ) ?: return null
+            if (response.status.isSuccess()) response.body() else null
+        } catch (e: Exception) {
+            logError("fetchBlogPost", e)
+            null
+        }
+    }
+
     override suspend fun fetchAboutItems(): List<AboutItem> {
         return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getAboutItems"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_ABOUT_ITEMS,
+                fallbackUrl = "$SERVER_URL/getAboutItems",
+            ) ?: return listOf()
+            if (response.status.isSuccess()) response.body() else listOf()
         } catch (e: Exception) {
             logError("fetchAboutItems", e)
             listOf()
@@ -222,13 +405,11 @@ class RemoteDataSource (
 
     override suspend fun fetchWines(): List<Wine>? {
         return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getWines"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_WINES,
+                fallbackUrl = "$SERVER_URL/getWines",
+            ) ?: return null
+            if (response.status.isSuccess()) response.body() else null
         } catch (e: Exception) {
             logError("fetchWines", e)
             null
@@ -237,13 +418,11 @@ class RemoteDataSource (
 
     override suspend fun fetchFeaturedWines(): FeaturedWinesResponse? {
         return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getFeaturedWines"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_FEATURED_WINES,
+                fallbackUrl = "$SERVER_URL/getFeaturedWines",
+            ) ?: return null
+            if (response.status.isSuccess()) response.body() else null
         } catch (e: Exception) {
             logError("fetchFeaturedWines", e)
             null
@@ -252,28 +431,24 @@ class RemoteDataSource (
 
     override suspend fun fetchMembers(): List<Member>? {
         try {
-            val act = appCheckToken()
-            return client.get("$SERVER_URL/getMembers"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_MEMBERS,
+                fallbackUrl = "$SERVER_URL/getMembers",
+            ) ?: return null
+            if (response.status.isSuccess()) return response.body()
         } catch (e: Exception) {
             logError("fetchMembers", e)
         }
-        return listOf()
+        return null
     }
 
     override suspend fun fetchEvents(): List<Event>? {
         return try {
-            val act = appCheckToken()
-            client.get("$SERVER_URL/getEvents"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }.body()
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_EVENTS,
+                fallbackUrl = "$SERVER_URL/getEvents",
+            ) ?: return null
+            if (response.status.isSuccess()) response.body() else null
         } catch (e: Exception) {
             logError("fetchEvents", e)
             null
@@ -282,13 +457,10 @@ class RemoteDataSource (
 
     override suspend fun fetchMemberSpotlight(): List<Member> {
         return try {
-            val act = appCheckToken()
-            val response = client.get("$SERVER_URL/getMemberSpotlight"){
-                act?.let { header(APP_CHECK_HEADER, it) }
-                headers {
-                    append(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            }
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = CloudFunctionUrls.API_MEMBER_SPOTLIGHT,
+                fallbackUrl = "$SERVER_URL/getMemberSpotlight",
+            ) ?: return emptyList()
             val bodyText = response.bodyAsText()
             val json = JsonInstanceProvider.json
             // Try parsing as array first (v2), fallback to single object (legacy)
@@ -385,7 +557,7 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun fetchUserProfile(userEmail: String): UserProfileData? {
+    suspend fun fetchUserProfileResult(userEmail: String): ProfileFetchResult {
         return try {
             val act = appCheckToken()
             val idToken = validIdToken()
@@ -406,20 +578,29 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 val jsonString = response.bodyAsText().trim()
                 if (jsonString.isEmpty() || jsonString == "null") {
-                    return null
+                    return ProfileFetchResult.NotFound
                 }
                 try {
-                    JsonInstanceProvider.json.decodeFromString<UserProfileData>(jsonString)
+                    val profile = JsonInstanceProvider.json
+                        .decodeFromString<UserProfileData>(jsonString)
+                    ProfileFetchResult.Found(profile)
                 } catch (parseError: Exception) {
                     logError("fetchUserProfile", parseError)
-                    null
+                    ProfileFetchResult.NetworkError
                 }
             } else {
-                null
+                ProfileFetchResult.NetworkError
             }
         } catch (e: Exception) {
             logError("fetchUserProfile", e)
-            null
+            ProfileFetchResult.NetworkError
+        }
+    }
+
+    override suspend fun fetchUserProfile(userEmail: String): UserProfileData? {
+        return when (val res = fetchUserProfileResult(userEmail)) {
+            is ProfileFetchResult.Found -> res.profile
+            else -> null
         }
     }
 
@@ -881,10 +1062,11 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun getBlockedUsers(): List<String> {
+    override suspend fun getBlockedUsers(): ApiResult<List<String>> {
         return try {
             val act = appCheckToken()
-            val idToken = validIdToken() ?: return emptyList()
+            val idToken = validIdToken()
+                ?: return ApiResult.Error("Please sign in to load blocked users.")
             val response: HttpResponse = client.get(
                 "https://getblockedusers-iktff5ztia-uc.a.run.app"
             ) {
@@ -892,19 +1074,20 @@ class RemoteDataSource (
                 header(HttpHeaders.Authorization, "Bearer $idToken")
             }
             if (response.status.isSuccess()) {
-                val body = response.body<kotlinx.serialization.json.JsonObject>()
+                val body = response.body<JsonObject>()
                 // Prefer blockedUserIds (Stream IDs) for client-side matching
-                val arr = body["blockedUserIds"] as? kotlinx.serialization.json.JsonArray
-                    ?: body["blockedEmails"] as? kotlinx.serialization.json.JsonArray
-                arr?.mapNotNull {
-                    (it as? kotlinx.serialization.json.JsonPrimitive)?.content
+                val arr = body["blockedUserIds"] as? JsonArray
+                    ?: body["blockedEmails"] as? JsonArray
+                val ids = arr?.mapNotNull {
+                    (it as? JsonPrimitive)?.content
                 } ?: emptyList()
+                ApiResult.Success(ids)
             } else {
-                emptyList()
+                ApiResult.Error("Failed to fetch blocked users (${response.status.value})")
             }
         } catch (e: Exception) {
             logError("getBlockedUsers", e)
-            emptyList()
+            ApiResult.Error("Network error while fetching blocked users")
         }
     }
 
@@ -942,12 +1125,10 @@ class RemoteDataSource (
     override suspend fun getWineReviews(wineId: Long):
             net.winedownwednesday.web.data.models.WineReviewsResponse? {
         return try {
-            val act = appCheckToken()
-            val response: HttpResponse = client.get(
-                "$SERVER_URL/getWineReviews?wineId=$wineId"
-            ) {
-                act?.let { header(APP_CHECK_HEADER, it) }
-            }
+            val response = getPublicJsonWithFallback(
+                sameOriginPath = "${CloudFunctionUrls.API_WINE_REVIEWS}?wineId=$wineId",
+                fallbackUrl = "$SERVER_URL/getWineReviews?wineId=$wineId",
+            ) ?: return null
             if (response.status.isSuccess()) {
                 response.body()
             } else null

@@ -5,8 +5,10 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 
+internal val NON_DIGIT_REGEX = Regex("[^0-9]")
+
 fun formatPhoneNumber(phoneNumber: String): String {
-    val trimmed = phoneNumber.replace(Regex("[^0-9]"), "").take(10)
+    val trimmed = phoneNumber.replace(NON_DIGIT_REGEX, "").take(10)
     val builder = StringBuilder()
     if (trimmed.isNotEmpty()) {
         builder.append("(")

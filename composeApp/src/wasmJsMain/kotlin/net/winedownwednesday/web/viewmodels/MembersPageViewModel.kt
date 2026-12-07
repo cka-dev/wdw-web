@@ -3,8 +3,11 @@ package net.winedownwednesday.web.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.MemberSection
@@ -25,6 +28,15 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
 
     private val _allMemberSections = MutableStateFlow<List<MemberSection>>(emptyList())
     val allMemberSections = _allMemberSections.asStateFlow()
+
+    val isLoading: StateFlow<Boolean> = combine(
+        _allMemberSections,
+        repository.initialLoadComplete,
+    ) { sections, initialDone ->
+        sections.isEmpty() && !initialDone
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val lastError: StateFlow<String?> = repository.lastError
 
     private val _selectedMember = MutableStateFlow<Member?>(null)
     val selectedMember = _selectedMember.asStateFlow()

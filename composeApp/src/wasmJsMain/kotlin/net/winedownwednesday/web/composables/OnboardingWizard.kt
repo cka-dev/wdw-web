@@ -62,6 +62,8 @@ enum class OnboardingStep {
     COMPLETE
 }
 
+private val ONBOARDING_NUMERIC_REGEX = Regex("[^0-9]")
+
 @Composable
 fun OnboardingWizard(
     profile: UserProfileData?,
@@ -74,7 +76,7 @@ fun OnboardingWizard(
     var isSavingProfile by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     
-    val numericRegex = Regex("[^0-9]")
+    val numericRegex = ONBOARDING_NUMERIC_REGEX
     // No 'profile' key — prevents a server-side profile refresh
     // (e.g. refreshVerificationStatus) from resetting fields the
     // user has already typed in.

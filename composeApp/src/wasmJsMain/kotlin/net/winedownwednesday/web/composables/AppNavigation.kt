@@ -26,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -58,16 +59,24 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
+import coil3.SingletonImageLoader
+import coil3.compose.LocalPlatformContext
+import coil3.size.Scale
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
+import kotlin.time.Clock
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
+import net.winedownwednesday.web.data.network.NetworkMonitor
 import kotlinx.serialization.modules.subclass
 import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.loadThemePreference
 import net.winedownwednesday.web.saveThemePreference
 import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.utils.toEventLocalDate
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
@@ -188,15 +197,44 @@ fun AppNavigation(
         routeFromHash(window.location.hash)
     )
 
-    // Convenience navigate helpers
+    // Convenience navigate helpers — dedupe top-level route pushes so the
+    // Nav3 back stack never grows unboundedly on repeated tab clicks.
     fun navigateTo(route: Route) {
-        if (backStack.lastOrNull() != route) {
-            backStack.add(route)
+        if (backStack.lastOrNull() == route) return
+        val existingIdx = backStack.indexOf(route)
+        if (existingIdx >= 0) {
+            backStack.removeAt(existingIdx)
         }
+        backStack.add(route)
     }
     fun replaceTop(route: Route) {
-        if (backStack.isEmpty()) backStack.add(route)
-        else backStack[backStack.lastIndex] = route
+        if (backStack.isEmpty()) {
+            backStack.add(route)
+            return
+        }
+        // Remove any earlier duplicate of `route` underneath the top entry so
+        // Nav3's rememberSaveableStateHolderNavEntryDecorator never collides
+        // on duplicate NavKey instances, while keeping backStack non-empty.
+        for (i in backStack.lastIndex - 1 downTo 0) {
+            if (backStack[i] == route) {
+                backStack.removeAt(i)
+            }
+        }
+        if (backStack.last() != route) {
+            backStack[backStack.lastIndex] = route
+        }
+    }
+    fun resetToHome() {
+        if (backStack.isEmpty()) {
+            backStack.add(Route.Home)
+            return
+        }
+        while (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+        if (backStack[0] != Route.Home) {
+            backStack[0] = Route.Home
+        }
     }
 
     // --- Auth state -------------------------------------------------------
@@ -207,16 +245,23 @@ fun AppNavigation(
     val userProfileData by authViewModel.profileData.collectAsState()
 
     val isFetchingProfile by authViewModel.isFetchingProfile.collectAsState()
+    val profileFetchFailed by authViewModel.profileFetchFailed.collectAsState()
+
+    val isOnline by NetworkMonitor.isOnline.collectAsState()
+    val isRefreshingData by appRepository.isRefreshing.collectAsState()
+    val hasLoadedInitialData by appRepository.hasLoadedInitialData.collectAsState()
+    val repoLastError by appRepository.lastError.collectAsState()
 
     // Treat a user as "new" if:
     //   (a) profile loaded but onboarding is not complete, OR
-    //   (b) profile fetch finished and no profile doc exists
-    //       (brand-new user who just registered).
-    // While the profile is still loading we default to false
-    // to avoid a wizard flash on page load.
+    //   (b) profile fetch finished cleanly (not offline/network error) and no
+    //       profile doc exists (brand-new user who just registered).
+    // While fetching or offline-failed, default to false so returning users
+    // are never forced into OnboardingWizard due to a transient outage.
     val isNewUser = when {
         isFetchingProfile -> false
-        userProfileData == null -> isLoggedIn   // no doc = new
+        profileFetchFailed -> false
+        userProfileData == null -> isLoggedIn   // confirmed missing doc = new
         else -> userProfileData?.isOnboardingComplete != true
     }
 
@@ -247,10 +292,7 @@ fun AppNavigation(
 
     val performLogout: () -> Unit = {
         scope.launch {
-            val top = backStack.lastOrNull() as? Route
-            if (top == Route.Profile || top == Route.Settings || top == Route.Messaging) {
-                replaceTop(Route.Home)
-            }
+            resetToHome()
             clearPerUserCaches()
             messagingViewModel.disconnectAndAwait()
             authViewModel.logout()
@@ -263,6 +305,14 @@ fun AppNavigation(
             authViewModel.requestNotificationPermissionAndGetToken()
             replaceTop(Route.Profile)
         } else if (isAuthReady && !isLoggedIn) {
+            // Strip any stale auth-gated routes below the top entry so pressing
+            // Back after an external sign-out/revocation never reveals them.
+            for (i in backStack.lastIndex - 1 downTo 0) {
+                val r = backStack[i] as? Route
+                if (r == Route.Profile || r == Route.Settings || r == Route.Messaging) {
+                    backStack.removeAt(i)
+                }
+            }
             clearPerUserCaches()
             messagingViewModel.disconnect()
         }
@@ -401,11 +451,59 @@ fun AppNavigation(
             )
         }
 
+        // ── Above-the-fold Coil image prefetch ───────────
+        // Warm the Coil memory cache for the top carousel/hero cards once
+        // initialData hydrates (or upon reconnect after an offline boot) so
+        // carousel slides and tab switches render instantly.
+        val platformContext = LocalPlatformContext.current
+        LaunchedEffect(hasLoadedInitialData, isOnline) {
+            if (!hasLoadedInitialData || !isOnline) return@LaunchedEffect
+            val imageLoader = SingletonImageLoader.get(platformContext)
+            val today = Clock.System.now()
+                .toLocalDateTime(TimeZone.currentSystemDefault()).date
+            appRepository.events.value
+                .orEmpty()
+                .filter { ev ->
+                    val d = ev.date.toEventLocalDate() ?: return@filter false
+                    d >= today
+                }
+                .sortedBy { it.date.toEventLocalDate() }
+                .take(2)
+                .forEach { ev ->
+                    val url = ev.imageUrl.trim()
+                    if (url.isNotEmpty()) {
+                        imageLoader.enqueue(
+                            wdwImageRequest(platformContext, url, 800, 450, Scale.FILL, "card800x450")
+                        )
+                    }
+                }
+            appRepository.featuredWinesResponse.value
+                ?.wines
+                .orEmpty()
+                .take(2)
+                .forEach { w ->
+                    val url = w.imageUrl?.trim().orEmpty()
+                    if (url.isNotEmpty()) {
+                        imageLoader.enqueue(
+                            wdwImageRequest(platformContext, url, 800, 450, Scale.FILL, "wine800x450")
+                        )
+                    }
+                }
+            appRepository.memberSpotlight.value
+                .take(1)
+                .forEach { m ->
+                    val url = m.profilePictureUrl.trim()
+                    if (url.isNotEmpty()) {
+                        imageLoader.enqueue(
+                            wdwImageRequest(platformContext, url, 600, 450, Scale.FILL, "spotlight600")
+                        )
+                    }
+                }
+        }
+
         // ── Event Promo dialog ───────────────────────────
         // Priority: WhatsNew > PasskeyPromo > EventPromo
         val eventPromo by appRepository.eventPromo.collectAsState()
-        val events by appRepository.events.collectAsState()
-        val profileData by authViewModel.profileData.collectAsState()
         var showEventPromo by remember { mutableStateOf(false) }
 
         LaunchedEffect(
@@ -414,7 +512,7 @@ fun AppNavigation(
             showWhatsNew,
             showPasskeyPromo,
             isLoggedIn,
-            profileData,
+            userProfileData,
         ) {
             val promo = eventPromo
             val isPasskeyActive = featureFlags.autoPasskeyPrompt &&
@@ -435,9 +533,9 @@ fun AppNavigation(
                     onRsvp = {
                         showEventPromo = false
                         navigateTo(Route.Events)
-                        // Select the promoted event (or queue
-                        // it for selection when events load)
-                        val matchingEvent = events?.find {
+                        // Read current snapshot on click instead of collecting
+                        // appRepository.events at root composition scope.
+                        val matchingEvent = appRepository.events.value?.find {
                             it.id == promo.eventId
                         }
                         if (matchingEvent != null) {
@@ -448,6 +546,25 @@ fun AppNavigation(
                     },
                     onDismiss = { showEventPromo = false },
                 )
+            }
+        }
+
+        val isOverlayBlockingPlayer by remember(
+            showWhatsNew,
+            featureFlags.autoPasskeyPrompt,
+            showPasskeyPromo,
+            isLoggedIn,
+            showEventPromo,
+            sizeInfo.useCompactNav,
+        ) {
+            derivedStateOf {
+                showWhatsNew ||
+                    (featureFlags.autoPasskeyPrompt && showPasskeyPromo && isLoggedIn) ||
+                    showEventPromo ||
+                    (sizeInfo.useCompactNav && (
+                        drawerState.currentValue != DrawerValue.Closed ||
+                            drawerState.targetValue != DrawerValue.Closed
+                        ))
             }
         }
 
@@ -472,8 +589,62 @@ fun AppNavigation(
                         }
                     )
 
+                     // ── Subtle background revalidation hairline indicator ──
+                    if (isRefreshingData && hasLoadedInitialData) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp),
+                            color = Color(0xFFFF7F33),
+                            trackColor = Color.Transparent,
+                        )
+                    }
+
+                     // ── Offline / connectivity status strip (non-blocking) ──
+                    if (!isOnline) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF2B1F16))
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (hasLoadedInitialData) {
+                                    "You're offline · Showing saved content"
+                                } else {
+                                    "You're offline · Reconnect to load latest content"
+                                },
+                                color = Color(0xFFFFC18A),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    } else if (repoLastError != null && !hasLoadedInitialData) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF3A1C1C))
+                                .clickable {
+                                    scope.launch { appRepository.refreshAll() }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${repoLastError}  Tap to retry",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
                      // ── Onboarding enforcement banner ──
-                    if (featureFlags.onboardingEnforcement && isLoggedIn) {
+                    if (featureFlags.onboardingEnforcement && isLoggedIn &&
+                        !isFetchingProfile && !profileFetchFailed
+                    ) {
                         val profileComplete =
                             userProfileData?.isOnboardingComplete == true
                         if (!profileComplete) {
@@ -547,7 +718,8 @@ fun AppNavigation(
                                 entry<Route.Podcasts>  {
                                     FadeInPage {
                                         PodcastsPage(
-                                            sizeInfo = sizeInfo
+                                            sizeInfo = sizeInfo,
+                                            isObscured = isOverlayBlockingPlayer,
                                         )
                                     }
                                 }
@@ -611,7 +783,14 @@ fun AppNavigation(
                                         }
                                     }
                                 }
-                                entry<Route.Blog>      { FadeInPage { BlogPage(sizeInfo = sizeInfo) } }
+                                entry<Route.Blog>      {
+                                    FadeInPage {
+                                        BlogPage(
+                                            sizeInfo = sizeInfo,
+                                            isLoggedIn = isLoggedIn,
+                                        )
+                                    }
+                                }
                                 entry<Route.Messaging> {
                                     when {
                                         isLoggedIn -> {

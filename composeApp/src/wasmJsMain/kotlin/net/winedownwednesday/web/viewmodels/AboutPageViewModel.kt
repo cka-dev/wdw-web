@@ -3,7 +3,11 @@ package net.winedownwednesday.web.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.winedownwednesday.web.data.AboutItem
 import net.winedownwednesday.web.data.models.AboutSection
@@ -29,6 +33,15 @@ class AboutPageViewModel(
 
     private val _aboutSections = MutableStateFlow<List<AboutSection>>(emptyList())
     val aboutSections = _aboutSections.asStateFlow()
+
+    val isLoading: StateFlow<Boolean> = combine(
+        repository.aboutItems,
+        repository.initialLoadComplete,
+    ) { items, initialDone ->
+        items == null && !initialDone
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val lastError: StateFlow<String?> = repository.lastError
 
     private val _selectedSection = MutableStateFlow<AboutSection?>(null)
     val selectedSection = _selectedSection.asStateFlow()

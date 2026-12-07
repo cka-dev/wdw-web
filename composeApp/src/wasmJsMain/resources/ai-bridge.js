@@ -8,20 +8,105 @@
 window.wdwAiBridge = {
     session: null,
     onDeviceAvailable: null, // cached capability check
+    _sessionPromise: null,
+    _warmupPromises: {},
+    _languageDetector: null,
+    _detectorPromise: null,
+    _translators: new Map(), // LRU Map<pairKey, translator>, capped at _MAX_TRANSLATORS
+    _translatorPromises: {},
+    _MAX_TRANSLATORS: 5,
+
+    // ─── Internal Helpers ──────────────────────────────────────────────────
+
+    _safeDestroy: function(handle) {
+        if (handle && typeof handle.destroy === "function") {
+            try {
+                handle.destroy();
+            } catch (_) {}
+        }
+    },
+
+    _hasUserActivation: function() {
+        try {
+            return typeof navigator !== "undefined" &&
+                !!navigator.userActivation &&
+                navigator.userActivation.isActive === true;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    /**
+     * Triggers a non-blocking model download when Chrome reports "downloadable"
+     * during an active user gesture, without blocking the current request.
+     */
+    _kickOffWarmup: function(key, createFn) {
+        if (this._warmupPromises[key] || !this._hasUserActivation()) return;
+        const p = Promise.resolve()
+            .then(() => createFn())
+            .then((handle) => {
+                // Release warmup handle once download finishes; active sessions
+                // are created on demand when availability() === "available".
+                this._safeDestroy(handle);
+            })
+            .catch(() => {})
+            .finally(() => {
+                if (this._warmupPromises[key] === p) {
+                    delete this._warmupPromises[key];
+                }
+            });
+        this._warmupPromises[key] = p;
+    },
+
+    _isUnspecifiedLang: function(lang) {
+        if (typeof lang !== "string") return true;
+        const norm = lang.trim().toLowerCase();
+        return !norm || norm === "auto" || norm === "unknown" || norm === "und";
+    },
+
+    _normalizePrimarySubtag: function(lang) {
+        if (this._isUnspecifiedLang(lang)) return "";
+        return lang.trim().toLowerCase().replace(/_/g, "-").split("-")[0];
+    },
+
+    /**
+     * Destroys all cached on-device handles (session, detector, translators).
+     */
+    destroy: function() {
+        this._safeDestroy(this.session);
+        this.session = null;
+        this._sessionPromise = null;
+
+        this._safeDestroy(this._languageDetector);
+        this._languageDetector = null;
+        this._detectorPromise = null;
+
+        for (const translator of this._translators.values()) {
+            this._safeDestroy(translator);
+        }
+        this._translators.clear();
+        this._translatorPromises = {};
+    },
 
     // ─── On-Device Capability Detection ────────────────────────────────────
 
     /**
      * Checks if the Chrome Prompt API (Gemini Nano) is available.
-     * Caches the result for the session.
+     * Prefers the modern global `LanguageModel` API and falls back to the
+     * legacy `window.ai.languageModel` namespace.
      * @returns {boolean}
      */
     isOnDeviceAvailable: function() {
         if (this.onDeviceAvailable !== null) return this.onDeviceAvailable;
         try {
-            this.onDeviceAvailable = !!(
-                window.ai && window.ai.languageModel
+            const hasModern = typeof self !== "undefined" &&
+                typeof self.LanguageModel !== "undefined" &&
+                typeof self.LanguageModel.create === "function";
+            const hasLegacy = !!(
+                window.ai && window.ai.languageModel &&
+                typeof window.ai.languageModel.create === "function"
             );
+            this.onDeviceAvailable = hasModern || hasLegacy;
         } catch (e) {
             this.onDeviceAvailable = false;
         }
@@ -31,20 +116,113 @@ window.wdwAiBridge = {
     // ─── Tier 1: On-Device Prompt API ──────────────────────────────────────
 
     /**
-     * Creates or reuses an on-device AI session.
-     * @returns {Promise<object>} The session object.
+     * Creates a fresh on-device LanguageModel handle using the modern global
+     * API only when immediately ready (`availability() === 'available'`),
+     * falling back to legacy when ready (`capabilities().available === 'readily'`).
+     * Never blocks on downloads or marks unavailable on 'downloadable'/'downloading'.
+     * @returns {Promise<object|null>}
+     */
+    _createLanguageModelSession: async function() {
+        const hasModern = typeof self !== "undefined" &&
+            typeof self.LanguageModel !== "undefined" &&
+            typeof self.LanguageModel.create === "function";
+        const hasLegacy = !!(
+            window.ai && window.ai.languageModel &&
+            typeof window.ai.languageModel.create === "function"
+        );
+
+        if (hasModern) {
+            if (typeof self.LanguageModel.availability === "function") {
+                const status = await self.LanguageModel.availability();
+                if (status === "available") {
+                    return await self.LanguageModel.create();
+                }
+                if (status === "downloadable") {
+                    this._kickOffWarmup("languageModel", () => self.LanguageModel.create());
+                    return null;
+                }
+                if (status === "downloading") {
+                    return null;
+                }
+                if (status === "unavailable" && !hasLegacy) {
+                    this.onDeviceAvailable = false;
+                    return null;
+                }
+                if (status !== "unavailable") {
+                    return null;
+                }
+            } else {
+                return await self.LanguageModel.create();
+            }
+        }
+
+        if (hasLegacy) {
+            if (typeof window.ai.languageModel.capabilities === "function") {
+                const caps = await window.ai.languageModel.capabilities();
+                const avail = caps && caps.available;
+                if (avail === "no") {
+                    this.onDeviceAvailable = false;
+                    return null;
+                }
+                if (avail !== "readily") {
+                    if (avail === "after-download") {
+                        this._kickOffWarmup(
+                            "legacyLanguageModel",
+                            () => window.ai.languageModel.create()
+                        );
+                    }
+                    return null;
+                }
+            }
+            return await window.ai.languageModel.create();
+        }
+
+        return null;
+    },
+
+    /**
+     * Creates or reuses an on-device AI session (coalescing concurrent calls).
+     * @returns {Promise<object|null>} The session object.
      */
     _getSession: async function() {
         if (this.session) return this.session;
         if (!this.isOnDeviceAvailable()) return null;
-        try {
-            this.session = await window.ai.languageModel.create();
-            return this.session;
-        } catch (e) {
-            console.warn("AiBridge: Failed to create on-device session:", e);
-            this.onDeviceAvailable = false;
-            return null;
-        }
+        if (this._sessionPromise) return await this._sessionPromise;
+
+        const promise = (async () => {
+            try {
+                const created = await this._createLanguageModelSession();
+                if (!created) return null;
+                if (this.session && this.session !== created) {
+                    this._safeDestroy(this.session);
+                }
+                this.session = created;
+                return this.session;
+            } catch (e) {
+                console.warn("AiBridge: Failed to create on-device session:", e);
+                // Never permanently disable on-device AI on transient / gesture errors
+                if (e && e.name !== "NotAllowedError" && e.name !== "AbortError") {
+                    if (typeof self !== "undefined" &&
+                        typeof self.LanguageModel !== "undefined" &&
+                        typeof self.LanguageModel.availability === "function") {
+                        try {
+                            const status = await self.LanguageModel.availability();
+                            if (status === "unavailable") {
+                                this.onDeviceAvailable = false;
+                            }
+                        } catch (_) {}
+                    }
+                }
+                return null;
+            } finally {
+                if (this._sessionPromise === promise) {
+                    this._sessionPromise = null;
+                }
+            }
+        })();
+
+        this._sessionPromise = promise;
+        return await promise;
     },
 
     /**
@@ -61,27 +239,21 @@ window.wdwAiBridge = {
             if (typeof baseSession.clone === "function") {
                 taskSession = await baseSession.clone();
             } else {
-                taskSession = await window.ai.languageModel.create();
+                taskSession = await this._createLanguageModelSession();
             }
+            if (!taskSession) return null;
             return await taskSession.prompt(prompt);
         } catch (e) {
             console.warn("AiBridge: On-device prompt failed:", e);
             // Reset base session if it was invalidated
-            if (this.session) {
-                try {
-                    if (typeof this.session.destroy === "function") {
-                        this.session.destroy();
-                    }
-                } catch (_) {}
+            if (this.session === baseSession) {
+                this._safeDestroy(this.session);
                 this.session = null;
             }
             return null;
         } finally {
-            if (taskSession && taskSession !== baseSession &&
-                typeof taskSession.destroy === "function") {
-                try {
-                    taskSession.destroy();
-                } catch (_) {}
+            if (taskSession && taskSession !== baseSession) {
+                this._safeDestroy(taskSession);
             }
         }
     },
@@ -142,7 +314,26 @@ window.wdwAiBridge = {
                 "Conversation:\n" + msgContext;
 
             const result = await this._promptOnDevice(prompt);
-            if (result) return result;
+            if (typeof result === "string" && result.trim().length > 0) {
+                const cleaned = result.trim()
+                    .replace(/^```json\s*/i, "")
+                    .replace(/^```\s*/, "")
+                    .replace(/\s*```$/, "")
+                    .trim();
+                try {
+                    const parsed = JSON.parse(cleaned);
+                    if (Array.isArray(parsed)) {
+                        const valid = parsed
+                            .filter(s => typeof s === "string" && s.trim().length > 0)
+                            .map(s => s.trim());
+                        if (valid.length > 0) {
+                            return JSON.stringify(valid.slice(0, 3));
+                        }
+                    }
+                } catch (_) {
+                    // Malformed Tier-1 output — fall through to Tier 2
+                }
+            }
         }
 
         // Tier 2: Fall back to server
@@ -178,7 +369,9 @@ window.wdwAiBridge = {
             const prompt = instr + '\n\nOriginal message:\n"' + text +
                 '"\n\nReturn ONLY the rewritten message, nothing else.';
             const result = await this._promptOnDevice(prompt);
-            if (result) return result;
+            if (typeof result === "string" && result.trim().length > 0) {
+                return result.trim();
+            }
         }
 
         // Tier 2: Fall back to server
@@ -190,56 +383,235 @@ window.wdwAiBridge = {
     // ─── Public API: Translation ───────────────────────────────────────────
 
     /**
+     * Coalesced creation/reuse of the on-device LanguageDetector handle.
+     * Only creates synchronously when availability() === "available".
+     * @returns {Promise<object|null>}
+     */
+    _getLanguageDetector: async function() {
+        if (this._languageDetector) return this._languageDetector;
+        if (this._detectorPromise) return await this._detectorPromise;
+
+        const promise = (async () => {
+            try {
+                let detector = null;
+                if (typeof self !== "undefined" &&
+                    typeof self.LanguageDetector !== "undefined" &&
+                    typeof self.LanguageDetector.create === "function") {
+                    const status = typeof self.LanguageDetector.availability === "function"
+                        ? await self.LanguageDetector.availability()
+                        : "available";
+                    if (status === "available") {
+                        detector = await self.LanguageDetector.create();
+                    } else if (status === "downloadable") {
+                        this._kickOffWarmup(
+                            "languageDetector",
+                            () => self.LanguageDetector.create()
+                        );
+                        return null;
+                    } else {
+                        return null;
+                    }
+                } else if (window.translation &&
+                    typeof window.translation.createLanguageDetector === "function") {
+                    if (typeof window.translation.canDetect === "function") {
+                        const can = await window.translation.canDetect();
+                        if (can !== "readily") return null;
+                    }
+                    detector = await window.translation.createLanguageDetector();
+                }
+
+                if (!detector) return null;
+                if (this._languageDetector && this._languageDetector !== detector) {
+                    this._safeDestroy(this._languageDetector);
+                }
+                this._languageDetector = detector;
+                return detector;
+            } catch (e) {
+                console.warn("AiBridge: Failed to create LanguageDetector:", e);
+                return null;
+            } finally {
+                if (this._detectorPromise === promise) {
+                    this._detectorPromise = null;
+                }
+            }
+        })();
+
+        this._detectorPromise = promise;
+        return await promise;
+    },
+
+    /**
      * Detects the language of text.
-     * Uses Chrome LanguageDetector API if available.
+     * Prefers the modern global `LanguageDetector` API (cached per session),
+     * falling back to legacy `window.translation.createLanguageDetector`.
      * @param {string} text Text to detect language of.
      * @returns {Promise<string>} ISO language code (e.g., "es", "fr").
      */
     detectLanguage: async function(text) {
-        // Try Chrome LanguageDetector API
-        if (window.translation && window.translation.createLanguageDetector) {
-            try {
-                const detector = await window.translation.createLanguageDetector();
+        let detector = null;
+        try {
+            detector = await this._getLanguageDetector();
+            if (detector) {
                 const results = await detector.detect(text);
-                if (results && results.length > 0) {
+                if (results && results.length > 0 && results[0].detectedLanguage) {
                     return results[0].detectedLanguage;
                 }
-            } catch (e) {
-                console.warn("AiBridge: Language detection API failed:", e);
+            }
+        } catch (e) {
+            console.warn("AiBridge: Language detection API failed:", e);
+            if (detector && this._languageDetector === detector) {
+                this._safeDestroy(this._languageDetector);
+                this._languageDetector = null;
             }
         }
         return "unknown";
     },
 
     /**
+     * Coalesced, LRU-capped (max 5 pairs) creation/reuse of a modern Translator handle.
+     * Only creates synchronously when availability() === "available".
+     * @param {string} sourceLanguage
+     * @param {string} targetLanguage
+     * @returns {Promise<object|null>}
+     */
+    _getTranslator: async function(sourceLanguage, targetLanguage) {
+        const pairKey = sourceLanguage + "->" + targetLanguage;
+        if (this._translators.has(pairKey)) {
+            const existing = this._translators.get(pairKey);
+            // Refresh LRU order
+            this._translators.delete(pairKey);
+            this._translators.set(pairKey, existing);
+            return existing;
+        }
+        if (this._translatorPromises[pairKey]) {
+            return await this._translatorPromises[pairKey];
+        }
+
+        const opts = { sourceLanguage, targetLanguage };
+        const promise = (async () => {
+            try {
+                const status = typeof self.Translator.availability === "function"
+                    ? await self.Translator.availability(opts)
+                    : "available";
+                if (status !== "available") {
+                    if (status === "downloadable") {
+                        this._kickOffWarmup(
+                            "translator:" + pairKey,
+                            () => self.Translator.create(opts)
+                        );
+                    }
+                    return null;
+                }
+
+                const created = await self.Translator.create(opts);
+                if (!created) return null;
+
+                if (this._translators.has(pairKey)) {
+                    const prev = this._translators.get(pairKey);
+                    if (prev !== created) this._safeDestroy(prev);
+                    this._translators.delete(pairKey);
+                }
+                while (this._translators.size >= this._MAX_TRANSLATORS) {
+                    const oldestKey = this._translators.keys().next().value;
+                    if (oldestKey === undefined) break;
+                    const oldest = this._translators.get(oldestKey);
+                    this._translators.delete(oldestKey);
+                    this._safeDestroy(oldest);
+                }
+                this._translators.set(pairKey, created);
+                return created;
+            } catch (e) {
+                console.warn("AiBridge: Failed to create Translator:", e);
+                return null;
+            } finally {
+                if (this._translatorPromises[pairKey] === promise) {
+                    delete this._translatorPromises[pairKey];
+                }
+            }
+        })();
+
+        this._translatorPromises[pairKey] = promise;
+        return await promise;
+    },
+
+    /**
      * Translates text to the target language.
-     * Tries Chrome Translator API first, falls back to server.
+     * Prefers the modern global `Translator` API (cached per language pair),
+     * falls back to legacy `window.translation.createTranslator`, then server.
      * @param {string} text Text to translate.
-     * @param {string} sourceLang Source language code (or "auto").
+     * @param {string} sourceLang Source language code (or "auto"/"unknown"/"und").
      * @param {string} targetLang Target language code (e.g., "en").
      * @param {string} idToken Firebase auth ID token.
      * @param {string} functionUrl The aiInfer Cloud Function URL.
      * @returns {Promise<string>} Translated text.
      */
     translateText: async function(text, sourceLang, targetLang, idToken, functionUrl) {
-        // Tier 1: Try Chrome Translator API
-        if (window.translation && window.translation.createTranslator) {
+        let resolvedSource = this._isUnspecifiedLang(sourceLang) ? "" : sourceLang.trim();
+        if (!resolvedSource) {
+            const detected = await this.detectLanguage(text);
+            if (!this._isUnspecifiedLang(detected)) {
+                resolvedSource = detected.trim();
+            }
+        }
+
+        // Short-circuit when source and target share the same primary language subtag
+        const sourcePrimary = this._normalizePrimarySubtag(resolvedSource);
+        const targetPrimary = this._normalizePrimarySubtag(targetLang);
+        if (sourcePrimary && targetPrimary && sourcePrimary === targetPrimary) {
+            return text;
+        }
+
+        // Tier 1a: Modern Chrome Translator API (requires explicit source + target)
+        if (typeof self !== "undefined" &&
+            typeof self.Translator !== "undefined" &&
+            typeof self.Translator.create === "function" &&
+            resolvedSource) {
+            const pairKey = resolvedSource + "->" + targetLang;
+            let translator = null;
             try {
-                const translator = await window.translation.createTranslator({
-                    sourceLanguage: sourceLang === "auto" ? undefined : sourceLang,
-                    targetLanguage: targetLang,
-                });
-                const result = await translator.translate(text);
-                if (result) return result;
+                translator = await this._getTranslator(resolvedSource, targetLang);
+                if (translator) {
+                    const result = await translator.translate(text);
+                    if (result) return result;
+                }
             } catch (e) {
-                console.warn("AiBridge: Chrome translation API failed:", e);
+                console.warn("AiBridge: Modern Translator API failed:", e);
+                if (translator && this._translators.get(pairKey) === translator) {
+                    this._translators.delete(pairKey);
+                    this._safeDestroy(translator);
+                }
+            }
+        }
+
+        // Tier 1b: Legacy Chrome translation API fallback
+        if (window.translation && typeof window.translation.createTranslator === "function") {
+            let legacyTranslator = null;
+            try {
+                const legacyOpts = {
+                    sourceLanguage: resolvedSource || undefined,
+                    targetLanguage: targetLang,
+                };
+                let canUseLegacy = true;
+                if (typeof window.translation.canTranslate === "function" && resolvedSource) {
+                    const can = await window.translation.canTranslate(legacyOpts);
+                    if (can !== "readily") canUseLegacy = false;
+                }
+                if (canUseLegacy) {
+                    legacyTranslator = await window.translation.createTranslator(legacyOpts);
+                    const result = await legacyTranslator.translate(text);
+                    if (result) return result;
+                }
+            } catch (e) {
+                console.warn("AiBridge: Legacy translation API failed:", e);
+            } finally {
+                this._safeDestroy(legacyTranslator);
             }
         }
 
         // Tier 2: Fall back to server
         return await this._inferOnServer(
             "translate",
-            { text, sourceLang, targetLang },
+            { text, sourceLang: resolvedSource || "auto", targetLang },
             idToken,
             functionUrl
         );

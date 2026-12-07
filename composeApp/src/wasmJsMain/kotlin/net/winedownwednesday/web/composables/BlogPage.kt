@@ -52,7 +52,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ContentBlock
 import net.winedownwednesday.web.ui.icons.WdwIcons
@@ -60,16 +59,22 @@ import net.winedownwednesday.web.viewmodels.BlogPageViewModel
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
 
+private val MARKDOWN_SUMMARY_STRIP_REGEX = Regex("""[*#_~`]""")
+
 @Composable
 fun BlogPage(
     sizeInfo: WindowSizeInfo,
+    isLoggedIn: Boolean = false,
     viewModel: BlogPageViewModel = koinInject()
 ) {
     val blogPosts by viewModel.blogPosts.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    val lastError by viewModel.lastError.collectAsState()
     val summaries by viewModel.summaries.collectAsState()
     val summarizing by viewModel.summarizing.collectAsState()
+    val summaryErrors by viewModel.summaryErrors.collectAsState()
     val selectedPost by viewModel.selectedPost.collectAsState()
+    val postBodyError by viewModel.postBodyError.collectAsState()
     val showTldr by viewModel.showTldr.collectAsState()
 
     // Deep-link: auto-select a blog post by ID
@@ -102,24 +107,12 @@ fun BlogPage(
         }
     }
 
-    // Auto-trigger summarization when a post is opened
-    LaunchedEffect(selectedPost) {
-        viewModel.setShowTldr(false)  // collapse when switching posts
-        val post = selectedPost ?: return@LaunchedEffect
-        val bodyText = post.content.joinToString(" ") { block ->
-            when (block) {
-                is ContentBlock.Paragraph  -> block.text
-                is ContentBlock.Heading    -> block.text
-                is ContentBlock.Quote      -> block.text
-                is ContentBlock.ListBlock  -> block.items.joinToString(" ")
-                is ContentBlock.Code       -> block.code.ifBlank { block.text }
-                else -> ""
-            }
-        }.trim()
-        if (bodyText.length >= 50) {
-            viewModel.summarizePost(post.id, bodyText)
-        }
+    // On-demand TL;DR: collapse when switching posts (no eager LLM call on article open)
+    LaunchedEffect(selectedPost?.id) {
+        viewModel.setShowTldr(false)
     }
+
+    val isLoadingPostBody by viewModel.isLoadingPostBody.collectAsState()
 
     val padding = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> 16.dp
@@ -135,18 +128,64 @@ fun BlogPage(
     val blogContent: @Composable () -> Unit = {
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.TopCenter) {
         if (isLoading && blogPosts.isNullOrEmpty()) {
-            LinearProgressBar()
+            ShimmerHost {
+                LazyColumn(
+                    contentPadding = PaddingValues(
+                        start = padding, end = padding,
+                        top = padding, bottom = padding + 100.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    item(key = "blog_header_loading", contentType = "header") {
+                        Column(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
+                            Text(
+                                text = "Tasting Notes",
+                                style = MaterialTheme.typography.displaySmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(bottom = 8.dp)
+                                    .semantics { heading() },
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "Stories, news, and insights from the club.",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(bottom = 16.dp)
+                            )
+                        }
+                    }
+                    items(3, key = { "blog_skel_$it" }, contentType = { "blog_skeleton" }) {
+                        Box(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
+                            BlogCardSkeleton()
+                        }
+                    }
+                }
+            }
         } else {
             val post = selectedPost
             if (post != null) {
-                // Detail View - Centered and constrained for reading
-                LazyColumn(
-                    contentPadding = PaddingValues(top = padding, bottom = padding + 40.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    item {
-                        Column(modifier = Modifier.widthIn(max = 800.dp).padding(horizontal = padding)) {
+                // Detail View - Centered and constrained to a full 800dp reading column
+                val detailListState = rememberLazyListState()
+                LaunchedEffect(post.id) {
+                    detailListState.scrollToItem(0)
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = detailListState,
+                        contentPadding = PaddingValues(
+                            start = padding,
+                            end = padding,
+                            top = padding,
+                            bottom = padding + 100.dp,
+                        ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(key = "post_header_${post.id}", contentType = "post_header") {
+                            Column(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .padding(bottom = 24.dp)
@@ -238,13 +277,16 @@ fun BlogPage(
                             }
                             
                             if (post.coverImageUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = post.coverImageUrl,
+                                WdwAsyncImage(
+                                    url = post.coverImageUrl,
                                     contentDescription = "Cover image",
+                                    decodeWidthPx = 1200,
+                                    decodeHeightPx = 675,
+                                    cacheTag = "blogHero1200",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(16f/9f)
+                                        .aspectRatio(16f / 9f)
                                         .clip(RoundedCornerShape(16.dp))
                                 )
                             }
@@ -267,18 +309,39 @@ fun BlogPage(
                             )
                             Spacer(modifier = Modifier.height(32.dp))
 
-                             // ── TL;DR pill ───────────────────────────────────────────
+                             // ── On-demand TL;DR pill ─────────────────────────────────
+                             val bodyText = remember(post.id, post.content) {
+                                 post.content.joinToString(" ") { block ->
+                                     when (block) {
+                                         is ContentBlock.Paragraph -> block.text
+                                         is ContentBlock.Heading -> block.text
+                                         is ContentBlock.Quote -> block.text
+                                         is ContentBlock.ListBlock -> block.items.joinToString(" ")
+                                         is ContentBlock.Code -> block.code.ifBlank { block.text }
+                                         else -> ""
+                                     }
+                                 }.trim()
+                             }
                              val postId = post.id
                              val summary = summaries[postId]
                              val isSummarizing = summarizing.contains(postId)
+                             val summaryError = summaryErrors[postId]
+                             val canSummarize = summary != null || isSummarizing ||
+                                 (isLoggedIn && bodyText.length >= 50)
 
-                             if (summary != null || isSummarizing) {
+                             if (canSummarize) {
                                  Row(
                                      verticalAlignment = Alignment.CenterVertically,
                                      modifier = Modifier.padding(bottom = 8.dp)
                                  ) {
                                      Card(
-                                         modifier = Modifier.clickable { viewModel.setShowTldr(!showTldr) },
+                                         modifier = Modifier.clickable {
+                                             val nextShow = !showTldr
+                                             viewModel.setShowTldr(nextShow)
+                                             if (nextShow && summary == null && !isSummarizing) {
+                                                 viewModel.summarizePost(post.id, bodyText)
+                                             }
+                                         },
                                          shape = RoundedCornerShape(50),
                                          colors = CardDefaults.cardColors(
                                              containerColor = if (showTldr)
@@ -300,24 +363,45 @@ fun BlogPage(
                                                      .clip(CircleShape),
                                                  contentAlignment = Alignment.Center
                                              ) {
-                                                 AsyncImage(
-                                                     model = VinoAvatarUrl,
+                                                 WdwAsyncImage(
+                                                     url = VinoAvatarUrl,
                                                      contentDescription = "Vino",
+                                                     decodeWidthPx = 64,
+                                                     decodeHeightPx = 64,
+                                                     cacheTag = "vino64",
                                                      modifier = Modifier.fillMaxSize(),
-                                                     contentScale = ContentScale.Crop
+                                                     contentScale = ContentScale.Crop,
+                                                     showShimmerWhileLoading = false,
                                                  )
                                              }
-                                             Text(
+                                             TextWithNotoImageEmoji(
                                                  text = if (isSummarizing) "Summarizing…"
                                                         else if (showTldr) "TL;DR ▲"
-                                                        else "TL;DR",
+                                                        else "✨ TL;DR",
                                                  style = MaterialTheme.typography.labelMedium,
                                                  color = if (showTldr) Color.White else WdwOrange
                                              )
                                          }
                                      }
                                  }
-                                 if (showTldr && summary != null) {
+                                 if (showTldr && isSummarizing && summary == null) {
+                                     Box(
+                                         modifier = Modifier
+                                             .fillMaxWidth()
+                                             .padding(bottom = 16.dp)
+                                             .clip(RoundedCornerShape(8.dp))
+                                             .background(MaterialTheme.colorScheme.surfaceVariant)
+                                             .padding(12.dp)
+                                     ) {
+                                         ShimmerHost {
+                                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                 SkeletonLine(widthFraction = 0.92f, height = 13.dp)
+                                                 SkeletonLine(widthFraction = 0.84f, height = 13.dp)
+                                                 SkeletonLine(widthFraction = 0.68f, height = 13.dp)
+                                             }
+                                         }
+                                     }
+                                 } else if (showTldr && summary != null) {
                                      Row(
                                          modifier = Modifier
                                              .fillMaxWidth()
@@ -340,12 +424,82 @@ fun BlogPage(
                                              modifier = Modifier.padding(12.dp)
                                          )
                                      }
+                                 } else if (showTldr && summaryError != null) {
+                                     Row(
+                                         modifier = Modifier
+                                             .fillMaxWidth()
+                                             .padding(bottom = 16.dp)
+                                             .clip(RoundedCornerShape(8.dp))
+                                             .background(MaterialTheme.colorScheme.surfaceVariant)
+                                             .padding(horizontal = 12.dp, vertical = 8.dp),
+                                         verticalAlignment = Alignment.CenterVertically,
+                                         horizontalArrangement = Arrangement.SpaceBetween,
+                                     ) {
+                                         Text(
+                                             text = summaryError,
+                                             style = MaterialTheme.typography.bodySmall,
+                                             color = MaterialTheme.colorScheme.error,
+                                             modifier = Modifier
+                                                 .weight(1f)
+                                                 .padding(end = 8.dp),
+                                         )
+                                         androidx.compose.material3.TextButton(
+                                             onClick = {
+                                                 viewModel.clearSummaryError(postId)
+                                                 viewModel.summarizePost(post.id, bodyText)
+                                             }
+                                         ) {
+                                             Text(
+                                                 text = "Retry",
+                                                 color = WdwOrange,
+                                                 fontWeight = FontWeight.SemiBold,
+                                             )
+                                         }
+                                     }
                                  }
                              }
+                            }
+                        }
 
-                             BlogPostContent(blocks = post.content)
+                        if (isLoadingPostBody && post.content.isEmpty()) {
+                            item(key = "post_body_skel_${post.id}", contentType = "post_body_skeleton") {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 800.dp)
+                                        .fillMaxWidth()
+                                ) {
+                                    BlogBodySkeleton()
+                                }
+                            }
+                        } else if (post.content.isEmpty() && postBodyError != null) {
+                            item(key = "post_body_error_${post.id}", contentType = "post_body_error") {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 800.dp)
+                                        .fillMaxWidth()
+                                ) {
+                                    OfflineOrErrorState(
+                                        title = "Couldn't load article",
+                                        subtitle = postBodyError ?: "Check your connection and try again.",
+                                        onRetry = { viewModel.retryLoadSelectedPostBody() },
+                                    )
+                                }
+                            }
+                        } else {
+                            blogContentBlocks(
+                                postId = post.id,
+                                blocks = post.content,
+                            )
                         }
                     }
+                    VerticalScrollbar(
+                        adapter  = rememberScrollbarAdapter(detailListState),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(end = 2.dp),
+                        style    = wdwScrollbarStyle()
+                    )
                 }
             } else {
                 // List View - Grid or Centered List
@@ -361,7 +515,7 @@ fun BlogPage(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier            = Modifier.fillMaxSize()
                     ) {
-                        item {
+                        item(key = "blog_list_header", contentType = "header") {
                             Column(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
                                 Text(
                                     text = "Tasting Notes",
@@ -382,8 +536,18 @@ fun BlogPage(
                         }
 
                         val posts = blogPosts ?: emptyList()
-                        if (posts.isEmpty()) {
-                            item {
+                        if (posts.isEmpty() && lastError != null) {
+                            item(key = "blog_list_error", contentType = "error") {
+                                Box(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
+                                    OfflineOrErrorState(
+                                        title = "Couldn't load Tasting Notes",
+                                        subtitle = lastError ?: "Check your connection and try again.",
+                                        onRetry = { viewModel.refresh {} },
+                                    )
+                                }
+                            }
+                        } else if (posts.isEmpty()) {
+                            item(key = "blog_list_empty", contentType = "empty") {
                                 ComingSoonPlaceholder(
                                     title = "Tasting Notes Blog",
                                     subtitle = "Our blog posts are being crafted. Check back soon for stories, news, and insights from the club.",
@@ -391,9 +555,13 @@ fun BlogPage(
                                 )
                             }
                         } else {
-                            items(posts) { post ->
+                            items(
+                                items = posts,
+                                key = { it.id },
+                                contentType = { "blog_card" },
+                            ) { post ->
                                 Box(modifier = Modifier.widthIn(max = 800.dp)) {
-                                    ScrollReveal {
+                                    ScrollReveal(itemKey = "blog_${post.id}") {
                                         BlogSummaryCard(post = post, onClick = { viewModel.selectPost(post) })
                                     }
                                 }
@@ -442,13 +610,16 @@ fun BlogSummaryCard(post: BlogPost, onClick: () -> Unit) {
     ) {
         Column {
             if (post.coverImageUrl.isNotBlank()) {
-                AsyncImage(
-                    model = post.coverImageUrl,
+                WdwAsyncImage(
+                    url = post.coverImageUrl,
                     contentDescription = "Cover Image",
+                    decodeWidthPx = 800,
+                    decodeHeightPx = 450,
+                    cacheTag = "blogCard800",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(16f/9f)
+                        .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                 )
             }
@@ -461,7 +632,7 @@ fun BlogSummaryCard(post: BlogPost, onClick: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = post.summary.replace(Regex("""[*#_~`]"""), ""),
+                    text = post.summary.replace(MARKDOWN_SUMMARY_STRIP_REGEX, ""),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
                     lineHeight = 24.sp,

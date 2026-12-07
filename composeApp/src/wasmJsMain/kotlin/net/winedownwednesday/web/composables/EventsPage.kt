@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -91,7 +93,6 @@ import androidx.compose.ui.viewinterop.HtmlElementView
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
-import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import coil3.size.Size
@@ -111,6 +112,7 @@ import net.winedownwednesday.web.data.MediaType
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.ApiResult
+import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.utils.toDisplayString
 import net.winedownwednesday.web.utils.toEventDisplayDate
@@ -125,6 +127,11 @@ import wdw_web.composeapp.generated.resources.Res
 import wdw_web.composeapp.generated.resources.placeholder
 
 
+private val EVENTS_NON_ALNUM_REGEX = Regex("[^a-zA-Z0-9]")
+private val EVENTS_WHITESPACE_REGEX = Regex("\\s+")
+private val EVENTS_NON_DIGIT_REGEX = Regex("[^0-9]")
+private val EVENTS_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+
 @Composable
 fun EventsPage(
     sizeInfo: WindowSizeInfo,
@@ -135,6 +142,8 @@ fun EventsPage(
 
     val upcomingEvents by viewModel.upcomingEvents.collectAsState()
     val pastEvents by viewModel.pastEvents.collectAsState()
+    val isLoadingEvents by viewModel.isLoading.collectAsState()
+    val eventsLastError by viewModel.lastError.collectAsState()
     val pendingEventName by viewModel.pendingEventName.collectAsState()
     val pendingEventId by viewModel.pendingEventId.collectAsState()
 
@@ -152,18 +161,20 @@ fun EventsPage(
     var rsvpErrorToast by remember { mutableStateOf<String?>(null) }
 
     val attemptOpenRsvp: (Event) -> Unit = { targetEvent ->
-        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-        when {
-            !isUserAuthenticated -> {
-                window.alert("You need to register or log in to RSVP.")
-            }
-            flags.onboardingEnforcement && userProfileData?.isOnboardingComplete != true -> {
-                window.alert(
-                    "Please complete your profile and verify your email before you can RSVP."
-                )
-            }
-            else -> {
-                eventForRsvp = targetEvent
+        if (!isSubmittingRsvp) {
+            hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+            when {
+                !isUserAuthenticated -> {
+                    window.alert("You need to register or log in to RSVP.")
+                }
+                flags.onboardingEnforcement && userProfileData?.isOnboardingComplete != true -> {
+                    window.alert(
+                        "Please complete your profile and verify your email before you can RSVP."
+                    )
+                }
+                else -> {
+                    eventForRsvp = targetEvent
+                }
             }
         }
     }
@@ -270,7 +281,32 @@ fun EventsPage(
         }
         val gridState = rememberLazyGridState()
         Box(modifier = Modifier.fillMaxSize()) {
-            if (eventsToDisplay.isNullOrEmpty()) {
+            if (isLoadingEvents && eventsToDisplay.isNullOrEmpty()) {
+                ShimmerHost {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = colMinSize),
+                        contentPadding = PaddingValues(
+                            start = 16.dp, end = 16.dp,
+                            top = 16.dp, bottom = 120.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(6, key = { "event_skel_$it" }, contentType = { "event_skeleton" }) {
+                            EventCardSkeleton()
+                        }
+                    }
+                }
+            } else if (eventsToDisplay.isNullOrEmpty() && eventsLastError != null) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    OfflineOrErrorState(
+                        title = "Couldn't load Gatherings",
+                        subtitle = eventsLastError ?: "Check your connection and try again.",
+                        onRetry = { viewModel.refresh {} },
+                    )
+                }
+            } else if (eventsToDisplay.isNullOrEmpty()) {
                 // Empty state — centered in the available space
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -315,17 +351,27 @@ fun EventsPage(
             ) {
                     itemsIndexed(
                         items = eventsToDisplay,
-                        key = { _, event -> event.id }
+                        key = { _, event -> event.id },
+                        contentType = { _, _ -> "event_card" },
                     ) { index, event ->
-                        GridItemReveal(index = index, animationKey = showUpcoming) {
+                        val userHasRsvped = remember(userProfileData, event.id) {
+                            authPageViewModel.hasUserRsvped(event.id)
+                        }
+                        GridItemReveal(
+                            index = index,
+                            animationKey = showUpcoming,
+                            itemKey = "event_${event.id}",
+                        ) {
                             EventCard(
                                 event = event,
                                 onEventSelectedChange = {
                                     viewModel.setSelectedEvent(it)
                                 },
                                 viewModel = viewModel,
-                                showUpcoming = showUpcoming,
                                 authPageViewModel = authPageViewModel,
+                                showUpcoming = showUpcoming,
+                                userHasRsvped = userHasRsvped,
+                                userEmail = userProfileData?.email,
                                 onRsvpClick = {
                                     attemptOpenRsvp(event)
                                 },
@@ -395,8 +441,20 @@ fun EventsPage(
             userProfileData = userProfileData,
             showProgressBar = isSubmittingRsvp,
             onSubmit = { rsvpRequest ->
+                if (isSubmittingRsvp) return@RSVPComponent
+                if (!NetworkMonitor.isOnline.value) {
+                    hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
+                    rsvpErrorToast = "You're offline. Reconnect to submit your RSVP."
+                    pageScope.launch {
+                        delay(3500)
+                        rsvpErrorToast = null
+                    }
+                    return@RSVPComponent
+                }
                 isSubmittingRsvp = true
-                // Call server addRsvpToEvent FIRST to avoid profile/event desync on server rejection
+                val prevProfileSnapshot = authPageViewModel.applyOptimisticRsvp(rsvpRequest)
+                // Close immediately for snappy optimistic feedback; revert if server rejects
+                eventForRsvp = null
                 viewModel.addRsvpToEvent(rsvpRequest) { result ->
                     when (result) {
                         is ApiResult.Success -> {
@@ -405,7 +463,7 @@ fun EventsPage(
                                 if (!profileOk) {
                                     val emailToRefresh = userProfileData?.email ?: rsvpRequest.email
                                     if (emailToRefresh.isNotBlank()) {
-                                        authPageViewModel.fetchProfile(emailToRefresh)
+                                        authPageViewModel.fetchProfile(emailToRefresh, force = true)
                                     }
                                 }
                                 hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
@@ -414,11 +472,11 @@ fun EventsPage(
                                     delay(2500)
                                     rsvpSuccessToast = null
                                 }
-                                eventForRsvp = null
                             }
                         }
                         is ApiResult.Error -> {
                             isSubmittingRsvp = false
+                            authPageViewModel.restoreProfileSnapshot(prevProfileSnapshot)
                             hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
                             rsvpErrorToast = result.message
                             pageScope.launch {
@@ -443,14 +501,11 @@ fun EventCard(
     viewModel: EventsPageViewModel,
     authPageViewModel: AuthPageViewModel,
     showUpcoming: Boolean,
+    userHasRsvped: Boolean,
+    userEmail: String?,
     onRsvpClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-
-    val userProfileData by authPageViewModel.profileData.collectAsState()
-
-    val userHasRsvped = authPageViewModel.hasUserRsvped(event.id)
-
     val buttonLabel = when {
         userHasRsvped -> "Modify Your RSVP"
         else -> "RSVP"
@@ -649,8 +704,7 @@ fun EventCard(
                                         }
                                         Button(
                                             onClick = {
-                                                val email =
-                                                    userProfileData?.email
+                                                val email = userEmail
                                                 if (email.isNullOrBlank()) {
                                                     showCancelConfirm = false
                                                     errorToastMessage.value =
@@ -664,9 +718,21 @@ fun EventCard(
                                                     }
                                                     return@Button
                                                 }
+                                                if (!NetworkMonitor.isOnline.value) {
+                                                    showCancelConfirm = false
+                                                    errorToastMessage.value =
+                                                        "You're offline. Reconnect to cancel your RSVP."
+                                                    showErrorToast.value = true
+                                                    coroutineScope.launch {
+                                                        delay(2500)
+                                                        showErrorToast.value = false
+                                                    }
+                                                    return@Button
+                                                }
                                                 showCancelConfirm = false
                                                 isCancelling = true
-                                                // Server first, then profile
+                                                val prevSnapshot = authPageViewModel
+                                                    .applyOptimisticCancelRsvp(event.id)
                                                 viewModel.cancelRsvpForEvent(
                                                     event.id, email
                                                 ) { serverOk ->
@@ -674,8 +740,14 @@ fun EventCard(
                                                         authPageViewModel
                                                             .removeRsvpFromProfile(
                                                                 event.id
-                                                            ) { _ ->
+                                                            ) { profileOk ->
                                                             isCancelling = false
+                                                            if (!profileOk) {
+                                                                authPageViewModel.fetchProfile(
+                                                                    email,
+                                                                    force = true
+                                                                )
+                                                            }
                                                             hapticVibrate(
                                                                 HapticDuration
                                                                     .MEDIUM,
@@ -698,6 +770,8 @@ fun EventCard(
                                                         }
                                                     } else {
                                                         isCancelling = false
+                                                        authPageViewModel
+                                                            .restoreProfileSnapshot(prevSnapshot)
                                                         hapticVibrate(
                                                             HapticDuration.HEAVY,
                                                             HapticCategory.ALERTS
@@ -986,7 +1060,7 @@ fun EventDetailContent(
                                 if (ics.isNotEmpty()) {
                                     val filename = event.name
                                         .replace(
-                                            Regex("[^a-zA-Z0-9]"),
+                                            EVENTS_NON_ALNUM_REGEX,
                                             "_"
                                         ) + ".ics"
                                     downloadIcsFile(
@@ -1023,19 +1097,26 @@ fun EventDetailContent(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Image(
-                painter = rememberAsyncImagePainter(
-                    model = event.imageUrl,
-                    placeholder = painterResource(
-                        Res.drawable.placeholder
-                    ),
-                ),
+            WdwAsyncImage(
+                url = event.imageUrl,
                 contentDescription = "${event.name} Image",
-                contentScale = ContentScale.Fit,
+                decodeWidthPx = 800,
+                decodeHeightPx = 450,
+                cacheTag = "card800x450",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 250.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .aspectRatio(16f / 9f)
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(16.dp)),
+                fallback = {
+                    Image(
+                        painter = painterResource(Res.drawable.placeholder),
+                        contentDescription = "${event.name} Image",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                },
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1148,7 +1229,6 @@ fun EventDetailRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaGallery(
     mediaItems: List<MediaItem>,
@@ -1157,14 +1237,18 @@ fun MediaGallery(
     var showGallery by remember { mutableStateOf(false) }
     var selectedIndex by remember { mutableIntStateOf(0) }
 
-    FlowRow(
+    LazyRow(
         modifier = modifier
             .fillMaxWidth()
-            .padding(8.dp),
+            .padding(vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        mediaItems.forEachIndexed { index, mediaItem ->
+        lazyRowItemsIndexed(
+            items = mediaItems,
+            key = { index, item -> item.contentUrl ?: "media_$index" },
+            contentType = { _, _ -> "media_thumb" },
+        ) { index, mediaItem ->
             MediaItemThumbnail(
                 mediaItem = mediaItem,
                 modifier = Modifier.size(100.dp),
@@ -1246,10 +1330,15 @@ fun GalleryViewer(
                     when {
                         mediaItem.type == MediaType.IMAGE &&
                                 !mediaItem.contentUrl.isNullOrEmpty() -> {
-                            AsyncImage(
-                                model = mediaItem.contentUrl,
+                            WdwAsyncImage(
+                                url = mediaItem.contentUrl,
                                 contentDescription = "Image ${mediaItem.contentUrl}",
+                                decodeWidthPx = 1440,
+                                decodeHeightPx = 1080,
+                                scale = Scale.FIT,
+                                cacheTag = "gallery1440",
                                 contentScale = ContentScale.Fit,
+                                placeholderColor = Color.Black,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1411,9 +1500,14 @@ fun MediaItemThumbnail(
             .clickable(onClick = onClick)
     ) {
         if (!mediaItem.thumbnailUrl.isNullOrEmpty()) {
-            AsyncImage(
-                model = mediaItem.thumbnailUrl,
-                contentDescription = "${mediaItem.type}' event picture or video"
+            WdwAsyncImage(
+                url = mediaItem.thumbnailUrl,
+                contentDescription = "${mediaItem.type}' event picture or video",
+                decodeWidthPx = 400,
+                decodeHeightPx = 400,
+                cacheTag = "thumb400",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
             )
         } else {
             Box(
@@ -1493,14 +1587,14 @@ fun RSVPComponent(
     modifier: Modifier = Modifier
 ) {
     val safeName = (userProfileData?.name ?: "").trim()
-    val parts = safeName.split("\\s+".toRegex())
+    val parts = safeName.split(EVENTS_WHITESPACE_REGEX)
     val profileDataFirstName = parts.getOrNull(0).orEmpty()
     val profileDataLastName = when {
         parts.size > 1 -> parts.subList(1, parts.size).joinToString(" ")
         else -> ""
     }
 
-    val numericRegex = Regex("[^0-9]")
+    val numericRegex = EVENTS_NON_DIGIT_REGEX
 
     var firstName by rememberSaveable(event.id) {
         mutableStateOf(existingRsvp?.firstName ?: profileDataFirstName)
@@ -1554,7 +1648,7 @@ fun RSVPComponent(
             valid = false
         }
         if (trimmedEmail.isBlank() ||
-            !Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(trimmedEmail)
+            !EVENTS_EMAIL_REGEX.matches(trimmedEmail)
         ) {
             emailError = "Valid email is required"
             valid = false
@@ -1753,10 +1847,12 @@ fun CompactScreenReservationFields(
                         .height(200.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = event.imageUrl,
+                    WdwAsyncImage(
+                        url = event.imageUrl,
                         contentDescription = "${event.name}'s picture",
-                        alignment = Alignment.Center,
+                        decodeWidthPx = 800,
+                        decodeHeightPx = 450,
+                        cacheTag = "card800x450",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -2003,10 +2099,12 @@ fun NonCompactReservationFields(
                         .height(200.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = event.imageUrl,
+                    WdwAsyncImage(
+                        url = event.imageUrl,
                         contentDescription = "${event.name}'s picture",
-                        alignment = Alignment.Center,
+                        decodeWidthPx = 800,
+                        decodeHeightPx = 450,
+                        cacheTag = "card800x450",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )

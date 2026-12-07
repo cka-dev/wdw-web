@@ -15,6 +15,7 @@ window.wdwStreamBridge = {
     mentionAllEnabled: false,
     _unsubscribe: null,
     _opQueue: Promise.resolve(),
+    _fullHistoryLoaded: new Set(),
 
     /**
      * Serializes connectUser / disconnectUser operations to prevent
@@ -67,8 +68,10 @@ window.wdwStreamBridge = {
                     this.client = null;
                     this.currentChannel = null;
                     this.initialized = false;
+                    this._fullHistoryLoaded.clear();
                 }
 
+                this._fullHistoryLoaded.clear();
                 this.client = window.StreamChat.getInstance(apiKey);
 
                 await this.client.connectUser(
@@ -83,11 +86,21 @@ window.wdwStreamBridge = {
                         type: event.type,
                         userId: event.user?.id || '',
                         userName: event.user?.name || event.user?.id || '',
-                        channelId: event.cid ? event.cid.replace('messaging:', '') : '',
+                        channelId: event.cid
+                            ? event.cid.replace('messaging:', '')
+                            : (event.channel_id || ''),
                         parentId: event.message?.parent_id || null
                     };
 
-                    if (event.type === 'message.new' || event.type === 'message.deleted' || event.type === 'message.updated') {
+                    if (event.type === 'connection.recovered') {
+                        this._fullHistoryLoaded.clear();
+                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
+                    } else if (event.type === 'channel.truncated') {
+                        if (mappedEvent.channelId) {
+                            this._fullHistoryLoaded.delete(mappedEvent.channelId);
+                        }
+                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
+                    } else if (event.type === 'message.new' || event.type === 'message.deleted' || event.type === 'message.updated') {
                         this.messageCallbacks.forEach(cb => cb(mappedEvent));
                     } else if (event.type === 'message.read') {
                         this.messageCallbacks.forEach(cb => cb(mappedEvent));
@@ -345,36 +358,32 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Gets message history for a specific channel
+     * Gets message history for a specific channel.
+     * Fast-paths already-watched channels (hydrated by queryChannels / real-time
+     * WebSocket events) to avoid redundant channel.watch() / channel.query() RPCs.
      */
-    getMessages: async function(channelId) {
+    getMessages: async function(channelId, forceRefresh = false) {
         if (!this.client) return [];
         try {
-            // Use currentChannel if it matches, to ensure we read the same state
-            let channel;
-            if (this.currentChannel && this.currentChannel.id === channelId) {
-                channel = this.currentChannel;
-                // Query to refresh state from server
+            const cid = 'messaging:' + channelId;
+            let channel = (this.currentChannel && this.currentChannel.id === channelId)
+                ? this.currentChannel
+                : (this.client.activeChannels && this.client.activeChannels[cid]) ||
+                    this.client.channel('messaging', channelId);
+
+            const needsFullHistory = !this._fullHistoryLoaded.has(channelId);
+            if (!channel.initialized) {
+                await channel.watch({ messages: { limit: 50 } });
+                this._fullHistoryLoaded.add(channelId);
+            } else if (forceRefresh || needsFullHistory) {
                 await channel.query({ messages: { limit: 50 } });
-            } else {
-                channel = this.client.channel('messaging', channelId);
-                await channel.watch();
+                this._fullHistoryLoaded.add(channelId);
             }
-            
+
             // Store as current channel so addReaction/removeReaction can use it
             this.currentChannel = channel;
-            
-            const mapped = channel.state.messages.map(m => {
-                const msg = this._mapMessage(m, channel);
-                // Debug: log reaction data for messages that have reactions
-                if (m.reaction_counts && Object.keys(m.reaction_counts).length > 0) {
-                    // console.log("StreamBridge: Message", m.id.substring(0, 10), "reactions:", 
-                        // JSON.stringify(m.reaction_counts), "own:", m.own_reactions?
-                            //.map(r => r.type));
-                }
-                return msg;
-            });
-            return mapped;
+
+            return (channel.state.messages || []).map(m => this._mapMessage(m, channel));
         } catch (error) {
             console.error("StreamBridge: Error getting messages:", error);
             return [];
@@ -509,7 +518,9 @@ window.wdwStreamBridge = {
         if (!this.client) return [];
         try {
             const channel = this.client.channel('messaging', channelId);
-            await channel.watch();
+            if (!channel.initialized) {
+                await channel.watch();
+            }
             const response = await channel.getReplies(parentMessageId, { limit: 50 });
             return (response.messages || []).map(m => this._mapMessage(m, channel));
         } catch (error) {
@@ -665,10 +676,12 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Register a callback for real-time events
+     * Register a callback for real-time events (deduplicated)
      */
     onMessageNew: function(callback) {
-        this.messageCallbacks.push(callback);
+        if (callback && !this.messageCallbacks.includes(callback)) {
+            this.messageCallbacks.push(callback);
+        }
     },
 
     /**
@@ -693,7 +706,9 @@ window.wdwStreamBridge = {
      * Search for users matching a query string
      */
     searchUsers: async function(query) {
-        if (!this.client) return [];
+        if (!this.client) {
+            throw new Error("Stream client not connected");
+        }
         try {
             if (!query || query.trim() === '') {
                 return await this.queryAllUsers();
@@ -714,7 +729,7 @@ window.wdwStreamBridge = {
                 }));
         } catch (error) {
             console.error("StreamBridge: Error searching users:", error);
-            return [];
+            throw error;
         }
     },
 
@@ -758,7 +773,9 @@ window.wdwStreamBridge = {
      * Query all community members (up to limit)
      */
     queryAllUsers: async function() {
-        if (!this.client) return [];
+        if (!this.client) {
+            throw new Error("Stream client not connected");
+        }
         try {
             const isTestUser = this.client.user?.isTestUser === true;
             const filter = {
@@ -776,7 +793,7 @@ window.wdwStreamBridge = {
                 }));
         } catch (error) {
             console.error("StreamBridge: Error querying all users:", error);
-            return [];
+            throw error;
         }
     },
 
@@ -848,9 +865,13 @@ window.wdwStreamBridge = {
     getPinnedMessages: async function(channelId) {
         if (!this.client) return [];
         try {
-            const channel = this.client.channel('messaging', channelId);
-            await channel.watch();
-            const pinned = channel.state.pinnedMessages || [];
+            const cid = 'messaging:' + channelId;
+            const channel = (this.currentChannel && this.currentChannel.id === channelId)
+                ? this.currentChannel
+                : (this.client.activeChannels && this.client.activeChannels[cid]) ||
+                    this.client.channel('messaging', channelId);
+            const response = await channel.getPinnedMessages({ limit: 50 });
+            const pinned = (response && response.messages) || [];
             return pinned.map(m => this._mapMessage(m, channel));
         } catch (error) {
             console.error("StreamBridge: Error getting pinned messages:", error);
@@ -890,17 +911,31 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Gets the members of a channel
+     * Gets the members of a channel.
+     * Pass forceRefresh = true (e.g. Channel Info) to query fresh members & presence;
+     * defaults to false to fast-path @mention autocomplete from watched channel state.
      */
-    getChannelMembers: async function(channelId) {
+    getChannelMembers: async function(channelId, forceRefresh = false) {
         if (!this.client) return [];
         try {
-            const channel = this.client.channel('messaging', channelId);
-            await channel.watch();
-            const members = Object.values(channel.state.members || {});
+            const cid = 'messaging:' + channelId;
+            const channel = (this.currentChannel && this.currentChannel.id === channelId)
+                ? this.currentChannel
+                : (this.client.activeChannels && this.client.activeChannels[cid]) ||
+                    this.client.channel('messaging', channelId);
+            let members;
+            if (forceRefresh) {
+                const response = await channel.queryMembers({}, { created_at: 1 }, { limit: 100 });
+                members = (response && response.members) || [];
+            } else {
+                if (!channel.initialized) {
+                    await channel.watch();
+                }
+                members = Object.values(channel.state.members || {});
+            }
             return members.map(m => ({
-                userId: m.user?.id || '',
-                userName: m.user?.name || m.user?.id || '',
+                userId: m.user?.id || m.user_id || '',
+                userName: m.user?.name || m.user?.id || m.user_id || '',
                 userImage: this._sanitizeImageUrl(m.user?.image),
                 role: m.role || 'member',
                 online: m.user?.online || false,
@@ -972,6 +1007,7 @@ window.wdwStreamBridge = {
             const channel =
                 this.client.channel('messaging', channelId);
             await channel.hide(null, true);
+            this._fullHistoryLoaded.delete(channelId);
             if (this.currentChannel &&
                 this.currentChannel.id === channelId) {
                 this.currentChannel = null;
@@ -1003,6 +1039,7 @@ window.wdwStreamBridge = {
                 this.currentChannel = null;
                 this.initialized = false;
                 this.messageCallbacks = [];
+                this._fullHistoryLoaded.clear();
             }
         });
     }

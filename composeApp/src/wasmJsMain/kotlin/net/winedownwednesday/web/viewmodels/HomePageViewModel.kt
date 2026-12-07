@@ -3,6 +3,7 @@ package net.winedownwednesday.web.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -19,6 +20,12 @@ import net.winedownwednesday.web.utils.toEventLocalDate
 class HomePageViewModel(
     private val repository: AppRepository
 ) : ViewModel() {
+
+    /**
+     * Tracks whether the hero typewriter intro has already played in this
+     * browser session so returning to Home renders the hero title immediately.
+     */
+    var hasPlayedHeroIntro: Boolean = false
 
     private val _upcomingEvents = MutableStateFlow<List<Event>>(emptyList())
     val upcomingEvents = _upcomingEvents.asStateFlow()
@@ -44,9 +51,16 @@ class HomePageViewModel(
     private val _campaignDescription = MutableStateFlow("")
     val campaignDescription = _campaignDescription.asStateFlow()
 
+    val lastError: StateFlow<String?> = repository.lastError
+
     init {
         viewModelScope.launch {
-            repository.events.collect { events ->
+            combine(
+                repository.events,
+                repository.initialLoadComplete
+            ) { events, initialDone ->
+                events to initialDone
+            }.collect { (events, initialDone) ->
                 if (events != null) {
                     val today = Clock.System.now()
                         .toLocalDateTime(TimeZone.currentSystemDefault()).date
@@ -54,6 +68,8 @@ class HomePageViewModel(
                         val d = it.date.toEventLocalDate() ?: return@filter false
                         d >= today
                     }.sortedBy { it.date.toEventLocalDate() }
+                    _eventsLoaded.value = true
+                } else if (initialDone) {
                     _eventsLoaded.value = true
                 }
             }

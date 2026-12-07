@@ -3,7 +3,7 @@ package net.winedownwednesday.web.composables
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -56,6 +56,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,18 +99,21 @@ fun TopNavItem(
     val textColor by animateColorAsState(
         targetValue = if (isSelected) Color(0xFFFF7F33)
         else MaterialTheme.colorScheme.onSurface,
-        animationSpec = tween(durationMillis = 300)
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
     )
 
-    val indicatorHeight by animateDpAsState(
-        targetValue = if (isSelected) 4.dp else 0.dp,
-        animationSpec = tween(durationMillis = 300)
+    // Draw-phase indicator scale (avoids layout-phase height re-measures on tab switch)
+    val indicatorProgressState = animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "navIndicator"
     )
 
-    // Gate infinite pulse strictly to active hover so idle screens have zero continuous redraws.
-    val pulseAlpha = if (isHovered && isSelected) {
+    // Gate infinite pulse strictly to active hover and read inside graphicsLayer
+    // so neither hover nor idle triggers per-frame recompositions.
+    val pulseAlphaState: State<Float>? = if (isHovered && isSelected) {
         val infiniteTransition = rememberInfiniteTransition(label = "navPulse")
-        val animated by infiniteTransition.animateFloat(
+        infiniteTransition.animateFloat(
             initialValue = 0.7f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -118,9 +122,8 @@ fun TopNavItem(
             ),
             label = "pulse"
         )
-        animated
     } else {
-        1f
+        null
     }
 
     val glowBrush = remember {
@@ -160,20 +163,29 @@ fun TopNavItem(
             fontSize = 14.sp
         )
         Spacer(modifier = Modifier.height(2.dp))
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .height(10.dp)
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = pulseAlpha }
-                    .background(glowBrush)
-            )
-        }
+        // Always keep glow laid out and animate via draw-phase alpha so selection
+        // never triggers a vertical layout jump.
         Box(
             modifier = Modifier
-                .height(indicatorHeight)
+                .height(10.dp)
                 .fillMaxWidth()
-                .graphicsLayer { alpha = if (isSelected) pulseAlpha else 1f }
+                .graphicsLayer {
+                    val progress = indicatorProgressState.value
+                    val pulse = pulseAlphaState?.value ?: 1f
+                    alpha = progress * pulse
+                }
+                .background(glowBrush)
+        )
+        Box(
+            modifier = Modifier
+                .height(4.dp)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val progress = indicatorProgressState.value
+                    val pulse = pulseAlphaState?.value ?: 1f
+                    scaleY = progress
+                    alpha = progress * pulse
+                }
                 .background(Color(0xFFFF7F33))
         )
     }
@@ -247,13 +259,17 @@ fun TopNavBar(
                             onClick = { onNavigate(Route.Profile) }
                         ) {
                             if (!userProfileImageUrl.isNullOrEmpty()) {
-                                AsyncImage(
-                                    model = userProfileImageUrl,
+                                WdwAsyncImage(
+                                    url = userProfileImageUrl,
                                     contentDescription = "Profile",
+                                    decodeWidthPx = 320,
+                                    decodeHeightPx = 320,
+                                    cacheTag = "avatar320",
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(CircleShape),
-                                    contentScale = ContentScale.Crop
+                                    contentScale = ContentScale.Crop,
+                                    showShimmerWhileLoading = false,
                                 )
                             } else {
                                 Icon(
@@ -312,13 +328,17 @@ fun TopNavBar(
                                 onClick = { onNavigate(Route.Profile) }
                             ) {
                                 if (!userProfileImageUrl.isNullOrEmpty()) {
-                                    AsyncImage(
-                                        model = userProfileImageUrl,
+                                    WdwAsyncImage(
+                                        url = userProfileImageUrl,
                                         contentDescription = "Profile",
+                                        decodeWidthPx = 320,
+                                        decodeHeightPx = 320,
+                                        cacheTag = "avatar320",
                                         modifier = Modifier
                                             .size(32.dp)
                                             .clip(CircleShape),
-                                        contentScale = ContentScale.Crop
+                                        contentScale = ContentScale.Crop,
+                                        showShimmerWhileLoading = false,
                                     )
                                 } else {
                                     Icon(

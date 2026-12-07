@@ -24,6 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,6 +36,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------------------
@@ -143,12 +146,17 @@ private external fun generateQrCodeJs(
     onError: (JsString) -> Unit
 )
 
+private const val MAX_QR_CACHE_ENTRIES = 24
+private val qrCodeDataUrlCache = LinkedHashMap<String, String>()
+
 /**
  * Kotlin-friendly wrapper that generates a QR code data URL
- * via suspendCancellableCoroutine. Returns null if loading or generation fails.
+ * via suspendCancellableCoroutine and caches results in-memory by URL
+ * so reopening any share QR dialog renders instantaneously.
  */
 suspend fun generateQrCode(url: String): String? {
-    return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+    qrCodeDataUrlCache[url]?.let { return it }
+    val generated = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
         generateQrCodeJs(
             url.toJsString(),
             onSuccess = { dataUrl ->
@@ -163,6 +171,14 @@ suspend fun generateQrCode(url: String): String? {
             }
         )
     }
+    if (generated != null) {
+        if (qrCodeDataUrlCache.size >= MAX_QR_CACHE_ENTRIES) {
+            val oldest = qrCodeDataUrlCache.keys.firstOrNull()
+            if (oldest != null) qrCodeDataUrlCache.remove(oldest)
+        }
+        qrCodeDataUrlCache[url] = generated
+    }
+    return generated
 }
 
 // ---------------------------------------------------------------------------
@@ -176,15 +192,27 @@ fun QrCodeDialog(
     title: String,
     onDismiss: () -> Unit
 ) {
-    var qrDataUrl by remember { mutableStateOf<String?>(null) }
-    var qrFailed by remember { mutableStateOf(false) }
+    var qrDataUrl by remember(url) { mutableStateOf(qrCodeDataUrlCache[url]) }
+    var qrFailed by remember(url) { mutableStateOf(false) }
+    var retryTrigger by remember(url) { mutableIntStateOf(0) }
     var showCopied by remember { mutableStateOf(false) }
+    val platformContext = LocalPlatformContext.current
 
-    LaunchedEffect(url) {
+    LaunchedEffect(url, retryTrigger) {
+        if (qrDataUrl != null) return@LaunchedEffect
         qrFailed = false
         val result = generateQrCode(url)
         qrDataUrl = result
         qrFailed = result == null
+    }
+
+    val qrImageRequest = remember(qrDataUrl, url, platformContext) {
+        qrDataUrl?.let { dataUrl ->
+            ImageRequest.Builder(platformContext)
+                .data(dataUrl)
+                .memoryCacheKey("qr:$url")
+                .build()
+        }
     }
 
     Dialog(
@@ -230,21 +258,46 @@ fun QrCodeDialog(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (qrDataUrl != null) {
+                if (qrImageRequest != null) {
                     AsyncImage(
-                        model = qrDataUrl,
+                        model = qrImageRequest,
                         contentDescription = "QR code for $title",
+                        onError = {
+                            qrCodeDataUrlCache.remove(url)
+                            qrDataUrl = null
+                            qrFailed = true
+                        },
                         modifier = Modifier.size(280.dp)
                     )
                 } else if (qrFailed) {
-                    Text(
-                        text = "Unable to generate QR code.\nUse Copy Link below.",
-                        color = MaterialTheme.colorScheme
-                            .onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier.padding(16.dp)
-                    )
+                    ) {
+                        Text(
+                            text = "Unable to generate QR code.\nUse Copy Link below.",
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        TextButton(
+                            onClick = {
+                                qrCodeDataUrlCache.remove(url)
+                                qrDataUrl = null
+                                qrFailed = false
+                                retryTrigger++
+                            }
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = WdwOrange,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 } else {
                     Text(
                         text = "Generating...",

@@ -28,6 +28,8 @@ interface ApiService {
 
     suspend fun fetchBlogPosts(): BlogPostsResponse?
 
+    suspend fun fetchBlogPost(id: String): BlogPost?
+
     suspend fun fetchAboutItems(): List<AboutItem>
 
     suspend fun fetchWines(): List<Wine>?
@@ -84,7 +86,7 @@ interface ApiService {
     suspend fun unblockUser(targetEmail: String): Boolean
     suspend fun flagUser(targetEmail: String, reason: String?, category: String): Boolean
     suspend fun flagMessage(messageId: String, reason: String?, category: String): Boolean
-    suspend fun getBlockedUsers(): List<String>
+    suspend fun getBlockedUsers(): ApiResult<List<String>>
     suspend fun deleteAccount(confirmPhrase: String): Boolean
 
     // Wine Reviews

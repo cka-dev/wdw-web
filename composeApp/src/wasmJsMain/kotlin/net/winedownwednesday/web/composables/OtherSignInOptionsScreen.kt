@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -50,9 +51,12 @@ fun OtherSignInOptionsScreen(
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var resetEmail by remember { mutableStateOf("") }
     var resetEmailSent by remember { mutableStateOf(false) }
+    var isSendingReset by remember { mutableStateOf(false) }
+    var resetError by remember { mutableStateOf<String?>(null) }
 
     val email by viewModel.email.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
+    val isLoading = uiState is LoginUIState.Loading
 
     LaunchedEffect(uiState) {
         when (uiState) {
@@ -86,6 +90,7 @@ fun OtherSignInOptionsScreen(
             onValueChange = { viewModel.setEmail(it) },
             label = { Text("Email") },
             singleLine = true,
+            enabled = !isLoading,
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
@@ -104,6 +109,7 @@ fun OtherSignInOptionsScreen(
             onValueChange = { password = it },
             label = { Text("Password") },
             singleLine = true,
+            enabled = !isLoading,
             modifier = Modifier.fillMaxWidth(),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
@@ -124,6 +130,7 @@ fun OtherSignInOptionsScreen(
                 onValueChange = { confirmPassword = it },
                 label = { Text("Confirm Password") },
                 singleLine = true,
+                enabled = !isLoading,
                 modifier = Modifier.fillMaxWidth(),
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(
@@ -165,6 +172,7 @@ fun OtherSignInOptionsScreen(
                     viewModel.signInWithEmailPassword(email, password)
                 }
             },
+            enabled = !isLoading && email.isNotBlank() && password.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(
@@ -222,7 +230,13 @@ fun OtherSignInOptionsScreen(
 
     if (showForgotPasswordDialog) {
         AlertDialog(
-            onDismissRequest = { showForgotPasswordDialog = false },
+            onDismissRequest = {
+                if (!isSendingReset) {
+                    showForgotPasswordDialog = false
+                    resetEmailSent = false
+                    resetError = null
+                }
+            },
             title = { Text("Reset Password") },
             text = {
                 Column {
@@ -231,10 +245,23 @@ fun OtherSignInOptionsScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = resetEmail,
-                            onValueChange = { resetEmail = it },
+                            onValueChange = {
+                                resetEmail = it
+                                resetError = null
+                            },
                             label = { Text("Email") },
+                            enabled = !isSendingReset,
+                            singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (resetError != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = resetError ?: "",
+                                color = Color(0xFFFF5252),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     } else {
                         Text("A password reset email has been sent to $resetEmail.")
                     }
@@ -244,21 +271,40 @@ fun OtherSignInOptionsScreen(
                 if (!resetEmailSent) {
                     Button(
                         onClick = {
-                            viewModel.sendPasswordResetEmail(resetEmail) { success ->
+                            if (resetEmail.isBlank()) {
+                                resetError = "Please enter your email address."
+                                return@Button
+                            }
+                            isSendingReset = true
+                            resetError = null
+                            viewModel.sendPasswordResetEmail(resetEmail.trim()) { success ->
+                                isSendingReset = false
                                 if (success) {
                                     resetEmailSent = true
+                                } else {
+                                    resetError = "Could not send reset email. Check the address and your connection."
                                 }
                             }
                         },
+                        enabled = !isSendingReset && resetEmail.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF800020))
                     ) {
-                        Text("Send Email")
+                        if (isSendingReset) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                            )
+                        } else {
+                            Text("Send Email")
+                        }
                     }
                 } else {
                     Button(
                         onClick = {
                             showForgotPasswordDialog = false
                             resetEmailSent = false
+                            resetError = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF800020))
                     ) {
@@ -268,7 +314,13 @@ fun OtherSignInOptionsScreen(
             },
             dismissButton = {
                 if (!resetEmailSent) {
-                    TextButton(onClick = { showForgotPasswordDialog = false }) {
+                    TextButton(
+                        onClick = {
+                            showForgotPasswordDialog = false
+                            resetError = null
+                        },
+                        enabled = !isSendingReset,
+                    ) {
                         Text("Cancel")
                     }
                 }

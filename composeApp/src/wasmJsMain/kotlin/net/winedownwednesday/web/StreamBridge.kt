@@ -7,6 +7,7 @@ external object StreamBridge {
     fun connectUser(apiKey: String, userToken: String, userId: String): Promise<JsAny?>
     fun queryChannels(): Promise<JsArray<JsChatChannel>>
     fun getMessages(channelId: String): Promise<JsArray<JsChatMessage>>
+    fun getMessages(channelId: String, forceRefresh: Boolean): Promise<JsArray<JsChatMessage>>
     fun sendMessage(channelId: String, text: String): Promise<JsChatMessage?>
     fun sendReply(
         channelId: String,
@@ -54,6 +55,7 @@ external object StreamBridge {
         parentId: String?
     ): Promise<JsChatMessage?>
     fun getChannelMembers(channelId: String): Promise<JsArray<JsChannelMember>>
+    fun getChannelMembers(channelId: String, forceRefresh: Boolean): Promise<JsArray<JsChannelMember>>
     fun addDevice(token: String, pushProvider: String): Promise<JsBoolean>
     fun removeDevice(token: String): Promise<JsBoolean>
     fun truncateChannel(channelId: String): Promise<JsBoolean>

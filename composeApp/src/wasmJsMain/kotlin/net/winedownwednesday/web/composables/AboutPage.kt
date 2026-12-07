@@ -71,24 +71,28 @@ fun AboutPage(
 ) {
     val viewModel: AboutPageViewModel = koinInject()
     val aboutSections by viewModel.aboutSections.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val lastError by viewModel.lastError.collectAsState()
     val selectedSection by viewModel.selectedSection.collectAsState()
 
     val isTouchDevice = LocalIsTouchDevice.current
     var isRefreshing by remember { mutableStateOf(false) }
 
     val aboutListState = rememberLazyListState()
+    val chunkedSections = remember(aboutSections) { aboutSections.chunked(2) }
 
     val aboutContent: @Composable () -> Unit = {
     Surface(color = MaterialTheme.colorScheme.background) {
         Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state          = aboutListState,
-                modifier       = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
-                contentPadding = PaddingValues(bottom = 120.dp)
-            ) {
-            item {
+            ShimmerHost(active = isLoading && aboutSections.isEmpty()) {
+                LazyColumn(
+                    state          = aboutListState,
+                    modifier       = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                    contentPadding = PaddingValues(bottom = 120.dp)
+                ) {
+            item(key = "about_hero", contentType = "hero") {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
@@ -127,12 +131,46 @@ fun AboutPage(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(32.dp)) }
+            item(key = "about_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(32.dp)) }
 
-            if (sizeInfo.isCompact) {
+            if (isLoading && aboutSections.isEmpty()) {
+                if (sizeInfo.isCompact) {
+                    items(4, key = { "about_skel_$it" }, contentType = { "about_skel" }) {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            AboutCardSkeleton()
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                } else {
+                    items(2, key = { "about_skel_row_$it" }, contentType = { "about_skel_row" }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = sizeInfo.horizontalPadding),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) { AboutCardSkeleton() }
+                            Box(modifier = Modifier.weight(1f)) { AboutCardSkeleton() }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+            } else if (aboutSections.isEmpty() && lastError != null) {
+                item(key = "about_error", contentType = "error") {
+                    OfflineOrErrorState(
+                        title = "Couldn't load Our Story",
+                        subtitle = lastError ?: "Check your connection and try again.",
+                        onRetry = { viewModel.refresh {} },
+                    )
+                }
+            } else if (sizeInfo.isCompact) {
                 // Compact: single-column stacked cards
-                itemsIndexed(aboutSections) { index, aboutSection ->
-                    GridItemReveal(index = index) {
+                itemsIndexed(
+                    items = aboutSections,
+                    key = { idx, section -> "${section.title}_$idx" },
+                    contentType = { _, _ -> "about_compact" },
+                ) { index, aboutSection ->
+                    GridItemReveal(index = index, itemKey = "about_mob_${aboutSection.title}") {
                         CompactScreenAboutCard(
                             section = aboutSection,
                             onClick = { viewModel.selectSection(aboutSection) }
@@ -142,11 +180,13 @@ fun AboutPage(
                 }
             } else {
                 // Medium, Expanded, Large, XLarge: 2-column grid
-                val chunkedSections = aboutSections.chunked(2)
-
-                items(chunkedSections.size) { chunkIndex ->
+                items(
+                    count = chunkedSections.size,
+                    key = { chunkIndex -> "about_row_$chunkIndex" },
+                    contentType = { "about_row" },
+                ) { chunkIndex ->
                     val chunk = chunkedSections[chunkIndex]
-                    GridItemReveal(index = chunkIndex) {
+                    GridItemReveal(index = chunkIndex, itemKey = "about_row_$chunkIndex") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -165,6 +205,7 @@ fun AboutPage(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                 }
+            }
             }
             }
             VerticalScrollbar(
