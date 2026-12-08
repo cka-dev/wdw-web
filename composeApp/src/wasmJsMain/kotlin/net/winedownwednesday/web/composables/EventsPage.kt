@@ -91,8 +91,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.HtmlElementView
 import androidx.compose.ui.window.Dialog
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import coil3.size.Size
@@ -151,6 +153,8 @@ fun EventsPage(
 
     val selectedEvent by viewModel.selectedEvent.collectAsState()
     val userProfileData by authPageViewModel.profileData.collectAsState()
+    val isFetchingProfile by authPageViewModel.isFetchingProfile.collectAsState()
+    val profileFetchFailed by authPageViewModel.profileFetchFailed.collectAsState()
     val flags = LocalFeatureFlags.current
     val isUserAuthenticated = uiState is LoginUIState.Authenticated
     val pageScope = rememberCoroutineScope()
@@ -166,6 +170,28 @@ fun EventsPage(
             when {
                 !isUserAuthenticated -> {
                     window.alert("You need to register or log in to RSVP.")
+                }
+                flags.onboardingEnforcement &&
+                    userProfileData == null &&
+                    isFetchingProfile -> {
+                    window.alert(
+                        "Still loading your profile. Please try again in a moment."
+                    )
+                }
+                flags.onboardingEnforcement &&
+                    userProfileData == null &&
+                    profileFetchFailed -> {
+                    val userEmail = authPageViewModel.email.value
+                    if (NetworkMonitor.isOnline.value && userEmail.isNotBlank()) {
+                        authPageViewModel.fetchProfile(userEmail, force = true)
+                        window.alert(
+                            "Unable to load your profile right now. Retrying — please try again in a moment."
+                        )
+                    } else {
+                        window.alert(
+                            "You're offline and unable to load your profile. Please reconnect and try again."
+                        )
+                    }
                 }
                 flags.onboardingEnforcement && userProfileData?.isOnboardingComplete != true -> {
                     window.alert(
@@ -561,17 +587,24 @@ fun EventCard(
             ) {
                 val platformContext = LocalPlatformContext.current
                 val hasImage = event.imageUrl.isNotBlank()
-                var imageLoaded by remember(event.imageUrl) { mutableStateOf(false) }
-                var imageFailed by remember(event.imageUrl) { mutableStateOf(false) }
+                val cacheKey = "${event.imageUrl}#card800x450"
                 val cardRequest = remember(event.imageUrl, platformContext) {
                     if (!hasImage) null
                     else ImageRequest.Builder(platformContext)
                         .data(event.imageUrl)
                         .size(Size(800, 450))
                         .scale(Scale.FILL)
-                        .memoryCacheKey("${event.imageUrl}#card800x450")
+                        .memoryCacheKey(cacheKey)
                         .build()
                 }
+                var imageLoaded by remember(cardRequest) {
+                    val inMemory = cardRequest != null &&
+                        SingletonImageLoader.get(platformContext).memoryCache?.get(
+                            MemoryCache.Key(cacheKey)
+                        ) != null
+                    mutableStateOf(inMemory)
+                }
+                var imageFailed by remember(cardRequest) { mutableStateOf(false) }
                 if (!hasImage || !imageLoaded || imageFailed) {
                     Image(
                         painter = painterResource(Res.drawable.placeholder),

@@ -9,13 +9,17 @@ import net.winedownwednesday.web.data.models.ContentBlock
 import net.winedownwednesday.web.data.models.InitialDataResponse
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.network.shouldAcceptEarly304
 import net.winedownwednesday.web.data.network.shouldConsumeEarlyInitialData
+import net.winedownwednesday.web.data.repositories.BlockedUsersState
+import net.winedownwednesday.web.data.repositories.clearBlockedUsersState
 import net.winedownwednesday.web.data.repositories.mergeCompactBlogPosts
 import net.winedownwednesday.web.data.repositories.nextBlockedUsersOnBlock
 import net.winedownwednesday.web.data.repositories.nextBlockedUsersOnUnblock
+import net.winedownwednesday.web.data.repositories.reduceBlockedUsersFetch
 import net.winedownwednesday.web.viewmodels.applyTargetedRsvpRollback
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -182,6 +186,82 @@ class OfflineCacheTest {
 
         val afterUnblock = nextBlockedUsersOnUnblock(current = afterDupBlock, target = "user-1")
         assertEquals(listOf("user-2"), afterUnblock)
+    }
+
+    @Test
+    fun blockedUsersFetchFailureKeepsLoadedFalseAndSetsErrorInsteadOfFalseEmpty() {
+        val initial = BlockedUsersState()
+        assertNull(initial.users)
+        assertFalse(initial.loaded)
+        assertNull(initial.error)
+
+        // Offline failure on cold boot must NOT mark loaded = true or poison cache with emptyList()
+        val afterOfflineFailure = reduceBlockedUsersFetch(
+            current = initial,
+            result = ApiResult.Error(""),
+            isOnline = false,
+        )
+        assertNull(afterOfflineFailure.users)
+        assertFalse(afterOfflineFailure.loaded)
+        val offlineError = afterOfflineFailure.error
+        assertNotNull(offlineError)
+        assertTrue(offlineError.contains("offline", ignoreCase = true))
+
+        // Online network/server failure must also keep loaded = false and preserve server error message
+        val afterNetworkFailure = reduceBlockedUsersFetch(
+            current = initial,
+            result = ApiResult.Error("Service temporarily unavailable"),
+            isOnline = true,
+        )
+        assertNull(afterNetworkFailure.users)
+        assertFalse(afterNetworkFailure.loaded)
+        assertEquals("Service temporarily unavailable", afterNetworkFailure.error)
+
+        // Blank online error falls back to a non-blank user-facing error message
+        val afterBlankFailure = reduceBlockedUsersFetch(
+            current = initial,
+            result = ApiResult.Error(""),
+            isOnline = true,
+        )
+        assertNull(afterBlankFailure.users)
+        assertFalse(afterBlankFailure.loaded)
+        assertNotNull(afterBlankFailure.error)
+        assertTrue(afterBlankFailure.error.orEmpty().isNotBlank())
+
+        // Genuine empty list from server marks loaded = true and clears error
+        val afterEmptySuccess = reduceBlockedUsersFetch(
+            current = afterOfflineFailure,
+            result = ApiResult.Success(emptyList()),
+            isOnline = true,
+        )
+        assertEquals(emptyList(), afterEmptySuccess.users)
+        assertTrue(afterEmptySuccess.loaded)
+        assertNull(afterEmptySuccess.error)
+
+        // Subsequent refresh failure preserves previously loaded blocked users while surfacing error
+        val afterPopulatedSuccess = reduceBlockedUsersFetch(
+            current = afterEmptySuccess,
+            result = ApiResult.Success(listOf("user-a", "user-b")),
+            isOnline = true,
+        )
+        assertEquals(listOf("user-a", "user-b"), afterPopulatedSuccess.users)
+        assertTrue(afterPopulatedSuccess.loaded)
+        assertNull(afterPopulatedSuccess.error)
+
+        val afterRefreshError = reduceBlockedUsersFetch(
+            current = afterPopulatedSuccess,
+            result = ApiResult.Error("Timeout"),
+            isOnline = true,
+        )
+        assertEquals(listOf("user-a", "user-b"), afterRefreshError.users)
+        assertTrue(afterRefreshError.loaded)
+        assertEquals("Timeout", afterRefreshError.error)
+
+        // Clearing cache resets users, loaded, and error
+        val cleared = clearBlockedUsersState()
+        assertNull(cleared.users)
+        assertFalse(cleared.loaded)
+        assertNull(cleared.error)
     }
 
     @Test

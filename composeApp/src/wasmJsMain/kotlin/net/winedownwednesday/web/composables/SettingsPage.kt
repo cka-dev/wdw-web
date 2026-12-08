@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,12 +64,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.BlockedUserInfo
 import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.PasskeyInfo
 import net.winedownwednesday.web.composables.LocalFeatureFlags
 import net.winedownwednesday.web.ui.icons.WdwIcons
+import org.koin.compose.koinInject
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -89,14 +93,28 @@ fun SettingsPage(
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val appRepository: AppRepository = koinInject()
+    val scope = rememberCoroutineScope()
     val userProfile by viewModel.profileData.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val isLoadingBlockedUsers by viewModel.isLoadingBlockedUsers.collectAsStateWithLifecycle()
+    val repoLoadingBlockedUsers by appRepository.isLoadingBlockedUsers.collectAsStateWithLifecycle()
+    val blockedUsersLoaded by appRepository.blockedUsersLoaded.collectAsStateWithLifecycle()
+    val blockedUsersError by appRepository.blockedUsersError.collectAsStateWithLifecycle()
+    val isBlockedUsersLoading = isLoadingBlockedUsers || repoLoadingBlockedUsers
     val isUnblocking by viewModel.isUnblocking.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val passkeys by viewModel.passkeys.collectAsStateWithLifecycle()
     val isLoadingPasskeys by viewModel.isLoadingPasskeys.collectAsStateWithLifecycle()
     val passkeyError by viewModel.passkeyError.collectAsStateWithLifecycle()
+
+    val retryBlockedUsers: () -> Unit = {
+        if (appRepository.blockedUsers.value == null) {
+            viewModel.fetchBlockedUsers()
+        } else {
+            scope.launch { appRepository.refreshBlockedUsers() }
+        }
+    }
 
     val flags = LocalFeatureFlags.current
     val visibleCategories = SettingsCategory.entries.filter {
@@ -205,8 +223,11 @@ fun SettingsPage(
                         item {
                             PrivacySection(
                                 blockedUsers = blockedUsers,
-                                isLoading = isLoadingBlockedUsers,
+                                isLoading = isBlockedUsersLoading,
+                                isLoaded = blockedUsersLoaded,
+                                errorMessage = blockedUsersError,
                                 isUnblocking = isUnblocking,
+                                onRetry = retryBlockedUsers,
                                 onUnblock = { userId ->
                                     viewModel.unblockUser(userId) { }
                                 }
@@ -346,8 +367,11 @@ fun SettingsPage(
                                             )
                                             SettingsCategory.PRIVACY -> PrivacySection(
                                                 blockedUsers = blockedUsers,
-                                                isLoading = isLoadingBlockedUsers,
+                                                isLoading = isBlockedUsersLoading,
+                                                isLoaded = blockedUsersLoaded,
+                                                errorMessage = blockedUsersError,
                                                 isUnblocking = isUnblocking,
+                                                onRetry = retryBlockedUsers,
                                                 onUnblock = { email ->
                                                     viewModel.unblockUser(email) { }
                                                 }
@@ -1172,7 +1196,10 @@ private fun ChangePasswordDialog(
 private fun PrivacySection(
     blockedUsers: List<BlockedUserInfo>,
     isLoading: Boolean = false,
+    isLoaded: Boolean = false,
+    errorMessage: String? = null,
     isUnblocking: Boolean,
+    onRetry: () -> Unit = {},
     onUnblock: (String) -> Unit
 ) {
     var confirmUnblockTarget by remember { mutableStateOf<BlockedUserInfo?>(null) }
@@ -1213,7 +1240,7 @@ private fun PrivacySection(
 
             HorizontalDivider(color = Color(0xFF444444))
 
-            if (isLoading && blockedUsers.isEmpty()) {
+            if ((isLoading || (!isLoaded && errorMessage == null)) && blockedUsers.isEmpty()) {
                 ShimmerHost {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         repeat(2) {
@@ -1221,7 +1248,18 @@ private fun PrivacySection(
                         }
                     }
                 }
-            } else if (blockedUsers.isEmpty()) {
+            } else if (errorMessage != null && blockedUsers.isEmpty()) {
+                MaterialTheme(
+                    colorScheme = MaterialTheme.colorScheme.copy(onSurface = Color.White)
+                ) {
+                    OfflineOrErrorState(
+                        title = "Couldn't load blocked users",
+                        subtitle = errorMessage,
+                        onRetry = onRetry,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+            } else if (isLoaded && errorMessage == null && blockedUsers.isEmpty()) {
                 Text(
                     "You haven't blocked anyone.",
                     color = Color.Gray,

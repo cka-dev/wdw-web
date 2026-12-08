@@ -8,6 +8,7 @@ import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
@@ -33,6 +34,9 @@ import net.winedownwednesday.web.data.network.CloudFunctionUrls
 import net.winedownwednesday.web.JsChatMessage
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.StreamBridge
+import net.winedownwednesday.web.awaitStreamBridgeReady
+import net.winedownwednesday.web.isAiBridgeReady
+import net.winedownwednesday.web.isStreamBridgeReady
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.FcmInstanceRegistrationRequest
 import net.winedownwednesday.web.data.models.StreamTokenResponse
@@ -156,8 +160,14 @@ class MessagingViewModel(
     private val _isLoadingMessages = MutableStateFlow(false)
     val isLoadingMessages = _isLoadingMessages.asStateFlow()
 
+    private val _messagesLoadError = MutableStateFlow<String?>(null)
+    val messagesLoadError: StateFlow<String?> = _messagesLoadError.asStateFlow()
+
     private val _isLoadingThread = MutableStateFlow(false)
     val isLoadingThread = _isLoadingThread.asStateFlow()
+
+    private val _threadLoadError = MutableStateFlow<String?>(null)
+    val threadLoadError: StateFlow<String?> = _threadLoadError.asStateFlow()
 
     private val _searchResults = MutableStateFlow<List<JsStreamUser>>(emptyList())
     val searchResults = _searchResults.asStateFlow()
@@ -179,6 +189,33 @@ class MessagingViewModel(
 
     private val _blockedUserProfiles = MutableStateFlow<List<JsStreamUser>>(emptyList())
     val blockedUserProfiles = _blockedUserProfiles.asStateFlow()
+
+    val blockedUsersLoaded: StateFlow<Boolean> = appRepository.blockedUsersLoaded
+
+    private val _blockedProfilesResolved = MutableStateFlow(false)
+    val blockedUsersDialogLoaded: StateFlow<Boolean> = combine(
+        appRepository.blockedUsersLoaded,
+        _blockedEmails,
+        _blockedProfilesResolved,
+    ) { repoLoaded, ids, profilesResolved ->
+        repoLoaded && (ids.isEmpty() || profilesResolved)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _isLoadingBlockedProfiles = MutableStateFlow(false)
+    val isLoadingBlockedUsers: StateFlow<Boolean> = combine(
+        appRepository.isLoadingBlockedUsers,
+        _isLoadingBlockedProfiles,
+    ) { repoLoading, profilesLoading ->
+        repoLoading || profilesLoading
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _blockedProfilesError = MutableStateFlow<String?>(null)
+    val blockedUsersError: StateFlow<String?> = combine(
+        appRepository.blockedUsersError,
+        _blockedProfilesError,
+    ) { repoErr, profileErr ->
+        repoErr ?: profileErr
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // Derived: automatically hides messages from blocked users
     val messages = combine(
@@ -211,6 +248,7 @@ class MessagingViewModel(
     private var _chatConnectionRequested: Boolean = false
     private var _connectJob: Job? = null
     private var _loadMessagesJob: Job? = null
+    private var _loadThreadJob: Job? = null
     private var _loadMembersJob: Job? = null
     private var _searchUsersJob: Job? = null
     private var _searchGeneration: Long = 0L
@@ -270,6 +308,14 @@ class MessagingViewModel(
                     _blockedUserProfiles.update { profiles ->
                         profiles.filter { it.id in blocked }
                     }
+                    val resolvedIds = _blockedUserProfiles.value.map { it.id }.toSet()
+                    if (blocked.any { it !in resolvedIds }) {
+                        _blockedProfilesResolved.value = false
+                    }
+                } else {
+                    _blockedEmails.value = emptyList()
+                    _blockedUserProfiles.value = emptyList()
+                    _blockedProfilesResolved.value = false
                 }
             }
         }
@@ -279,11 +325,17 @@ class MessagingViewModel(
                 connectToChat()
                 fetchBlockedUsers()
             } else {
+                if (!appRepository.blockedUsersLoaded.value) {
+                    fetchBlockedUsers()
+                }
                 viewModelScope.launch {
                     loadChannelsInternal()
                     _selectedChannelId.value?.let { chId ->
                         loadMessagesInternal(chId, forceRefresh = true)
                         refreshChannelMembers(chId, forceRefresh = false)
+                        _threadParentMessage.value?.let { parent ->
+                            loadThreadReplies(chId, parent.id)
+                        }
                     }
                 }
             }
@@ -356,6 +408,16 @@ class MessagingViewModel(
                 _error.value = if (_channels.value.isEmpty()) {
                     "You're offline. Reconnect to access Bubbly Chat."
                 } else null
+                if (_selectedChannelId.value != null && _messages.value.isEmpty()) {
+                    _isLoadingMessages.value = false
+                    _messagesLoadError.value =
+                        "You're offline. Connect to the internet to load messages in this conversation."
+                }
+                if (_threadParentMessage.value != null && _threadReplies.value.isEmpty()) {
+                    _isLoadingThread.value = false
+                    _threadLoadError.value =
+                        "You're offline. Connect to the internet to load thread replies."
+                }
                 _isConnecting.value = false
                 return@launch
             }
@@ -365,6 +427,12 @@ class MessagingViewModel(
                 when (val result = appRepository.fetchStreamToken()) {
                     is ApiResult.Success -> {
                         val response = result.data
+
+                        // Wait for deferred stream-bridge.js if Wasm booted ahead of it
+                        if (!awaitStreamBridgeReady()) {
+                            _error.value = "Chat bridge is still loading. Please try again."
+                            return@launch
+                        }
 
                         // Initialize StreamBridge before marking session connected
                         StreamBridge.connectUser(
@@ -400,6 +468,9 @@ class MessagingViewModel(
                         _selectedChannelId.value?.let { activeChannelId ->
                             loadMessagesInternal(activeChannelId, forceRefresh = true)
                             refreshChannelMembers(activeChannelId, forceRefresh = false)
+                            _threadParentMessage.value?.let { parent ->
+                                loadThreadReplies(activeChannelId, parent.id)
+                            }
                         }
 
                         // Auto-register device for push if permission already granted
@@ -411,13 +482,34 @@ class MessagingViewModel(
                     }
                     is ApiResult.Error -> {
                         _error.value = result.message
+                        if (_selectedChannelId.value != null && _messages.value.isEmpty()) {
+                            _isLoadingMessages.value = false
+                            _messagesLoadError.value = result.message.ifBlank {
+                                "Couldn't load messages. Check your connection and try again."
+                            }
+                        }
+                        if (_threadParentMessage.value != null && _threadReplies.value.isEmpty()) {
+                            _isLoadingThread.value = false
+                            _threadLoadError.value = result.message.ifBlank {
+                                "Couldn't load thread replies. Check your connection and try again."
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _streamToken.value = null
-                _error.value = e.message ?: "Unknown error connecting to chat"
+                val errMsg = e.message ?: "Unknown error connecting to chat"
+                _error.value = errMsg
+                if (_selectedChannelId.value != null && _messages.value.isEmpty()) {
+                    _isLoadingMessages.value = false
+                    _messagesLoadError.value = errMsg
+                }
+                if (_threadParentMessage.value != null && _threadReplies.value.isEmpty()) {
+                    _isLoadingThread.value = false
+                    _threadLoadError.value = errMsg
+                }
             } finally {
                 _isConnecting.value = false
             }
@@ -464,6 +556,7 @@ class MessagingViewModel(
             _messages.value = emptyList()
             _channelMembers.value = emptyList()
             _isLoadingMessages.value = false
+            _messagesLoadError.value = null
             _messageSearchQuery.value = ""
             dismissCatchUp()
             return
@@ -482,6 +575,7 @@ class MessagingViewModel(
         clearVinoCards()
 
         _selectedChannelId.value = channelId
+        _messagesLoadError.value = null
         // Prevent flashing previous channel's messages when switching to an uncached channel
         val cached = messageCache[channelId]
         if (cached != null) {
@@ -884,11 +978,14 @@ class MessagingViewModel(
         forceRefresh: Boolean = false,
     ) {
         if (channelId != _selectedChannelId.value) return
+        var hasCachedMessages = false
         // 1. Serve from in-memory cache immediately if available
         val inMem = messageCache[channelId]
         if (inMem != null) {
+            hasCachedMessages = true
             if (channelId == _selectedChannelId.value) {
                 _messages.value = inMem
+                _messagesLoadError.value = null
                 _isLoadingMessages.value = false
             }
         } else {
@@ -903,8 +1000,10 @@ class MessagingViewModel(
                         jsArr[i]?.let { cachedList.add(it) }
                     }
                     if (cachedList.isNotEmpty() && channelId == _selectedChannelId.value) {
+                        hasCachedMessages = true
                         messageCache[channelId] = cachedList
                         _messages.value = cachedList
+                        _messagesLoadError.value = null
                         _isLoadingMessages.value = false
                     }
                 }
@@ -912,7 +1011,21 @@ class MessagingViewModel(
         }
 
         if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
-            if (channelId == _selectedChannelId.value) _isLoadingMessages.value = false
+            if (channelId == _selectedChannelId.value) {
+                val waitingForLiveConnect = NetworkMonitor.isOnline.value &&
+                    _streamToken.value == null &&
+                    _connectJob?.isActive == true
+                if (!waitingForLiveConnect) {
+                    _isLoadingMessages.value = false
+                    if (!hasCachedMessages && _messages.value.isEmpty()) {
+                        _messagesLoadError.value = if (!NetworkMonitor.isOnline.value) {
+                            "You're offline. Connect to the internet to load messages in this conversation."
+                        } else {
+                            "Couldn't load messages right now. Please try again."
+                        }
+                    }
+                }
+            }
             return
         }
 
@@ -939,6 +1052,7 @@ class MessagingViewModel(
             // Guard against stale responses after rapid channel switching
             if (channelId != _selectedChannelId.value) return
             _messages.value = merged
+            _messagesLoadError.value = null
             _isLoadingMessages.value = false
 
             // Only mark channel as read when there are actually unread messages
@@ -953,9 +1067,42 @@ class MessagingViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            if (channelId == _selectedChannelId.value &&
+                !hasCachedMessages &&
+                _messages.value.isEmpty()
+            ) {
+                _messagesLoadError.value = if (!NetworkMonitor.isOnline.value) {
+                    "You're offline. Connect to the internet to load messages in this conversation."
+                } else {
+                    "Couldn't load messages. Check your connection and try again."
+                }
+            }
         } finally {
             if (channelId == _selectedChannelId.value) {
                 _isLoadingMessages.value = false
+            }
+        }
+    }
+
+    fun retryLoadMessages() {
+        val channelId = _selectedChannelId.value ?: return
+        _messagesLoadError.value = null
+        if (!NetworkMonitor.isOnline.value) {
+            if (_messages.value.isEmpty()) {
+                _messagesLoadError.value =
+                    "You're offline. Connect to the internet to load messages in this conversation."
+            }
+            return
+        }
+        if (_messages.value.isEmpty()) {
+            _isLoadingMessages.value = true
+        }
+        if (_streamToken.value == null) {
+            connectToChat()
+        } else {
+            _loadMessagesJob?.cancel()
+            _loadMessagesJob = viewModelScope.launch {
+                loadMessagesInternal(channelId, forceRefresh = true)
             }
         }
     }
@@ -1373,24 +1520,93 @@ class MessagingViewModel(
     fun openThread(parentMessage: JsChatMessage) {
         _threadParentMessage.value = parentMessage
         _threadReplies.value = emptyList()
+        _threadLoadError.value = null
         val channelId = _selectedChannelId.value ?: return
-        viewModelScope.launch {
+        loadThreadReplies(channelId, parentMessage.id)
+    }
+
+    private fun loadThreadReplies(channelId: String, parentId: String) {
+        _loadThreadJob?.cancel()
+        _threadLoadError.value = null
+        if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
+            val waitingForLiveConnect = NetworkMonitor.isOnline.value &&
+                _streamToken.value == null &&
+                _connectJob?.isActive == true
+            if (!waitingForLiveConnect) {
+                _isLoadingThread.value = false
+                if (_threadReplies.value.isEmpty()) {
+                    _threadLoadError.value = if (!NetworkMonitor.isOnline.value) {
+                        "You're offline. Connect to the internet to load thread replies."
+                    } else {
+                        "Couldn't load thread replies right now. Please try again."
+                    }
+                }
+            } else {
+                _isLoadingThread.value = true
+            }
+            return
+        }
+        _loadThreadJob = viewModelScope.launch {
             _isLoadingThread.value = true
             try {
-                val replies = StreamBridge.getThreadReplies(channelId, parentMessage.id)
+                val replies = StreamBridge.getThreadReplies(channelId, parentId)
                     .await<JsArray<JsChatMessage>>()
+                if (_selectedChannelId.value != channelId ||
+                    _threadParentMessage.value?.id != parentId
+                ) {
+                    return@launch
+                }
                 _threadReplies.value = (0 until replies.length).mapNotNull { replies[it] }
+                _threadLoadError.value = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
+                if (_selectedChannelId.value == channelId &&
+                    _threadParentMessage.value?.id == parentId &&
+                    _threadReplies.value.isEmpty()
+                ) {
+                    _threadLoadError.value = if (!NetworkMonitor.isOnline.value) {
+                        "You're offline. Connect to the internet to load thread replies."
+                    } else {
+                        "Couldn't load thread replies. Check your connection and try again."
+                    }
+                }
             } finally {
-                _isLoadingThread.value = false
+                if (_selectedChannelId.value == channelId &&
+                    _threadParentMessage.value?.id == parentId
+                ) {
+                    _isLoadingThread.value = false
+                }
             }
         }
     }
 
+    fun retryLoadThread() {
+        val channelId = _selectedChannelId.value ?: return
+        val parent = _threadParentMessage.value ?: return
+        _threadLoadError.value = null
+        if (!NetworkMonitor.isOnline.value) {
+            if (_threadReplies.value.isEmpty()) {
+                _threadLoadError.value =
+                    "You're offline. Connect to the internet to load thread replies."
+            }
+            return
+        }
+        if (_streamToken.value == null) {
+            _isLoadingThread.value = true
+            connectToChat()
+        } else {
+            loadThreadReplies(channelId, parent.id)
+        }
+    }
+
     fun closeThread() {
+        _loadThreadJob?.cancel()
+        _loadThreadJob = null
         _threadParentMessage.value = null
         _threadReplies.value = emptyList()
         _isLoadingThread.value = false
+        _threadLoadError.value = null
     }
 
     fun sendThreadReply(text: String, file: org.w3c.files.File? = null) {
@@ -1471,6 +1687,7 @@ class MessagingViewModel(
                                 ) {
                                     _threadReplies.value = (0 until replies.length)
                                         .mapNotNull { replies[it] }
+                                    _threadLoadError.value = null
                                 }
                             } catch (_: Exception) {}
                         }
@@ -1627,6 +1844,8 @@ class MessagingViewModel(
         _connectJob = null
         _loadMessagesJob?.cancel()
         _loadMessagesJob = null
+        _loadThreadJob?.cancel()
+        _loadThreadJob = null
         _loadMembersJob?.cancel()
         _loadMembersJob = null
         ++_searchGeneration
@@ -1652,6 +1871,13 @@ class MessagingViewModel(
         _blockedEmails.value = emptyList()
         _blockedUserProfiles.value = emptyList()
         _isConnecting.value = false
+        _isLoadingMessages.value = false
+        _messagesLoadError.value = null
+        _isLoadingThread.value = false
+        _threadLoadError.value = null
+        _isLoadingBlockedProfiles.value = false
+        _blockedProfilesResolved.value = false
+        _blockedProfilesError.value = null
         _isAdmin.value = false
         _error.value = null
         _notificationsEnabled.value = false
@@ -1680,19 +1906,21 @@ class MessagingViewModel(
 
     fun disconnect() {
         resetLocalState()
+        if (!isStreamBridgeReady()) return
         viewModelScope.launch {
             try {
                 StreamBridge.disconnectUser().await<JsAny?>()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
 
     suspend fun disconnectAndAwait() {
         resetLocalState()
+        if (!isStreamBridgeReady()) return
         try {
             StreamBridge.disconnectUser().await<JsAny?>()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -1732,14 +1960,34 @@ class MessagingViewModel(
         _reportDialogTarget.value = null
     }
 
-    fun fetchBlockedUserProfiles() {
+    fun fetchBlockedUserProfiles(forceRefresh: Boolean = false) {
         viewModelScope.launch {
-            val ids = _blockedEmails.value
-            if (ids.isEmpty()) {
-                _blockedUserProfiles.value = emptyList()
-                return@launch
-            }
+            _isLoadingBlockedProfiles.value = true
+            _blockedProfilesError.value = null
             try {
+                if (forceRefresh || !appRepository.blockedUsersLoaded.value) {
+                    appRepository.getBlockedUsers(forceRefresh = forceRefresh)
+                }
+                if (!appRepository.blockedUsersLoaded.value) {
+                    return@launch
+                }
+                val ids = appRepository.blockedUsers.value ?: _blockedEmails.value
+                _blockedEmails.value = ids
+                if (ids.isEmpty()) {
+                    _blockedUserProfiles.value = emptyList()
+                    _blockedProfilesResolved.value = true
+                    return@launch
+                }
+                if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
+                    if (_blockedUserProfiles.value.isEmpty()) {
+                        _blockedProfilesError.value = if (!NetworkMonitor.isOnline.value) {
+                            "You're offline. Connect to the internet to load blocked users."
+                        } else {
+                            "Couldn't load blocked users right now. Please try again."
+                        }
+                    }
+                    return@launch
+                }
                 val csv = ids.joinToString(",")
                 val users = StreamBridge.queryUsersByIds(csv).await<JsArray<JsStreamUser>>()
                 val result = mutableListOf<JsStreamUser>()
@@ -1747,8 +1995,20 @@ class MessagingViewModel(
                     users[i]?.let { result.add(it) }
                 }
                 _blockedUserProfiles.value = result
+                _blockedProfilesResolved.value = true
+                _blockedProfilesError.value = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                _blockedUserProfiles.value = emptyList()
+                if (_blockedUserProfiles.value.isEmpty()) {
+                    _blockedProfilesError.value = if (!NetworkMonitor.isOnline.value) {
+                        "You're offline. Connect to the internet to load blocked users."
+                    } else {
+                        "Couldn't load blocked users. Check your connection and try again."
+                    }
+                }
+            } finally {
+                _isLoadingBlockedProfiles.value = false
             }
         }
     }
@@ -2190,9 +2450,10 @@ class MessagingViewModel(
      * Checks if on-device AI is available (Chrome Prompt API).
      */
     fun isOnDeviceAiAvailable(): Boolean {
+        if (!isAiBridgeReady()) return false
         return try {
             AiBridge.isOnDeviceAvailable()
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }

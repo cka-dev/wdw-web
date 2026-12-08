@@ -72,7 +72,7 @@ import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import kotlinx.serialization.modules.subclass
-import net.winedownwednesday.web.StreamBridge
+import net.winedownwednesday.web.setStreamMentionAllEnabled
 import net.winedownwednesday.web.loadThemePreference
 import net.winedownwednesday.web.saveThemePreference
 import net.winedownwednesday.web.ui.icons.WdwIcons
@@ -416,7 +416,7 @@ fun AppNavigation(
         // Sync @all flag to the JS bridge so _extractMentions
         // only expands @all when the server flag is enabled.
         LaunchedEffect(featureFlags.mentionAll) {
-            StreamBridge.mentionAllEnabled = featureFlags.mentionAll
+            setStreamMentionAllEnabled(featureFlags.mentionAll)
         }
 
         LaunchedEffect(featureFlags.whatsNew, whatsNew) {

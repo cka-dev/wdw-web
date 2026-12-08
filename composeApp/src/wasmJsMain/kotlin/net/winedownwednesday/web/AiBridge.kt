@@ -1,6 +1,23 @@
 package net.winedownwednesday.web
 
+import kotlinx.coroutines.delay
 import kotlin.js.Promise
+
+@JsFun(
+    """() => typeof window !== "undefined" && typeof window.wdwAiBridge !== "undefined" && window.wdwAiBridge !== null"""
+)
+external fun isAiBridgeReady(): Boolean
+
+suspend fun awaitAiBridgeReady(timeoutMs: Int = 5000): Boolean {
+    if (isAiBridgeReady()) return true
+    var elapsed = 0
+    while (elapsed < timeoutMs) {
+        delay(25)
+        elapsed += 25
+        if (isAiBridgeReady()) return true
+    }
+    return isAiBridgeReady()
+}
 
 /**
  * Kotlin/Wasm external declarations for the AI bridge (ai-bridge.js).

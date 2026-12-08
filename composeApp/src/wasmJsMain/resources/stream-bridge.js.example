@@ -12,7 +12,7 @@ window.wdwStreamBridge = {
     client: null,
     currentChannel: null,
     messageCallbacks: [],
-    mentionAllEnabled: false,
+    mentionAllEnabled: Boolean(typeof window !== 'undefined' && window.__wdwMentionAllEnabled),
     _unsubscribe: null,
     _opQueue: Promise.resolve(),
     _fullHistoryLoaded: new Set(),

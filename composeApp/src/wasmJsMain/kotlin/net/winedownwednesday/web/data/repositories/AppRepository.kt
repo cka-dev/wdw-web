@@ -1,5 +1,6 @@
 package net.winedownwednesday.web.data.repositories
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +114,16 @@ class AppRepository (
 
     private val _blockedUsers = MutableStateFlow<List<String>?>(null)
     val blockedUsers: StateFlow<List<String>?> = _blockedUsers.asStateFlow()
+
+    private val _blockedUsersLoaded = MutableStateFlow(false)
+    val blockedUsersLoaded: StateFlow<Boolean> = _blockedUsersLoaded.asStateFlow()
+
+    private val _blockedUsersError = MutableStateFlow<String?>(null)
+    val blockedUsersError: StateFlow<String?> = _blockedUsersError.asStateFlow()
+
+    private val _isLoadingBlockedUsers = MutableStateFlow(false)
+    val isLoadingBlockedUsers: StateFlow<Boolean> = _isLoadingBlockedUsers.asStateFlow()
+
     private var blockedUsersFetchedAtMs: Long = 0L
     private var inFlightBlockedUsers: CompletableDeferred<List<String>>? = null
     private var sessionGeneration: Long = 0L
@@ -123,6 +134,29 @@ class AppRepository (
     }
 
     /**
+     * Clears the cached blocked-user list and its loading/error state.
+     */
+    fun clearBlockedUsersCache() {
+        applyBlockedUsersState(clearBlockedUsersState())
+        _isLoadingBlockedUsers.value = false
+        blockedUsersFetchedAtMs = 0L
+        inFlightBlockedUsers?.complete(emptyList())
+        inFlightBlockedUsers = null
+    }
+
+    private fun currentBlockedUsersState(): BlockedUsersState = BlockedUsersState(
+        users = _blockedUsers.value,
+        loaded = _blockedUsersLoaded.value,
+        error = _blockedUsersError.value,
+    )
+
+    private fun applyBlockedUsersState(state: BlockedUsersState) {
+        _blockedUsers.value = state.users
+        _blockedUsersLoaded.value = state.loaded
+        _blockedUsersError.value = state.error
+    }
+
+    /**
      * Clears all session-scoped caches (FCM registration + blocked-user cache)
      * and advances [sessionGeneration] so any in-flight session-bound fetch
      * from a previous user cannot populate state after logout or account switch.
@@ -130,10 +164,7 @@ class AppRepository (
     fun clearUserSessionCaches() {
         sessionGeneration++
         clearFcmRegistration()
-        _blockedUsers.value = null
-        blockedUsersFetchedAtMs = 0L
-        inFlightBlockedUsers?.complete(emptyList())
-        inFlightBlockedUsers = null
+        clearBlockedUsersCache()
     }
 
     init {
@@ -586,6 +617,11 @@ class AppRepository (
     }
 
     /**
+     * Forces a fresh network fetch of the authenticated user's blocked-user IDs.
+     */
+    suspend fun refreshBlockedUsers(): List<String> = getBlockedUsers(forceRefresh = true)
+
+    /**
      * Fetches the authenticated user's blocked-user IDs with a 60s in-memory
      * cache and singleflight coalescing so Settings and Messaging never fire
      * duplicate `getBlockedUsers` requests.
@@ -595,19 +631,43 @@ class AppRepository (
         val now = Clock.System.now().toEpochMilliseconds()
         val cached = _blockedUsers.value
         if (!forceRefresh && cached != null && (now - blockedUsersFetchedAtMs) < 60_000L) {
+            _blockedUsersLoaded.value = true
+            _blockedUsersError.value = null
             return cached
+        }
+        if (!NetworkMonitor.isOnline.value) {
+            if (cached != null && _blockedUsersLoaded.value && !forceRefresh) {
+                return cached
+            }
+            if (gen == sessionGeneration) {
+                val next = reduceBlockedUsersFetch(
+                    current = currentBlockedUsersState(),
+                    result = ApiResult.Error(""),
+                    isOnline = false,
+                )
+                applyBlockedUsersState(next)
+                return next.users ?: emptyList()
+            }
+            return emptyList()
         }
         inFlightBlockedUsers?.let { existing ->
             return existing.await()
         }
         val deferred = CompletableDeferred<List<String>>()
         inFlightBlockedUsers = deferred
+        _isLoadingBlockedUsers.value = true
+        _blockedUsersError.value = null
         return try {
             when (val result = remoteDataSource.getBlockedUsers()) {
                 is ApiResult.Success -> {
                     val fresh = result.data
                     if (gen == sessionGeneration) {
-                        _blockedUsers.value = fresh
+                        val next = reduceBlockedUsersFetch(
+                            current = currentBlockedUsersState(),
+                            result = result,
+                            isOnline = NetworkMonitor.isOnline.value,
+                        )
+                        applyBlockedUsersState(next)
                         blockedUsersFetchedAtMs = Clock.System.now().toEpochMilliseconds()
                         deferred.complete(fresh)
                         fresh
@@ -617,9 +677,15 @@ class AppRepository (
                     }
                 }
                 is ApiResult.Error -> {
-                    // Never poison cache on transient/offline errors
+                    // Never poison cache on transient/offline errors; surface error state
                     val fallback = if (gen == sessionGeneration) {
-                        _blockedUsers.value ?: emptyList()
+                        val next = reduceBlockedUsersFetch(
+                            current = currentBlockedUsersState(),
+                            result = result,
+                            isOnline = NetworkMonitor.isOnline.value,
+                        )
+                        applyBlockedUsersState(next)
+                        next.users ?: emptyList()
                     } else {
                         emptyList()
                     }
@@ -627,9 +693,18 @@ class AppRepository (
                     fallback
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            deferred.cancel(e)
+            throw e
+        } catch (e: Exception) {
             val fallback = if (gen == sessionGeneration) {
-                _blockedUsers.value ?: emptyList()
+                val next = reduceBlockedUsersFetch(
+                    current = currentBlockedUsersState(),
+                    result = ApiResult.Error(e.message ?: ""),
+                    isOnline = NetworkMonitor.isOnline.value,
+                )
+                applyBlockedUsersState(next)
+                next.users ?: emptyList()
             } else {
                 emptyList()
             }
@@ -638,6 +713,9 @@ class AppRepository (
         } finally {
             if (inFlightBlockedUsers === deferred) {
                 inFlightBlockedUsers = null
+                if (gen == sessionGeneration) {
+                    _isLoadingBlockedUsers.value = false
+                }
             }
         }
     }
@@ -726,4 +804,35 @@ internal fun nextBlockedUsersOnUnblock(
     target: String,
 ): List<String>? {
     return current?.filterNot { it == target }
+}
+
+internal data class BlockedUsersState(
+    val users: List<String>? = null,
+    val loaded: Boolean = false,
+    val error: String? = null,
+)
+
+internal fun clearBlockedUsersState(): BlockedUsersState = BlockedUsersState()
+
+internal fun reduceBlockedUsersFetch(
+    current: BlockedUsersState,
+    result: ApiResult<List<String>>,
+    isOnline: Boolean = true,
+): BlockedUsersState {
+    return when (result) {
+        is ApiResult.Success -> BlockedUsersState(
+            users = result.data,
+            loaded = true,
+            error = null,
+        )
+        is ApiResult.Error -> {
+            val errorMsg = if (!isOnline) {
+                "You're offline. Connect to the internet to view blocked users."
+            } else {
+                result.message.takeIf { it.isNotBlank() }
+                    ?: "Couldn't load blocked users. Check your connection and try again."
+            }
+            current.copy(error = errorMsg)
+        }
+    }
 }

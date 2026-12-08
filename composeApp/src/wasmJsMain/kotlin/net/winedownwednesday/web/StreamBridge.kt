@@ -1,6 +1,74 @@
 package net.winedownwednesday.web
 
+import kotlinx.coroutines.delay
 import kotlin.js.Promise
+
+@JsFun(
+    """() => typeof window !== "undefined" && typeof window.wdwStreamBridge !== "undefined" && window.wdwStreamBridge !== null"""
+)
+external fun isStreamBridgeReady(): Boolean
+
+@JsFun(
+    """(enabled) => {
+    if (typeof window === "undefined") return;
+    window.__wdwMentionAllEnabled = Boolean(enabled);
+    if (window.wdwStreamBridge) {
+        window.wdwStreamBridge.mentionAllEnabled = Boolean(enabled);
+    }
+}"""
+)
+external fun setStreamMentionAllEnabled(enabled: Boolean)
+
+suspend fun awaitStreamBridgeReady(timeoutMs: Int = 5000): Boolean {
+    if (isStreamBridgeReady()) return true
+    var elapsed = 0
+    while (elapsed < timeoutMs) {
+        delay(25)
+        elapsed += 25
+        if (isStreamBridgeReady()) return true
+    }
+    return isStreamBridgeReady()
+}
+
+@JsFun(
+    """(onDragChange, onFileDrop) => {
+    if (typeof window === "undefined") return;
+    if (window.__wdwPendingDragDropListener) {
+        document.removeEventListener("DOMContentLoaded", window.__wdwPendingDragDropListener);
+        window.__wdwPendingDragDropListener = null;
+    }
+    if (typeof window.setupDragDrop === "function") {
+        window.setupDragDrop(onDragChange, onFileDrop);
+    } else {
+        const listener = () => {
+            window.__wdwPendingDragDropListener = null;
+            if (typeof window.setupDragDrop === "function") {
+                window.setupDragDrop(onDragChange, onFileDrop);
+            }
+        };
+        window.__wdwPendingDragDropListener = listener;
+        document.addEventListener("DOMContentLoaded", listener, { once: true });
+    }
+}"""
+)
+external fun setupDragDropSafe(
+    onDragChange: (Boolean) -> Unit,
+    onFileDrop: (org.w3c.files.File) -> Unit,
+)
+
+@JsFun(
+    """() => {
+    if (typeof window === "undefined") return;
+    if (window.__wdwPendingDragDropListener) {
+        document.removeEventListener("DOMContentLoaded", window.__wdwPendingDragDropListener);
+        window.__wdwPendingDragDropListener = null;
+    }
+    if (typeof window.clearDragDropCallbacks === "function") {
+        window.clearDragDropCallbacks();
+    }
+}"""
+)
+external fun clearDragDropCallbacksSafe()
 
 @JsName("wdwStreamBridge")
 external object StreamBridge {

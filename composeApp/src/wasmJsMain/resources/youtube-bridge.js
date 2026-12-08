@@ -12,9 +12,10 @@
 window.wdwYoutubeBridge = {
 
     player: null,
+    _readyTimer: null,
 
     /** Creates or replaces the YouTube iframe at Compose window coordinates. */
-    showPlayer: function(videoId, left, top, width, height) {
+    showPlayer: function(videoId, left, top, width, height, onReady) {
         this.hidePlayer();
 
         const trimmedId = typeof videoId === 'string' ? videoId.trim() : '';
@@ -40,6 +41,31 @@ window.wdwYoutubeBridge = {
         iframe.style.borderRadius    = '8px';
         iframe.style.backgroundColor = 'transparent';
         iframe.style.zIndex          = '10';
+
+        this.player = iframe;
+
+        // Notify Kotlin/Compose once the iframe finishes loading (or after a
+        // 4s fallback) so the loading spinner behind the iframe stops redrawing.
+        var self = this;
+        var readyFired = false;
+        var notifyReady = function() {
+            if (readyFired || self.player !== iframe) return;
+            readyFired = true;
+            if (self._readyTimer !== null) {
+                clearTimeout(self._readyTimer);
+                self._readyTimer = null;
+            }
+            if (typeof onReady === 'function') {
+                try {
+                    onReady();
+                } catch (e) {
+                    console.warn("YoutubeBridge: onReady callback error:", e);
+                }
+            }
+        };
+
+        iframe.addEventListener('load', notifyReady, { once: true });
+        this._readyTimer = setTimeout(notifyReady, 4000);
 
         // ── Determine where to insert the iframe ────────────────────────────
         //
@@ -84,7 +110,6 @@ window.wdwYoutubeBridge = {
             document.body.appendChild(iframe);
         }
 
-        this.player = iframe;
         // console.log("YoutubeBridge: player shown for", videoId,
                    // "at", left, top, width, height,
                    // "(shadowRoot:", !!shadow, "canvasDiv:", !!canvasDiv, ")");
@@ -92,10 +117,14 @@ window.wdwYoutubeBridge = {
 
     /** Removes the YouTube iframe. */
     hidePlayer: function() {
+        if (this._readyTimer !== null) {
+            clearTimeout(this._readyTimer);
+            this._readyTimer = null;
+        }
         if (this.player && this.player.parentNode) {
             this.player.parentNode.removeChild(this.player);
-            this.player = null;
         }
+        this.player = null;
         // Clean up orphans in shadowRoot or body
         ['shadowRoot', 'body'].forEach(function(key) {
             var root = key === 'shadowRoot' ? document.body.shadowRoot : document.body;

@@ -26,6 +26,7 @@ const APP_VERSION = '__APP_VERSION__';
 const STATIC_CACHE = 'wdw-static-v' + APP_VERSION;
 const IMAGE_CACHE = 'wdw-images-v1';
 const MAX_IMAGE_ENTRIES = 180;
+const NAV_TIMEOUT_MS = 3000;
 const COMPOSE_APP_URL = '/composeApp.js?v=' + APP_VERSION;
 
 const FIREBASE_SDK_ORIGIN = 'https://www.gstatic.com';
@@ -46,6 +47,8 @@ const APP_SHELL_URLS = [
   '/ai-bridge.js?v=' + APP_VERSION,
   COMPOSE_APP_URL,
 ];
+
+const WASM_URLS = [/* __WASM_URLS_START__ *//* __WASM_URLS_END__ */];
 
 const FIREBASE_SDK_PRECACHE_URLS = [
   FIREBASE_SDK_ORIGIN + FIREBASE_SDK_PREFIX + 'firebase-app.js',
@@ -156,9 +159,11 @@ function trimCache(cacheName, maxEntries) {
 async function precacheUrl(cache, urlStr, isCorsExternal) {
   try {
     const parsedUrl = new URL(urlStr, self.location.origin);
+    // Use default HTTP cache mode so Visit-1 window.load SW install reuses the
+    // just-downloaded ?v= and content-hashed .wasm assets without re-fetching.
     const req = isCorsExternal
       ? new Request(urlStr, { mode: 'cors' })
-      : new Request(urlStr, { cache: 'reload' });
+      : new Request(urlStr);
     const resp = await fetch(req);
     const isHtmlShell = !isCorsExternal && (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html');
     const valid = isHtmlShell
@@ -177,6 +182,7 @@ self.addEventListener('install', (event) => {
     caches.open(STATIC_CACHE).then((cache) =>
       Promise.allSettled([
         ...APP_SHELL_URLS.map((url) => precacheUrl(cache, url, false)),
+        ...WASM_URLS.map((url) => precacheUrl(cache, url, false)),
         ...FIREBASE_SDK_PRECACHE_URLS.map((url) => precacheUrl(cache, url, true)),
       ])
     )
@@ -191,18 +197,79 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
         keys.map((key) => {
           if (key.startsWith('wdw-static-v') && key !== STATIC_CACHE) {
             return caches.delete(key);
           }
           return Promise.resolve();
         })
-      )
-    ).then(() => self.clients.claim())
+      );
+      if (self.registration && self.registration.navigationPreload) {
+        try {
+          await self.registration.navigationPreload.enable();
+        } catch (_) {
+          // Navigation Preload may be unsupported or disallowed in this context
+        }
+      }
+      await self.clients.claim();
+    })()
   );
 });
+
+async function hasOfflineBootAssets(cache) {
+  const requiredUrls = [COMPOSE_APP_URL, ...WASM_URLS];
+  const matches = await Promise.all(requiredUrls.map((u) => cache.match(u)));
+  return matches.every(Boolean);
+}
+
+async function fetchNavigationWithTimeout(event, request) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timerId = null;
+
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      if (controller) {
+        try {
+          controller.abort();
+        } catch (_) {}
+      }
+      reject(new Error('Navigation timeout'));
+    }, NAV_TIMEOUT_MS);
+  });
+
+  const networkPromise = (async () => {
+    if (event.preloadResponse) {
+      try {
+        const preloaded = await event.preloadResponse;
+        if (preloaded) {
+          return preloaded;
+        }
+      } catch (_) {
+        // Fall through to normal fetch unless we already timed out
+      }
+    }
+    if (controller && controller.signal.aborted) {
+      throw new Error('Navigation timeout');
+    }
+    return controller
+      ? fetch(request, { signal: controller.signal })
+      : fetch(request);
+  })();
+
+  // Prevent unhandled rejection if timeoutPromise settles before networkPromise
+  networkPromise.catch(() => {});
+
+  try {
+    return await Promise.race([networkPromise, timeoutPromise]);
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  }
+}
 
 function isStaticAppAsset(url) {
   const path = url.pathname;
@@ -233,13 +300,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. HTML Navigations: NetworkFirst with gated offline app-shell fallback
+  // 1. HTML Navigations: NetworkFirst (Navigation Preload + 3s lie-fi timeout) with gated offline shell fallback
   if (request.mode === 'navigate' && url.origin === self.location.origin) {
     if (url.pathname.startsWith('/share/')) return;
     event.respondWith(
       (async () => {
         try {
-          const networkResp = await fetch(request);
+          const networkResp = await fetchNavigationWithTimeout(event, request);
           if (isValidHtmlResponse(networkResp)) {
             const respToCache = networkResp.clone();
             event.waitUntil(
@@ -250,11 +317,14 @@ self.addEventListener('fetch', (event) => {
           }
           return networkResp;
         } catch (_) {
-          const cache = await caches.open(STATIC_CACHE);
-          const hasComposeApp = await cache.match(COMPOSE_APP_URL);
-          if (hasComposeApp) {
-            const shell = (await cache.match('/index.html')) || (await cache.match('/'));
-            if (shell) return shell;
+          try {
+            const cache = await caches.open(STATIC_CACHE);
+            if (await hasOfflineBootAssets(cache)) {
+              const shell = (await cache.match('/index.html')) || (await cache.match('/'));
+              if (shell) return shell;
+            }
+          } catch (_) {
+            // Fall through to 503 offline fallback page
           }
           return new Response(OFFLINE_FALLBACK_HTML, {
             status: 503,

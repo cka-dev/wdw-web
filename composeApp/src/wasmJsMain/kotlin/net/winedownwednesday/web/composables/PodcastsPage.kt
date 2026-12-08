@@ -430,6 +430,7 @@ fun KmpYoutubeVideoPlayer(
     val videoId  = remember(url) { extractYouTubeVideoId(url) }
     val density  = LocalDensity.current.density
     var isPlaying by remember(videoId) { mutableStateOf(false) }
+    var isIframeReady by remember(videoId) { mutableStateOf(false) }
     // Track which videoId the bridge is currently showing so we can
     // call updatePosition on layout changes instead of recreating the iframe.
     val shownId  = remember { mutableStateOf("") }
@@ -455,6 +456,7 @@ fun KmpYoutubeVideoPlayer(
         onDispose {
             hideYouTubePlayer()
             shownId.value = ""
+            isIframeReady = false
         }
     }
 
@@ -465,6 +467,7 @@ fun KmpYoutubeVideoPlayer(
             hideYouTubePlayer()
             shownId.value = ""
             isPlaying = false
+            isIframeReady = false
         }
     }
 
@@ -511,8 +514,21 @@ fun KmpYoutubeVideoPlayer(
                             updateYouTubePlayerPosition(0f, 0f, 0f, 0f)
                         }
                     } else if (shownId.value != videoId && hasBounds) {
-                        showYouTubePlayer(videoId, l, t, w, h)
-                        shownId.value = videoId
+                        val targetVideoId = videoId
+                        isIframeReady = false
+                        shownId.value = targetVideoId
+                        showYouTubePlayer(
+                            videoId = targetVideoId,
+                            left = l,
+                            top = t,
+                            width = w,
+                            height = h,
+                            onReady = {
+                                if (shownId.value == targetVideoId) {
+                                    isIframeReady = true
+                                }
+                            },
+                        )
                     } else if (shownId.value == videoId) {
                         updateYouTubePlayerPosition(l, t, w, h)
                     }
@@ -523,7 +539,11 @@ fun KmpYoutubeVideoPlayer(
         // Keep thumbnail rendered behind the loading/playing iframe area
         WdwAsyncImage(
             url = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-            contentDescription = if (isPlaying) "Loading video" else "Video thumbnail — tap to play",
+            contentDescription = when {
+                isPlaying && !isIframeReady -> "Loading video"
+                isPlaying -> "Playing video"
+                else -> "Video thumbnail — tap to play"
+            },
             decodeWidthPx = 640,
             decodeHeightPx = 360,
             cacheTag = "yt640",
@@ -540,15 +560,22 @@ fun KmpYoutubeVideoPlayer(
                     .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(enabled = !isObscured) {
                         isPlaying = true
+                        isIframeReady = false
                         if (hasBounds && shownId.value != videoId) {
+                            val targetVideoId = videoId
+                            shownId.value = targetVideoId
                             showYouTubePlayer(
-                                videoId,
-                                lastLeft,
-                                lastTop,
-                                lastWidth,
-                                lastHeight,
+                                videoId = targetVideoId,
+                                left = lastLeft,
+                                top = lastTop,
+                                width = lastWidth,
+                                height = lastHeight,
+                                onReady = {
+                                    if (shownId.value == targetVideoId) {
+                                        isIframeReady = true
+                                    }
+                                },
                             )
-                            shownId.value = videoId
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -586,17 +613,21 @@ fun KmpYoutubeVideoPlayer(
                 }
             }
         } else {
-            // Subtle loading scrim over thumbnail until the DOM iframe finishes painting
+            // Subtle dark scrim behind the DOM iframe; only animate the spinner
+            // until the iframe reports ready (load event or 4s fallback) so we
+            // don't drive hidden 60 fps Skiko redraws underneath active playback.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.35f)),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(
-                    color = Color(0xFFFF7F33),
-                    modifier = Modifier.size(36.dp),
-                )
+                if (!isIframeReady) {
+                    CircularProgressIndicator(
+                        color = Color(0xFFFF7F33),
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
             }
         }
     }

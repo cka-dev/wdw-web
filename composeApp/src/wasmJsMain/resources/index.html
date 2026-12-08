@@ -92,10 +92,11 @@
     <!-- ===== Preconnect & Preload Hints (performance) ===== -->
     <link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
-    <link rel="preconnect" href="https://us-central1-wdw-app-52a3c.cloudfunctions.net" crossorigin>
+    <link rel="dns-prefetch" href="https://us-central1-wdw-app-52a3c.cloudfunctions.net">
     <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
     <link rel="preload" as="script" href="/composeApp.js?v=__APP_VERSION__" fetchpriority="high">
     <!-- __WASM_PRELOADS_START__ --><!-- __WASM_PRELOADS_END__ -->
+    <!-- __FONT_PRELOADS_START__ --><!-- __FONT_PRELOADS_END__ -->
 
     <!-- ===== Speculative Early Initial Data Fetch (runs in parallel with Wasm download) ===== -->
     <script>
@@ -226,14 +227,15 @@
     </style>
 
     <!-- ===== Scripts ===== -->
-    <!-- Bridge scripts MUST execute before composeApp.js so window.* globals and fetch patches exist -->
+    <!-- Critical boot bridges MUST execute before composeApp.js so cache/fetch patches exist -->
     <script defer fetchpriority="high" src="/cache-bridge.js?v=__APP_VERSION__"></script>
-    <script defer src="/firebase-bridge.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="high" src="/firebase-bridge.js?v=__APP_VERSION__"></script>
+    <script defer fetchpriority="high" src="/composeApp.js?v=__APP_VERSION__"></script>
+    <!-- Secondary feature bridges load after composeApp.js so Wasm instantiation starts immediately -->
     <script defer fetchpriority="low" src="/webauthn-bridge.js?v=__APP_VERSION__"></script>
     <script defer fetchpriority="low" src="/stream-bridge.js?v=__APP_VERSION__"></script>
     <script defer fetchpriority="low" src="/youtube-bridge.js?v=__APP_VERSION__"></script>
     <script defer fetchpriority="low" src="/ai-bridge.js?v=__APP_VERSION__"></script>
-    <script defer fetchpriority="high" src="/composeApp.js?v=__APP_VERSION__"></script>
 </head>
 <body>
 <!-- Lightweight inline splash screen shown while Wasm downloads; auto-removed once Compose mounts -->

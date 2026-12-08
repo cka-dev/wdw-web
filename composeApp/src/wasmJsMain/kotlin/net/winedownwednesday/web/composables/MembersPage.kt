@@ -73,8 +73,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
+import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import coil3.size.Size
@@ -919,19 +921,26 @@ fun MemberAvatar(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
-    var imageFailed by remember(imageUrl) { mutableStateOf(false) }
-    var imageLoaded by remember(imageUrl) { mutableStateOf(false) }
-    val showImage = !imageUrl.isNullOrBlank() && !imageFailed
     val platformContext = LocalPlatformContext.current
+    val cacheKey = if (imageUrl.isNullOrBlank()) null else "$imageUrl#avatar320"
     val avatarRequest = remember(imageUrl, platformContext) {
-        if (imageUrl.isNullOrBlank()) null
+        if (imageUrl.isNullOrBlank() || cacheKey == null) null
         else ImageRequest.Builder(platformContext)
             .data(imageUrl)
             .size(Size(320, 320))
             .scale(Scale.FILL)
-            .memoryCacheKey("$imageUrl#avatar320")
+            .memoryCacheKey(cacheKey)
             .build()
     }
+    var imageFailed by remember(avatarRequest) { mutableStateOf(false) }
+    var imageLoaded by remember(avatarRequest) {
+        val inMemory = avatarRequest != null && cacheKey != null &&
+            SingletonImageLoader.get(platformContext).memoryCache?.get(
+                MemoryCache.Key(cacheKey)
+            ) != null
+        mutableStateOf(inMemory)
+    }
+    val showImage = !imageUrl.isNullOrBlank() && !imageFailed
 
     Box(
         modifier = modifier

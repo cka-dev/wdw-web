@@ -8,12 +8,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.AiBridgeExt
+import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.FirebaseBridge
 import net.winedownwednesday.web.data.Wine
 import net.winedownwednesday.web.data.models.FlagReviewRequest
@@ -76,6 +78,8 @@ class WinePageViewModel(
     private val myReviewMemoryCache = mutableMapOf<Long, WineReview?>()
     private var loadReviewsJob: Job? = null
     private var loadMyReviewJob: Job? = null
+    private var fetchRecsJob: Job? = null
+    private var userSessionEpoch: Long = 0L
 
     fun setSelectedWine(wine: Wine?) {
         val previousId = _selectedWine.value?.id
@@ -230,9 +234,11 @@ class WinePageViewModel(
             _myReviewForSelectedWine.value = myReviewMemoryCache[wineId]
         }
         if (!NetworkMonitor.isOnline.value) return
+        val epoch = userSessionEpoch
         loadMyReviewJob = viewModelScope.launch {
             try {
                 val fetched = repository.getMyWineReview(wineId)
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 myReviewMemoryCache[wineId] = fetched
                 if (_selectedWine.value?.id == wineId) {
                     _myReviewForSelectedWine.value = fetched
@@ -538,6 +544,11 @@ class WinePageViewModel(
     }
 
     fun clearUserState() {
+        userSessionEpoch++
+        loadMyReviewJob?.cancel()
+        loadMyReviewJob = null
+        fetchRecsJob?.cancel()
+        fetchRecsJob = null
         myReviewMemoryCache.clear()
         _myReviewForSelectedWine.value = null
         _vinoRecommendations.value = emptyList()
@@ -568,18 +579,24 @@ class WinePageViewModel(
 
     fun fetchVinoRecommendations() {
         if (_isFetchingRecs.value) return
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        fetchRecsJob?.cancel()
+        fetchRecsJob = viewModelScope.launch {
             _isFetchingRecs.value = true
             try {
                 val idToken = FirebaseBridge
                     .getIdToken()
                     .await<JsString?>()?.toString()
                     ?: return@launch
+                if (!isActive || epoch != userSessionEpoch) return@launch
+                if (!awaitAiBridgeReady()) return@launch
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 val url = CloudFunctionUrls.RECOMMEND_WINES
                 val raw = AiBridgeExt
                     .callAuthenticatedApi(url, "{}", idToken)
                     .await<JsString>()
                     .toString()
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 val decoded = JsonInstanceProvider.json
                     .decodeFromString<Map<String, kotlinx.serialization.json.JsonElement>>(raw)
                 val recsJson = decoded["recommendations"]?.toString() ?: "[]"
@@ -588,7 +605,9 @@ class WinePageViewModel(
             } catch (_: Exception) {
                 // Silent fail — recommendations are non-critical
             } finally {
-                _isFetchingRecs.value = false
+                if (epoch == userSessionEpoch) {
+                    _isFetchingRecs.value = false
+                }
             }
         }
     }

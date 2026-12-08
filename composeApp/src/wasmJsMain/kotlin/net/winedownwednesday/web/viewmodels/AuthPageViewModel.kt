@@ -1263,19 +1263,27 @@ class AuthPageViewModel(
     fun fetchPasskeys() {
         // Q3: deduplicate — skip if a fetch is already in flight
         if (_isLoadingPasskeys.value) return
+        val epoch = sessionEpoch
         viewModelScope.launch {
             _isLoadingPasskeys.value = true
             _passkeyError.value = null
-            when (val result = repository.getPasskeys()) {
-                is ApiResult.Success -> {
-                    _passkeys.value = result.data.passkeys
+            try {
+                val result = repository.getPasskeys()
+                if (epoch != sessionEpoch) return@launch
+                when (result) {
+                    is ApiResult.Success -> {
+                        _passkeys.value = result.data.passkeys
+                    }
+                    is ApiResult.Error -> {
+                        // Q2: surface instead of silently dropping
+                        _passkeyError.value = result.message
+                    }
                 }
-                is ApiResult.Error -> {
-                    // Q2: surface instead of silently dropping
-                    _passkeyError.value = result.message
+            } finally {
+                if (epoch == sessionEpoch) {
+                    _isLoadingPasskeys.value = false
                 }
             }
-            _isLoadingPasskeys.value = false
         }
     }
 
@@ -1283,9 +1291,14 @@ class AuthPageViewModel(
         credentialId: String,
         onResult: (Boolean) -> Unit
     ) {
+        val epoch = sessionEpoch
         viewModelScope.launch {
-            when (val result =
-                repository.deletePasskey(credentialId)) {
+            val result = repository.deletePasskey(credentialId)
+            if (epoch != sessionEpoch) {
+                onResult(false)
+                return@launch
+            }
+            when (result) {
                 is ApiResult.Success -> {
                     _passkeys.update { list ->
                         list.filter { it.id != credentialId }
@@ -1319,9 +1332,14 @@ class AuthPageViewModel(
         newLabel: String,
         onResult: (Boolean) -> Unit
     ) {
+        val epoch = sessionEpoch
         viewModelScope.launch {
-            when (val result = repository.renamePasskey(
-                credentialId, newLabel)) {
+            val result = repository.renamePasskey(credentialId, newLabel)
+            if (epoch != sessionEpoch) {
+                onResult(false)
+                return@launch
+            }
+            when (result) {
                 is ApiResult.Success -> {
                     _passkeys.update { list ->
                         list.map { pk ->
@@ -1355,18 +1373,23 @@ class AuthPageViewModel(
             onResult(false, "Email is required")
             return
         }
+        val epoch = sessionEpoch
         viewModelScope.launch {
             _isLoadingPasskeys.value = true
-            when (val result = repository.generatePasskeyRegistrationOptions(userEmail)) {
-                is ApiResult.Error -> {
-                    // Q2: surface via passkeyError
-                    _passkeyError.value = result.message
-                    onResult(false, result.message)
-                    _isLoadingPasskeys.value = false
+            try {
+                val result = repository.generatePasskeyRegistrationOptions(userEmail)
+                if (epoch != sessionEpoch) {
+                    onResult(false, null)
+                    return@launch
                 }
-                is ApiResult.Success -> {
-                    val options = result.data
-                    try {
+                when (result) {
+                    is ApiResult.Error -> {
+                        // Q2: surface via passkeyError
+                        _passkeyError.value = result.message
+                        onResult(false, result.message)
+                    }
+                    is ApiResult.Success -> {
+                        val options = result.data
                         val credential = myWebAuthnBridge.startRegistration(
                             challenge = options.challenge,
                             rpId = options.rp.id,
@@ -1383,6 +1406,11 @@ class AuthPageViewModel(
                             userVerification = options.authenticatorSelection.userVerification
                         ).await<PublicKeyCredential>()
 
+                        if (epoch != sessionEpoch) {
+                            onResult(false, null)
+                            return@launch
+                        }
+
                         val registrationResponse = credential.toRegistrationResponse()
 
                         val verificationResponse =
@@ -1390,6 +1418,10 @@ class AuthPageViewModel(
                                 registrationResponse,
                                 userEmail
                             )
+                        if (epoch != sessionEpoch) {
+                            onResult(false, null)
+                            return@launch
+                        }
                         when (verificationResponse) {
                             is ApiResult.Success -> {
                                 // Refresh profile — the LaunchedEffect
@@ -1404,13 +1436,21 @@ class AuthPageViewModel(
                                 onResult(false, verificationResponse.message)
                             }
                         }
-                    } catch (e: Exception) {
-                        val msg = e.message ?: "Unknown registration error"
-                        _passkeyError.value = msg  // Q2: surface error
-                        onResult(false, msg)
-                    } finally {
-                        _isLoadingPasskeys.value = false
                     }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch != sessionEpoch) {
+                    onResult(false, null)
+                    return@launch
+                }
+                val msg = e.message ?: "Unknown registration error"
+                _passkeyError.value = msg  // Q2: surface error
+                onResult(false, msg)
+            } finally {
+                if (epoch == sessionEpoch) {
+                    _isLoadingPasskeys.value = false
                 }
             }
         }

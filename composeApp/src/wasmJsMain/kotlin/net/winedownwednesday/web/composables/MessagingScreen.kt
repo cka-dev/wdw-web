@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -120,7 +121,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -128,6 +128,10 @@ import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.size.Scale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -139,12 +143,12 @@ import net.winedownwednesday.web.JsChatMessage
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
-import net.winedownwednesday.web.clearDragDropCallbacks
-import net.winedownwednesday.web.setupDragDrop
+import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.clearDragDropCallbacksSafe
+import net.winedownwednesday.web.setupDragDropSafe
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
-import kotlin.math.roundToInt
 
 data class ChatAttachment(
     val type: String,
@@ -174,7 +178,7 @@ data class ModerationCallbacks(
     val currentUserId: String? = null,
     val blockedUserIds: List<String> = emptyList(),
     val blockedUserProfiles: List<JsStreamUser> = emptyList(),
-    val isModerationLoading: Boolean = false,
+    val isModerationLoadingFlow: StateFlow<Boolean> = MutableStateFlow(false),
     val onBlock: (targetUserId: String) -> Unit = {},
     val onUnblock: (targetUserId: String) -> Unit = {},
     val onReport: (targetUserId: String, reason: String?, category: String) -> Unit = { _, _, _ -> },
@@ -184,23 +188,28 @@ data class ModerationCallbacks(
 val LocalModeration = androidx.compose.runtime.compositionLocalOf { ModerationCallbacks() }
 
 // ─── AI Feature Callbacks (provided at MessagingScreen level) ───────────────
- data class AiCallbacks(
-    val smartReplies: List<String> = emptyList(),
+data class AiCallbacks(
+    val smartRepliesFlow: StateFlow<List<String>> = MutableStateFlow(emptyList()),
     val onSendSmartReply: (String) -> Unit = {},
     val onClearSmartReplies: () -> Unit = {},
-    val aiRewriteState: MessagingViewModel.AiRewriteState = MessagingViewModel.AiRewriteState.Idle,
+    val aiRewriteStateFlow: StateFlow<MessagingViewModel.AiRewriteState> =
+        MutableStateFlow(MessagingViewModel.AiRewriteState.Idle),
     val onRewriteMessage: (String, String, (String) -> Unit) -> Unit = { _, _, _ -> },
     val onUndoRewrite: () -> String? = { null },
     val onClearRewriteState: () -> Unit = {},
-    val catchUpState: MessagingViewModel.CatchUpState = MessagingViewModel.CatchUpState.Hidden,
+    val catchUpStateFlow: StateFlow<MessagingViewModel.CatchUpState> =
+        MutableStateFlow(MessagingViewModel.CatchUpState.Hidden),
     val onSummarize: () -> Unit = {},
     val onDismissCatchUp: () -> Unit = {},
-    val translations: Map<String, MessagingViewModel.TranslationResult> = emptyMap(),
+    val translationsFlow: StateFlow<Map<String, MessagingViewModel.TranslationResult>> =
+        MutableStateFlow(emptyMap()),
     val onTranslate: (String, String) -> Unit = { _, _ -> },
     val onClearTranslation: (String) -> Unit = {},
-    val vinoCardsByMessageId: Map<String, List<MessagingViewModel.VinoCard>> = emptyMap(),
-    val vinoActionsByMessageId: Map<String, MessagingViewModel.VinoAction> = emptyMap(),
-    val vinoRsvpLoading: Set<String> = emptySet(),
+    val vinoCardsByMessageIdFlow: StateFlow<Map<String, List<MessagingViewModel.VinoCard>>> =
+        MutableStateFlow(emptyMap()),
+    val vinoActionsByMessageIdFlow: StateFlow<Map<String, MessagingViewModel.VinoAction>> =
+        MutableStateFlow(emptyMap()),
+    val vinoRsvpLoadingFlow: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
     val onClearVinoCards: () -> Unit = {},
     val onNavigateToEvent: (eventName: String) -> Unit = {},
     val onNavigateToWine: (wineName: String) -> Unit = {},
@@ -210,6 +219,43 @@ val LocalModeration = androidx.compose.runtime.compositionLocalOf { ModerationCa
 )
 
 val LocalAi = androidx.compose.runtime.compositionLocalOf { AiCallbacks() }
+
+@Composable
+private fun ChatLoadingSkeleton(
+    isCompactScreen: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        ShimmerHost {
+            Row(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(if (isCompactScreen) 1f else 0.3f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    repeat(6) { ChatChannelSkeleton() }
+                }
+                if (!isCompactScreen) {
+                    Spacer(Modifier.width(16.dp))
+                    Column(
+                        modifier = Modifier.weight(0.7f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.Bottom,
+                    ) {
+                        ChatMessageSkeleton(isOwn = false)
+                        ChatMessageSkeleton(isOwn = true)
+                        ChatMessageSkeleton(isOwn = false)
+                        ChatMessageSkeleton(isOwn = true)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -223,37 +269,77 @@ fun MessagingScreen(
     if (flags.onboardingEnforcement) {
         val authVm: net.winedownwednesday.web.viewmodels.AuthPageViewModel =
             org.koin.compose.koinInject()
-        val profile by authVm.profileData
-            .collectAsState()
-        if (profile?.isOnboardingComplete != true) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+        val profile by authVm.profileData.collectAsState()
+        val isFetchingProfile by authVm.isFetchingProfile.collectAsState()
+        val profileFetchFailed by authVm.profileFetchFailed.collectAsState()
+        val userEmail by authVm.email.collectAsState()
+        val isOnline by NetworkMonitor.isOnline.collectAsState()
+        val currentProfile = profile
+
+        when {
+            currentProfile == null && isFetchingProfile -> {
+                ChatLoadingSkeleton(isCompactScreen = isCompactScreen)
+                return
+            }
+            currentProfile == null && profileFetchFailed -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "🔒",
-                        fontSize = 48.sp
-                    )
-                    Text(
-                        text = "Complete your profile to start chatting",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Your name, phone number, and email " +
-                                "verification are required.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                    OfflineOrErrorState(
+                        title = if (!isOnline) "You're offline" else "Couldn't load your profile",
+                        subtitle = if (!isOnline) {
+                            "Connect to the internet to verify your profile and open Bubbly Chat."
+                        } else {
+                            "Please check your connection and try again."
+                        },
+                        onRetry = {
+                            if (userEmail.isNotBlank()) {
+                                authVm.fetchProfile(userEmail, force = true)
+                            }
+                        },
                     )
                 }
+                return
             }
-            return
+            currentProfile != null && !currentProfile.isOnboardingComplete -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Profile incomplete",
+                            tint = WdwOrange,
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Text(
+                            text = "Complete your profile to start chatting",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Your name, phone number, and email " +
+                                "verification are required.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                return
+            }
         }
     }
 
@@ -267,55 +353,24 @@ fun MessagingScreen(
     val error by viewModel.error.collectAsState()
     val channels by viewModel.channels.collectAsState()
     val isLoadingChannels by viewModel.isLoadingChannels.collectAsState()
-    val messages by viewModel.messages.collectAsState()
-    val isLoadingMessages by viewModel.isLoadingMessages.collectAsState()
     val selectedChannelId by viewModel.selectedChannelId.collectAsState()
-    val replyingTo by viewModel.replyingTo.collectAsState()
-    val editingMessage by viewModel.editingMessage.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
-    val typingUsers by viewModel.typingUsers.collectAsState()
-    val notificationsEnabled by viewModel.notificationsEnabled.collectAsState()
-    val channelSearchQuery by viewModel.channelSearchQuery.collectAsState()
-    val messageSearchQuery by viewModel.messageSearchQuery.collectAsState()
     val threadParentMessage by viewModel.threadParentMessage.collectAsState()
     val membersList by viewModel.members.collectAsState()
     val blockedEmails by viewModel.blockedEmails.collectAsState()
-    val blockedUserProfiles by viewModel.blockedUserProfiles.collectAsState()
-    val moderationLoading by viewModel.moderationLoading.collectAsState()
-    val vinoResponding by viewModel.vinoResponding.collectAsState()
-    val smartReplies by viewModel.smartReplies.collectAsState()
-    val aiRewriteState by viewModel.aiRewriteState.collectAsState()
-    val catchUpState by viewModel.catchUpState.collectAsState()
-    val translations by viewModel.translations.collectAsState()
-    val vinoCardsByMessageId by viewModel.vinoCardsByMessageId.collectAsState()
-    val vinoActionsByMessageId by viewModel.vinoActionsByMessageId.collectAsState()
-    val vinoRsvpLoading by viewModel.vinoRsvpLoading.collectAsState()
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
-    // Chat Settings Dialog (hoisted here so it survives layout changes)
+    // Chat Settings Dialog (isolated collection scope so blocked-profile updates don't recompose root)
     if (showSettingsDialog) {
-        LaunchedEffect(Unit) {
-            viewModel.fetchBlockedUserProfiles()
-        }
-        ChatSettingsDialog(
-            blockedUsers = blockedUserProfiles,
-            isModerationLoading = moderationLoading,
-            onUnblock = { userId ->
-                // fetchBlockedUserProfiles runs after the unblock completes
-                viewModel.unblockUser(userId) {
-                    viewModel.fetchBlockedUserProfiles()
-                }
-            },
-            onDismiss = { showSettingsDialog = false }
+        ChatSettingsDialogHost(
+            viewModel = viewModel,
+            onDismiss = { showSettingsDialog = false },
         )
     }
 
-    // Isolated dialog host — prevents reportTarget changes from recomposing ChatLayout
-    ReportUserDialogHost(
-        viewModel = viewModel,
-        moderationLoading = moderationLoading,
-    )
+    // Isolated dialog host — prevents reportTarget/moderationLoading changes from recomposing ChatLayout
+    ReportUserDialogHost(viewModel = viewModel)
 
     LaunchedEffect(Unit) {
         viewModel.connectToChat()
@@ -328,17 +383,14 @@ fun MessagingScreen(
     }
 
     val moderationCallbacks = remember(
+        viewModel,
         currentUserId,
         blockedEmails,
-        blockedUserProfiles,
-        moderationLoading
-    )
-    {
+    ) {
         ModerationCallbacks(
             currentUserId = currentUserId,
             blockedUserIds = blockedEmails,
-            blockedUserProfiles = blockedUserProfiles,
-            isModerationLoading = moderationLoading,
+            isModerationLoadingFlow = viewModel.moderationLoading,
             onBlock = { userId -> viewModel.blockUser(userId) },
             onUnblock = { userId -> viewModel.unblockUser(userId) },
             onReport = { userId, reason, category ->
@@ -353,27 +405,24 @@ fun MessagingScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        val aiCallbacks = remember(
-            smartReplies, aiRewriteState, catchUpState, translations,
-            vinoCardsByMessageId, vinoActionsByMessageId, vinoRsvpLoading
-        ) {
+        val aiCallbacks = remember(viewModel, onNavigateToEvents, onNavigateToWines) {
             AiCallbacks(
-                smartReplies = smartReplies,
+                smartRepliesFlow = viewModel.smartReplies,
                 onSendSmartReply = { viewModel.sendSmartReply(it) },
                 onClearSmartReplies = { viewModel.clearSmartReplies() },
-                aiRewriteState = aiRewriteState,
+                aiRewriteStateFlow = viewModel.aiRewriteState,
                 onRewriteMessage = { text, instr, cb -> viewModel.rewriteMessage(text, instr, cb) },
                 onUndoRewrite = { viewModel.undoRewrite() },
                 onClearRewriteState = { viewModel.clearRewriteState() },
-                catchUpState = catchUpState,
+                catchUpStateFlow = viewModel.catchUpState,
                 onSummarize = { viewModel.summarizeThread() },
                 onDismissCatchUp = { viewModel.dismissCatchUp() },
-                translations = translations,
+                translationsFlow = viewModel.translations,
                 onTranslate = { id, text -> viewModel.translateMessage(id, text) },
                 onClearTranslation = { viewModel.clearTranslation(it) },
-                vinoCardsByMessageId = vinoCardsByMessageId,
-                vinoActionsByMessageId = vinoActionsByMessageId,
-                vinoRsvpLoading = vinoRsvpLoading,
+                vinoCardsByMessageIdFlow = viewModel.vinoCardsByMessageId,
+                vinoActionsByMessageIdFlow = viewModel.vinoActionsByMessageId,
+                vinoRsvpLoadingFlow = viewModel.vinoRsvpLoading,
                 onClearVinoCards = { viewModel.clearVinoCards() },
                 onNavigateToEvent = onNavigateToEvents,
                 onNavigateToWine = onNavigateToWines,
@@ -394,30 +443,7 @@ fun MessagingScreen(
         ) {
             when {
                 isConnecting && channels.isEmpty() -> {
-                    ShimmerHost {
-                        Row(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(if (isCompactScreen) 1f else 0.3f)
-                                    .fillMaxHeight(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                repeat(6) { ChatChannelSkeleton() }
-                            }
-                            if (!isCompactScreen) {
-                                Spacer(Modifier.width(16.dp))
-                                Column(
-                                    modifier = Modifier.weight(0.7f).fillMaxHeight(),
-                                    verticalArrangement = Arrangement.Bottom,
-                                ) {
-                                    ChatMessageSkeleton(isOwn = false)
-                                    ChatMessageSkeleton(isOwn = true)
-                                    ChatMessageSkeleton(isOwn = false)
-                                    ChatMessageSkeleton(isOwn = true)
-                                }
-                            }
-                        }
-                    }
+                    ChatLoadingSkeleton(isCompactScreen = isCompactScreen)
                 }
 
                 error != null && channels.isEmpty() -> {
@@ -436,26 +462,35 @@ fun MessagingScreen(
                 }
 
                 streamToken != null || channels.isNotEmpty() -> {
+                    val isVinoDm = remember(selectedChannelId, channels) {
+                        viewModel.isVinoDmChannel()
+                    }
                     Row(modifier = Modifier.fillMaxSize()) {
                         ChatLayout(
                             isCompactScreen = isCompactScreen,
                             channels = channels,
                             isLoadingChannels = isLoadingChannels,
-                            messages = messages,
-                            isLoadingMessages = isLoadingMessages,
+                            messagesFlow = viewModel.messages,
+                            isLoadingMessagesFlow = viewModel.isLoadingMessages,
+                            messagesLoadErrorFlow = viewModel.messagesLoadError,
                             selectedChannelId = selectedChannelId,
                             currentUserId = currentUserId,
                             isAdmin = isAdmin,
-                            replyingTo = replyingTo,
-                            editingMessage = editingMessage,
-                            typingUsers = typingUsers,
+                            replyingToFlow = viewModel.replyingTo,
+                            editingMessageFlow = viewModel.editingMessage,
+                            typingUsersFlow = viewModel.typingUsers,
+                            vinoRespondingFlow = viewModel.vinoResponding,
+                            notificationsEnabledFlow = viewModel.notificationsEnabled,
+                            channelSearchQueryFlow = viewModel.channelSearchQuery,
+                            messageSearchQueryFlow = viewModel.messageSearchQuery,
                             onChannelSelect = { viewModel.selectChannel(it) },
+                            onRetryLoadMessages = { viewModel.retryLoadMessages() },
                             onSendMessage = { text, file -> viewModel.sendMessage(text, file) },
                             onReply = { viewModel.setReplyingTo(it) },
                             onDelete = { viewModel.deleteMessage(it) },
                             onCancelReply = { viewModel.setReplyingTo(null) },
                             onReaction = { messageId, type ->
-                                val existing = messages.find { it.id == messageId }
+                                val existing = viewModel.messages.value.find { it.id == messageId }
                                     ?.let { parseReactions(it.reactions)[type] }
                                 if (existing?.second == true) {
                                     viewModel.removeReaction(messageId, type)
@@ -463,7 +498,6 @@ fun MessagingScreen(
                                     viewModel.addReaction(messageId, type)
                                 }
                             },
-
                             onEdit = { viewModel.setEditingMessage(it) },
                             onEditMessage = { id, text ->
                                 viewModel.editMessage(id, text)
@@ -471,14 +505,11 @@ fun MessagingScreen(
                             onCancelEditing = { viewModel.cancelEditing() },
                             onTyping = { viewModel.notifyTyping() },
                             onNewChatClick = { showNewChatDialog = true },
-                            notificationsEnabled = notificationsEnabled,
                             onEnableNotifications = {
                                 hapticVibrate(HapticDuration.LIGHT, HapticCategory.INTERACTIONS)
                                 viewModel.toggleNotifications()
                             },
-                            channelSearchQuery = channelSearchQuery,
                             onChannelSearchQueryChange = { viewModel.setChannelSearchQuery(it) },
-                            messageSearchQuery = messageSearchQuery,
                             onMessageSearchQueryChange = { viewModel.setMessageSearchQuery(it) },
                             onOpenThread = { viewModel.openThread(it) },
                             onPin = { viewModel.pinMessage(it) },
@@ -501,8 +532,7 @@ fun MessagingScreen(
                                     viewModel.refreshChannelMembers(chId, forceRefresh = true)
                                 }
                             },
-                            isVinoDm = viewModel.isVinoDmChannel(),
-                            vinoResponding = vinoResponding,
+                            isVinoDm = isVinoDm,
                             modifier = Modifier
                                 .weight(if (!isCompactScreen && threadParentMessage != null) 0.65f else 1f)
                                 .fillMaxHeight()
@@ -548,9 +578,7 @@ fun MessagingScreen(
                 }
 
                 else -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(text = "Initializing chat...", color = MaterialTheme.colorScheme.onBackground)
-                    }
+                    ChatLoadingSkeleton(isCompactScreen = isCompactScreen)
                 }
             }
         } // CompositionLocalProvider
@@ -563,28 +591,8 @@ fun MessagingScreen(
                 .padding(bottom = 32.dp),
         )
 
-        // Moderation loading overlay — shown while block/unblock/flag is in-flight
-        if (moderationLoading) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                    shape = RoundedCornerShape(16.dp),
-                    shadowElevation = 8.dp
-                ) {
-                    CircularProgressIndicator(
-                        color = Color(0xFFFF7F33),
-                        modifier = Modifier
-                            .padding(20.dp)
-                            .size(36.dp)
-                    )
-                }
-            }
-        }
+        // Moderation loading overlay (isolated collection scope)
+        ModerationLoadingOverlayHost(viewModel = viewModel)
     }
 
     if (showNewChatDialog) {
@@ -596,12 +604,70 @@ fun MessagingScreen(
 }
 
 @Composable
+private fun ChatSettingsDialogHost(
+    viewModel: MessagingViewModel,
+    onDismiss: () -> Unit,
+) {
+    val blockedUserProfiles by viewModel.blockedUserProfiles.collectAsState()
+    val isLoadingBlockedUsers by viewModel.isLoadingBlockedUsers.collectAsState()
+    val blockedUsersLoaded by viewModel.blockedUsersDialogLoaded.collectAsState()
+    val blockedUsersError by viewModel.blockedUsersError.collectAsState()
+    val moderationLoading by viewModel.moderationLoading.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.fetchBlockedUserProfiles()
+    }
+    ChatSettingsDialog(
+        blockedUsers = blockedUserProfiles,
+        isLoading = isLoadingBlockedUsers,
+        isLoaded = blockedUsersLoaded,
+        errorMessage = blockedUsersError,
+        isModerationLoading = moderationLoading,
+        onRetry = { viewModel.fetchBlockedUserProfiles(forceRefresh = true) },
+        onUnblock = { userId ->
+            viewModel.unblockUser(userId) {
+                viewModel.fetchBlockedUserProfiles()
+            }
+        },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ModerationLoadingOverlayHost(
+    viewModel: MessagingViewModel,
+) {
+    val moderationLoading by viewModel.moderationLoading.collectAsState()
+    if (moderationLoading) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.35f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(16.dp),
+                shadowElevation = 8.dp
+            ) {
+                CircularProgressIndicator(
+                    color = Color(0xFFFF7F33),
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .size(36.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReportUserDialogHost(
     viewModel: MessagingViewModel,
-    moderationLoading: Boolean,
 ) {
     val reportTarget by viewModel.reportDialogTarget.collectAsState()
     reportTarget?.let { target ->
+        val moderationLoading by viewModel.moderationLoading.collectAsState()
         ReportUserDialog(
             userName = target.userName,
             isLoading = moderationLoading,
@@ -625,13 +691,15 @@ private fun ThreadPanelHost(
 ) {
     val threadReplies by viewModel.threadReplies.collectAsState()
     val isLoadingThread by viewModel.isLoadingThread.collectAsState()
-    val threadSmartReplies by viewModel.threadSmartReplies.collectAsState()
+    val threadLoadError by viewModel.threadLoadError.collectAsState()
     ThreadPanel(
         parentMessage = parentMessage,
         replies = threadReplies,
         isLoadingReplies = isLoadingThread,
+        threadLoadError = threadLoadError,
         currentUserId = currentUserId,
-        threadSmartReplies = threadSmartReplies,
+        threadSmartRepliesFlow = viewModel.threadSmartReplies,
+        onRetryLoadThread = { viewModel.retryLoadThread() },
         onClose = { viewModel.closeThread() },
         onSendReply = { text, file -> viewModel.sendThreadReply(text, file) },
         onSendGif = { url, title -> viewModel.sendGiphyMessage(url, title, parentMessage.id) },
@@ -705,15 +773,21 @@ fun ChatLayout(
     isCompactScreen: Boolean,
     channels: List<JsChatChannel>,
     isLoadingChannels: Boolean = false,
-    messages: List<JsChatMessage>,
-    isLoadingMessages: Boolean = false,
+    messagesFlow: StateFlow<List<JsChatMessage>>,
+    isLoadingMessagesFlow: StateFlow<Boolean>,
+    messagesLoadErrorFlow: StateFlow<String?>,
     selectedChannelId: String?,
     currentUserId: String?,
     isAdmin: Boolean,
-    replyingTo: JsChatMessage?,
-    editingMessage: JsChatMessage?,
-    typingUsers: List<String>,
+    replyingToFlow: StateFlow<JsChatMessage?>,
+    editingMessageFlow: StateFlow<JsChatMessage?>,
+    typingUsersFlow: StateFlow<List<String>>,
+    vinoRespondingFlow: StateFlow<Boolean>,
+    notificationsEnabledFlow: StateFlow<Boolean>,
+    channelSearchQueryFlow: StateFlow<String>,
+    messageSearchQueryFlow: StateFlow<String>,
     onChannelSelect: (String) -> Unit,
+    onRetryLoadMessages: () -> Unit,
     onSendMessage: (String, org.w3c.files.File?) -> Unit,
     onReply: (JsChatMessage) -> Unit,
     onDelete: (String) -> Unit,
@@ -724,11 +798,8 @@ fun ChatLayout(
     onCancelEditing: () -> Unit,
     onTyping: () -> Unit,
     onNewChatClick: () -> Unit,
-    notificationsEnabled: Boolean,
     onEnableNotifications: () -> Unit,
-    channelSearchQuery: String,
     onChannelSearchQueryChange: (String) -> Unit,
-    messageSearchQuery: String,
     onMessageSearchQueryChange: (String) -> Unit,
     onOpenThread: (JsChatMessage) -> Unit,
     onPin: (String) -> Unit,
@@ -741,7 +812,6 @@ fun ChatLayout(
     onHideChannel: (String) -> Unit = {},
     onRefreshChannelMembers: () -> Unit = {},
     isVinoDm: Boolean = false,
-    vinoResponding: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var splitRatio by remember { mutableStateOf(0.3f) }
@@ -750,21 +820,21 @@ fun ChatLayout(
         val totalWidth = constraints.maxWidth.toFloat()
 
         Row(modifier = Modifier.fillMaxSize()) {
-            // Channel Sidebar
+            // Channel Sidebar (isolated search/notification collection host)
             if (!isCompactScreen || (isCompactScreen && selectedChannelId == null)) {
-                ChannelSidebar(
+                ChannelSidebarHost(
                     modifier = Modifier
                         .weight(if (isCompactScreen) 1f else splitRatio)
                         .fillMaxHeight(),
                     channels = channels,
                     isLoadingChannels = isLoadingChannels,
                     selectedChannelId = selectedChannelId,
+                    notificationsEnabledFlow = notificationsEnabledFlow,
+                    channelSearchQueryFlow = channelSearchQueryFlow,
                     onChannelSelect = onChannelSelect,
                     onNewChatClick = onNewChatClick,
                     onOpenVinoDm = onOpenVinoDm,
-                    notificationsEnabled = notificationsEnabled,
                     onEnableNotifications = onEnableNotifications,
-                    searchQuery = channelSearchQuery,
                     onSearchQueryChange = onChannelSearchQueryChange,
                     isCompactScreen = isCompactScreen,
                     onHideChannel = onHideChannel
@@ -811,15 +881,19 @@ fun ChatLayout(
                 ) {
                     ChatArea(
                         modifier = Modifier.fillMaxSize(),
-                        messages = messages,
-                        isLoadingMessages = isLoadingMessages,
+                        messagesFlow = messagesFlow,
+                        isLoadingMessagesFlow = isLoadingMessagesFlow,
+                        messagesLoadErrorFlow = messagesLoadErrorFlow,
                         channelName = selectedChannelName,
                         selectedChannelId = selectedChannelId,
                         currentUserId = currentUserId,
                         isAdmin = isAdmin,
-                        replyingTo = replyingTo,
-                        editingMessage = editingMessage,
-                        typingUsers = typingUsers,
+                        replyingToFlow = replyingToFlow,
+                        editingMessageFlow = editingMessageFlow,
+                        typingUsersFlow = typingUsersFlow,
+                        vinoRespondingFlow = vinoRespondingFlow,
+                        messageSearchQueryFlow = messageSearchQueryFlow,
+                        onRetryLoadMessages = onRetryLoadMessages,
                         onSendMessage = onSendMessage,
                         onReply = onReply,
                         onDelete = onDelete,
@@ -832,7 +906,6 @@ fun ChatLayout(
                         onBack = if (isCompactScreen) {
                             { onChannelSelect("") }
                         } else null,
-                        searchQuery = messageSearchQuery,
                         onSearchQueryChange = onMessageSearchQueryChange,
                         onOpenThread = onOpenThread,
                         onPin = onPin,
@@ -844,12 +917,46 @@ fun ChatLayout(
                         onClearVinoChat = onClearVinoChat,
                         onRefreshChannelMembers = onRefreshChannelMembers,
                         isVinoDm = isVinoDm,
-                        vinoResponding = vinoResponding
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ChannelSidebarHost(
+    modifier: Modifier,
+    channels: List<JsChatChannel>,
+    isLoadingChannels: Boolean,
+    selectedChannelId: String?,
+    notificationsEnabledFlow: StateFlow<Boolean>,
+    channelSearchQueryFlow: StateFlow<String>,
+    onChannelSelect: (String) -> Unit,
+    onNewChatClick: () -> Unit,
+    onOpenVinoDm: () -> Unit,
+    onEnableNotifications: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    isCompactScreen: Boolean,
+    onHideChannel: (String) -> Unit,
+) {
+    val notificationsEnabled by notificationsEnabledFlow.collectAsState()
+    val searchQuery by channelSearchQueryFlow.collectAsState()
+    ChannelSidebar(
+        modifier = modifier,
+        channels = channels,
+        isLoadingChannels = isLoadingChannels,
+        selectedChannelId = selectedChannelId,
+        onChannelSelect = onChannelSelect,
+        onNewChatClick = onNewChatClick,
+        onOpenVinoDm = onOpenVinoDm,
+        notificationsEnabled = notificationsEnabled,
+        onEnableNotifications = onEnableNotifications,
+        searchQuery = searchQuery,
+        onSearchQueryChange = onSearchQueryChange,
+        isCompactScreen = isCompactScreen,
+        onHideChannel = onHideChannel,
+    )
 }
 
 @Composable
@@ -1421,15 +1528,19 @@ fun ChannelItem(
 @Composable
 fun ChatArea(
     modifier: Modifier,
-    messages: List<JsChatMessage>,
-    isLoadingMessages: Boolean = false,
+    messagesFlow: StateFlow<List<JsChatMessage>>,
+    isLoadingMessagesFlow: StateFlow<Boolean>,
+    messagesLoadErrorFlow: StateFlow<String?>,
     channelName: String,
     selectedChannelId: String?,
     currentUserId: String?,
     isAdmin: Boolean,
-    replyingTo: JsChatMessage?,
-    editingMessage: JsChatMessage?,
-    typingUsers: List<String>,
+    replyingToFlow: StateFlow<JsChatMessage?>,
+    editingMessageFlow: StateFlow<JsChatMessage?>,
+    typingUsersFlow: StateFlow<List<String>>,
+    vinoRespondingFlow: StateFlow<Boolean>,
+    messageSearchQueryFlow: StateFlow<String>,
+    onRetryLoadMessages: () -> Unit,
     onSendMessage: (String, org.w3c.files.File?) -> Unit,
     onReply: (JsChatMessage) -> Unit,
     onDelete: (String) -> Unit,
@@ -1440,7 +1551,6 @@ fun ChatArea(
     onCancelEditing: () -> Unit,
     onTyping: () -> Unit,
     onBack: (() -> Unit)?,
-    searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onOpenThread: (JsChatMessage) -> Unit,
     onPin: (String) -> Unit,
@@ -1452,7 +1562,6 @@ fun ChatArea(
     onClearVinoChat: () -> Unit = {},
     onRefreshChannelMembers: () -> Unit = {},
     isVinoDm: Boolean = false,
-    vinoResponding: Boolean = false
 ) {
     var activeReactionMessageId by remember { mutableStateOf<String?>(null) }
     var isInputEmojiPickerOpen by remember { mutableStateOf(false) }
@@ -1475,13 +1584,12 @@ fun ChatArea(
     }
 
     val channelMembers = LocalChannelMembers.current
-    val todayDateKey = LocalTodayDateKey.current
 
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
     // Idempotent, callback-driven drag & drop (no polling loop or listener leak)
     DisposableEffect(Unit) {
-        setupDragDrop(
+        setupDragDropSafe(
             onDragChange = { dragging -> isDragging = dragging },
             onFileDrop = { droppedFile ->
                 currentOnSendMessage("", droppedFile)
@@ -1489,7 +1597,7 @@ fun ChatArea(
         )
         onDispose {
             isDragging = false
-            clearDragDropCallbacks()
+            clearDragDropCallbacksSafe()
         }
     }
 
@@ -1595,14 +1703,6 @@ fun ChatArea(
                 }
             )
 
-            AnimatedVisibility(visible = isSearchVisible) {
-                SearchBar(
-                    label = "Search messages",
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange
-                )
-            }
-
             // Channel Info Panel
             AnimatedVisibility(visible = isChannelInfoOpen) {
                 ChannelInfoPanel(
@@ -1612,197 +1712,226 @@ fun ChatArea(
                 )
             }
 
-            val filteredMessages = remember(messages, searchQuery) {
-                if (searchQuery.isBlank()) messages
-                else messages.filter { it.text.contains(searchQuery, ignoreCase = true) }
+            // Isolated message search + feed host so message/search updates don't recompose header or composer
+            ChatMessageFeedHost(
+                modifier = Modifier.weight(1f),
+                isSearchVisible = isSearchVisible,
+                messageSearchQueryFlow = messageSearchQueryFlow,
+                onSearchQueryChange = onSearchQueryChange,
+                messagesFlow = messagesFlow,
+                isLoadingMessagesFlow = isLoadingMessagesFlow,
+                messagesLoadErrorFlow = messagesLoadErrorFlow,
+                onRetryLoadMessages = onRetryLoadMessages,
+                currentUserId = currentUserId,
+                isAdmin = isAdmin,
+                activeReactionMessageId = activeReactionMessageId,
+                onSetActiveReactionMessageId = { activeReactionMessageId = it },
+                onClosePickers = closePickers,
+                onReply = onReply,
+                onDelete = onDelete,
+                onReaction = onReaction,
+                onEdit = onEdit,
+                onOpenThread = onOpenThread,
+                onPin = onPin,
+                onUnpin = onUnpin,
+                onForwardMessage = { forwardingMessage = it },
+                onImageClick = { lightboxImageUrl = it },
+            )
+
+            // Isolated typing indicator host (typing pulses only recompose this node)
+            TypingIndicatorHost(typingUsersFlow = typingUsersFlow)
+
+            // Isolated Vino AI thinking indicator host
+            VinoThinkingIndicatorHost(vinoRespondingFlow = vinoRespondingFlow)
+
+            // Isolated composer host (reply/edit/smart-reply/rewrite updates only recompose composer)
+            val selectedIsGroup = remember(channels, selectedChannelId) {
+                channels.find { it.id == selectedChannelId }?.isDirectMessage == false
             }
+            ChatComposerHost(
+                replyingToFlow = replyingToFlow,
+                editingMessageFlow = editingMessageFlow,
+                onCancelReply = onCancelReply,
+                onSendMessage = onSendMessage,
+                onEditMessage = onEditMessage,
+                onCancelEditing = onCancelEditing,
+                onTyping = onTyping,
+                isEmojiPickerOpen = isInputEmojiPickerOpen,
+                onToggleEmojiPicker = {
+                    if (isInputEmojiPickerOpen) {
+                        isInputEmojiPickerOpen = false
+                    } else {
+                        closePickers()
+                        isInputEmojiPickerOpen = true
+                    }
+                },
+                onClosePickers = closePickers,
+                isGifPanelOpen = isGifPanelOpen,
+                onToggleGifPanel = { isGifPanelOpen = !isGifPanelOpen },
+                onCloseGifPanel = { isGifPanelOpen = false },
+                onSendGif = onSendGif,
+                isGroupChannel = selectedIsGroup,
+            )
+        }
 
-            // Messages List
-            val listState = rememberLazyListState()
+        // Forward dialog
+        val msgToForward = forwardingMessage
+        if (msgToForward != null) {
+            ForwardMessageDialog(
+                message = msgToForward,
+                channels = channels,
+                onForward = { text, channelId ->
+                    onForward(text, channelId)
+                    forwardingMessage = null
+                },
+                onDismiss = { forwardingMessage = null }
+            )
+        }
 
-            // Only auto-scroll to bottom when user is already at (or near) the bottom
-            val isAtBottom by remember {
-                derivedStateOf {
-                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    lastVisible >= listState.layoutInfo.totalItemsCount - 2
+        // Image lightbox
+        val lbImgUrl = lightboxImageUrl
+        if (lbImgUrl != null) {
+            ImageLightboxDialog(
+                imageUrl = lbImgUrl,
+                onDismiss = { lightboxImageUrl = null }
+            )
+        }
+
+        // Drag overlay
+        if (isDragging) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .border(
+                        width = 3.dp,
+                        color = Color(0xFFFF7F33),
+                        shape = RoundedCornerShape(12.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    TextWithNotoImageEmoji(
+                        "\uD83D\uDCCE",
+                        fontSize = 40.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Drop file here",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
+        }
+    } // end Box
+}
 
-            var unreadCount by remember { mutableStateOf(0) }
+@Composable
+private fun ChatMessageFeedHost(
+    modifier: Modifier,
+    isSearchVisible: Boolean,
+    messageSearchQueryFlow: StateFlow<String>,
+    onSearchQueryChange: (String) -> Unit,
+    messagesFlow: StateFlow<List<JsChatMessage>>,
+    isLoadingMessagesFlow: StateFlow<Boolean>,
+    messagesLoadErrorFlow: StateFlow<String?>,
+    onRetryLoadMessages: () -> Unit,
+    currentUserId: String?,
+    isAdmin: Boolean,
+    activeReactionMessageId: String?,
+    onSetActiveReactionMessageId: (String?) -> Unit,
+    onClosePickers: () -> Unit,
+    onReply: (JsChatMessage) -> Unit,
+    onDelete: (String) -> Unit,
+    onReaction: (String, String) -> Unit,
+    onEdit: (JsChatMessage) -> Unit,
+    onOpenThread: (JsChatMessage) -> Unit,
+    onPin: (String) -> Unit,
+    onUnpin: (String) -> Unit,
+    onForwardMessage: (JsChatMessage) -> Unit,
+    onImageClick: (String) -> Unit,
+) {
+    val searchQuery by messageSearchQueryFlow.collectAsState()
+    val messages by messagesFlow.collectAsState()
+    val isLoadingMessages by isLoadingMessagesFlow.collectAsState()
+    val messagesLoadError by messagesLoadErrorFlow.collectAsState()
+    val todayDateKey = LocalTodayDateKey.current
 
-            // Always scroll to bottom on new messages — users expect to see the latest
-            LaunchedEffect(filteredMessages.size) {
-                if (filteredMessages.isNotEmpty()) {
-                    listState.animateScrollToItem(filteredMessages.size - 1)
-                    unreadCount = 0
+    val filteredMessages = remember(messages, searchQuery) {
+        if (searchQuery.isBlank()) messages
+        else messages.filter { it.text.contains(searchQuery, ignoreCase = true) }
+    }
+
+    val listState = rememberLazyListState()
+    val isAtBottom by remember {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible >= listState.layoutInfo.totalItemsCount - 2
+        }
+    }
+    var unreadCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(filteredMessages.size) {
+        if (filteredMessages.isNotEmpty()) {
+            listState.animateScrollToItem(filteredMessages.size - 1)
+            unreadCount = 0
+        }
+    }
+
+    LaunchedEffect(isAtBottom) {
+        if (isAtBottom) unreadCount = 0
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+
+    Column(modifier = modifier) {
+        AnimatedVisibility(visible = isSearchVisible) {
+            SearchBar(
+                label = "Search messages",
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // ─── CatchUp Banner (Phase 4 — isolated collection scope) ───────────
+            CatchUpBannerHost(
+                modifier = Modifier.align(Alignment.TopCenter).zIndex(10f)
+            )
+
+            val lastVinoBotIndex = remember(filteredMessages) {
+                filteredMessages.indexOfLast { it.userId == "vino-bot" }
+            }
+            val currentLoadError = messagesLoadError
+            if (isLoadingMessages && filteredMessages.isEmpty()) {
+                ShimmerHost {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.Bottom,
+                    ) {
+                        ChatMessageSkeleton(isOwn = false)
+                        ChatMessageSkeleton(isOwn = true)
+                        ChatMessageSkeleton(isOwn = false)
+                        ChatMessageSkeleton(isOwn = false)
+                        ChatMessageSkeleton(isOwn = true)
+                    }
                 }
-            }
-
-            // Reset unread counter when user scrolls to bottom manually
-            LaunchedEffect(isAtBottom) {
-                if (isAtBottom) unreadCount = 0
-            }
-
-            val coroutineScope = rememberCoroutineScope()
-
-            Box(modifier = Modifier.weight(1f)) {
-                // ─── CatchUp Banner (Phase 4) ───────────────────────────
-                val aiState = LocalAi.current
-                val catchUp = aiState.catchUpState
-                if (catchUp !is MessagingViewModel.CatchUpState.Hidden) {
-                    Box(
-                        modifier = Modifier.align(Alignment.TopCenter).zIndex(10f)
+            } else if (messages.isEmpty() && currentLoadError != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    when (catchUp) {
-                        is MessagingViewModel.CatchUpState.Available -> {
-                            Surface(
-                                onClick = { aiState.onSummarize() },
-                                color = Color(0xFF9C6ADE),
-                                shape = RoundedCornerShape(20.dp),
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.padding(top = 8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                ) {
-                                    TextWithNotoImageEmoji("✨", fontSize = 14.sp)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        "What did I miss? (${catchUp.count} new)",
-                                        color = Color.White,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                        is MessagingViewModel.CatchUpState.Loading -> {
-                            Surface(
-                                color = Color(0xFF9C6ADE),
-                                shape = RoundedCornerShape(20.dp),
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.padding(top = 8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = Color.White
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        "Summarizing...",
-                                        color = Color.White,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                            }
-                        }
-                        is MessagingViewModel.CatchUpState.Ready -> {
-                            Card(
-                                modifier = Modifier
-                                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .fillMaxWidth(),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                ),
-                                elevation = CardDefaults.cardElevation(4.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        TextWithNotoImageEmoji(
-                                            "✨ Catch-Up Summary",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp,
-                                            color = Color(0xFF9C6ADE),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(
-                                            onClick = { aiState.onDismissCatchUp() },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "Dismiss",
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                    val s = catchUp.summary
-                                    if (s.key_topics.isNotEmpty()) {
-                                        Spacer(Modifier.height(8.dp))
-                                        TextWithNotoImageEmoji("📋 Key Topics", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        s.key_topics.forEach { Text("  • $it", fontSize = 13.sp) }
-                                    }
-                                    if (s.decisions.isNotEmpty()) {
-                                        Spacer(Modifier.height(6.dp))
-                                        TextWithNotoImageEmoji("✅ Decisions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        s.decisions.forEach { Text("  • $it", fontSize = 13.sp) }
-                                    }
-                                    if (s.mentions_of_you.isNotEmpty()) {
-                                        Spacer(Modifier.height(6.dp))
-                                        TextWithNotoImageEmoji("📌 Your Mentions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        s.mentions_of_you.forEach { Text("  • $it", fontSize = 13.sp) }
-                                    }
-                                    if (s.action_items.isNotEmpty()) {
-                                        Spacer(Modifier.height(6.dp))
-                                        TextWithNotoImageEmoji("🎯 Action Items", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        s.action_items.forEach { Text("  • $it", fontSize = 13.sp) }
-                                    }
-                                    if (s.vibe.isNotBlank()) {
-                                        Spacer(Modifier.height(6.dp))
-                                        TextWithNotoImageEmoji(
-                                            "🍷 Vibe: ${s.vibe}",
-                                            fontSize = 13.sp,
-                                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        is MessagingViewModel.CatchUpState.Error -> {
-                            Surface(
-                                onClick = { aiState.onDismissCatchUp() },
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.padding(top = 8.dp)
-                            ) {
-                                Text(
-                                    catchUp.message,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                    }
+                    OfflineOrErrorState(
+                        title = "Couldn't load messages",
+                        subtitle = currentLoadError,
+                        onRetry = onRetryLoadMessages,
+                    )
                 }
-                val lastVinoBotIndex = remember(filteredMessages) {
-                    filteredMessages.indexOfLast { it.userId == "vino-bot" }
-                }
-                if (isLoadingMessages && filteredMessages.isEmpty()) {
-                    ShimmerHost {
-                        Column(
-                            modifier = Modifier.fillMaxSize().padding(vertical = 12.dp),
-                            verticalArrangement = Arrangement.Bottom,
-                        ) {
-                            ChatMessageSkeleton(isOwn = false)
-                            ChatMessageSkeleton(isOwn = true)
-                            ChatMessageSkeleton(isOwn = false)
-                            ChatMessageSkeleton(isOwn = false)
-                            ChatMessageSkeleton(isOwn = true)
-                        }
-                    }
-                } else {
+            } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -1864,237 +1993,339 @@ fun ChatArea(
                             isEmojiPickerOpen = activeReactionMessageId == message.id,
                             onToggleEmojiPicker = {
                                 if (activeReactionMessageId == message.id) {
-                                    activeReactionMessageId = null
+                                    onSetActiveReactionMessageId(null)
                                 } else {
-                                    closePickers()
-                                    activeReactionMessageId = message.id
+                                    onClosePickers()
+                                    onSetActiveReactionMessageId(message.id)
                                 }
                             },
-                            onClosePickers = closePickers,
+                            onClosePickers = onClosePickers,
                             onEmojiPickerOpen = {
                                 coroutineScope.launch {
-                                    // Scroll so the message + its picker are visible
                                     listState.animateScrollToItem(index)
                                 }
                             },
                             onOpenThread = { onOpenThread(message) },
                             onPin = { onPin(message.id) },
                             onUnpin = { onUnpin(message.id) },
-                            onForward = { forwardingMessage = message },
-                            onImageClick = { lightboxImageUrl = it },
+                            onForward = { onForwardMessage(message) },
+                            onImageClick = onImageClick,
                             currentUserId = currentUserId,
                             isLastVinoMessage = index == lastVinoBotIndex,
                         )
                     }
                 }
-                }
-
-                // Scroll-to-bottom FAB with unread badge
-                if (!isAtBottom) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = 16.dp)
-                    ) {
-                        Surface(
-                            onClick = {
-                                coroutineScope.launch {
-                                    if (filteredMessages.isNotEmpty()) {
-                                        listState.animateScrollToItem(filteredMessages.size - 1)
-                                    }
-                                    unreadCount = 0
-                                }
-                            },
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = CircleShape,
-                            modifier = Modifier.size(40.dp),
-                            shadowElevation = 4.dp
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center, modifier = Modifier
-                                    .fillMaxSize()
-                            ) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Scroll to bottom",
-                                    tint = Color(0xFFFF7F33),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        // Unread badge
-                        if (unreadCount > 0) {
-                            Badge(
-                                containerColor = Color(0xFFFF7F33),
-                                modifier = Modifier.align(Alignment.TopEnd)
-                            ) {
-                                Text(
-                                    unreadCount.toString(),
-                                    color = Color.White,
-                                    fontSize = 10.sp
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
-            // Typing Indicator
-            AnimatedVisibility(
-                visible = typingUsers.isNotEmpty(),
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                val typingText = when (typingUsers.size) {
-                    1 -> "${typingUsers.first()} is typing..."
-                    2 -> "${typingUsers[0]} and ${typingUsers[1]} are typing..."
-                    else -> "Several people are typing..."
-                }
-                Text(
-                    text = typingText,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
-                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-                )
-            }
-
-            // Vino AI "thinking" indicator
-            AnimatedVisibility(
-                visible = vinoResponding,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+            // Scroll-to-bottom FAB with unread badge
+            if (!isAtBottom) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
                 ) {
-                    Text(
-                        text = "\uD83E\uDD16",
-                        fontSize = 14.sp
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Vino is thinking...",
-                        color = Color(0xFF9C6ADE),
-                        fontSize = 12.sp,
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 1.5.dp,
-                        color = Color(0xFF9C6ADE)
-                    )
-                }
-            }
-
-            // Reply Banner
-            AnimatedVisibility(
-                visible = replyingTo != null,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it })
-            ) {
-                if (replyingTo != null) {
-                    ReplyBanner(
-                        replyingTo = replyingTo,
-                        onCancel = onCancelReply
-                    )
-                }
-            }
-
-            // GIF Search Panel
-            AnimatedVisibility(visible = isGifPanelOpen) {
-                GifSearchPanel(
-                    onGifSelected = { url, title ->
-                        onSendGif(url, title)
-                        isGifPanelOpen = false
-                    },
-                    onDismiss = { isGifPanelOpen = false }
-                )
-            }
-
-            // Input Area
-            val selectedIsGroup = channels.find {
-                it.id == selectedChannelId
-            }?.isDirectMessage == false
-            MessageInput(
-                replyingToUser = replyingTo?.userName,
-                editingMessage = editingMessage,
-                onSendMessage = onSendMessage,
-                onEditMessage = onEditMessage,
-                onCancelEditing = onCancelEditing,
-                onTyping = onTyping,
-                isEmojiPickerOpen = isInputEmojiPickerOpen,
-                onToggleEmojiPicker = {
-                    if (isInputEmojiPickerOpen) {
-                        isInputEmojiPickerOpen = false
-                    } else {
-                        closePickers()
-                        isInputEmojiPickerOpen = true
+                    Surface(
+                        onClick = {
+                            coroutineScope.launch {
+                                if (filteredMessages.isNotEmpty()) {
+                                    listState.animateScrollToItem(filteredMessages.size - 1)
+                                }
+                                unreadCount = 0
+                            }
+                        },
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = CircleShape,
+                        modifier = Modifier.size(40.dp),
+                        shadowElevation = 4.dp
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Scroll to bottom",
+                                tint = Color(0xFFFF7F33),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
-                },
-                onClosePickers = closePickers,
-                isGifPanelOpen = isGifPanelOpen,
-                onToggleGifPanel = {
-                    isGifPanelOpen = !isGifPanelOpen
-                },
-                isGroupChannel = selectedIsGroup
-            )
-        }
-
-        // Forward dialog
-        val msgToForward = forwardingMessage
-        if (msgToForward != null) {
-            ForwardMessageDialog(
-                message = msgToForward,
-                channels = channels,
-                onForward = { text, channelId ->
-                    onForward(text, channelId)
-                    forwardingMessage = null
-                },
-                onDismiss = { forwardingMessage = null }
-            )
-        }
-
-        // Image lightbox
-        val lbImgUrl = lightboxImageUrl
-        if (lbImgUrl != null) {
-            ImageLightboxDialog(
-                imageUrl = lbImgUrl,
-                onDismiss = { lightboxImageUrl = null }
-            )
-        }
-
-        // Drag overlay
-        if (isDragging) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.6f))
-                    .border(
-                        width = 3.dp,
-                        color = Color(0xFFFF7F33),
-                        shape = RoundedCornerShape(12.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    TextWithNotoImageEmoji(
-                        "\uD83D\uDCCE",
-                        fontSize = 40.sp
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Drop file here",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (unreadCount > 0) {
+                        Badge(
+                            containerColor = Color(0xFFFF7F33),
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        ) {
+                            Text(
+                                unreadCount.toString(),
+                                color = Color.White,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
                 }
             }
         }
-    } // end Box
+    }
+}
+
+@Composable
+private fun CatchUpBannerHost(modifier: Modifier = Modifier) {
+    val aiState = LocalAi.current
+    val catchUp by aiState.catchUpStateFlow.collectAsState()
+    val currentCatchUp = catchUp
+    if (currentCatchUp !is MessagingViewModel.CatchUpState.Hidden) {
+        Box(modifier = modifier) {
+            when (currentCatchUp) {
+                is MessagingViewModel.CatchUpState.Available -> {
+                    Surface(
+                        onClick = { aiState.onSummarize() },
+                        color = Color(0xFF9C6ADE),
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            TextWithNotoImageEmoji("✨", fontSize = 14.sp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "What did I miss? (${currentCatchUp.count} new)",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+                is MessagingViewModel.CatchUpState.Loading -> {
+                    Surface(
+                        color = Color(0xFF9C6ADE),
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.5.dp,
+                                color = Color.White
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Summarizing...",
+                                color = Color.White,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+                is MessagingViewModel.CatchUpState.Ready -> {
+                    Card(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        elevation = CardDefaults.cardElevation(4.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                TextWithNotoImageEmoji(
+                                    "✨ Catch-Up Summary",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = Color(0xFF9C6ADE),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { aiState.onDismissCatchUp() },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            val s = currentCatchUp.summary
+                            if (s.key_topics.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                TextWithNotoImageEmoji("📋 Key Topics", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                s.key_topics.forEach { Text("  • $it", fontSize = 13.sp) }
+                            }
+                            if (s.decisions.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                TextWithNotoImageEmoji("✅ Decisions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                s.decisions.forEach { Text("  • $it", fontSize = 13.sp) }
+                            }
+                            if (s.mentions_of_you.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                TextWithNotoImageEmoji("📌 Your Mentions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                s.mentions_of_you.forEach { Text("  • $it", fontSize = 13.sp) }
+                            }
+                            if (s.action_items.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                TextWithNotoImageEmoji("🎯 Action Items", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                s.action_items.forEach { Text("  • $it", fontSize = 13.sp) }
+                            }
+                            if (s.vibe.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                TextWithNotoImageEmoji(
+                                    "🍷 Vibe: ${s.vibe}",
+                                    fontSize = 13.sp,
+                                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                            }
+                        }
+                    }
+                }
+                is MessagingViewModel.CatchUpState.Error -> {
+                    Surface(
+                        onClick = { aiState.onDismissCatchUp() },
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        Text(
+                            currentCatchUp.message,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+                is MessagingViewModel.CatchUpState.Hidden -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicatorHost(typingUsersFlow: StateFlow<List<String>>) {
+    val typingUsers by typingUsersFlow.collectAsState()
+    AnimatedVisibility(
+        visible = typingUsers.isNotEmpty(),
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        val typingText = when (typingUsers.size) {
+            1 -> "${typingUsers.first()} is typing..."
+            2 -> "${typingUsers[0]} and ${typingUsers[1]} are typing..."
+            else -> "Several people are typing..."
+        }
+        Text(
+            text = typingText,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            fontSize = 12.sp,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun VinoThinkingIndicatorHost(vinoRespondingFlow: StateFlow<Boolean>) {
+    val vinoResponding by vinoRespondingFlow.collectAsState()
+    AnimatedVisibility(
+        visible = vinoResponding,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = "\uD83E\uDD16",
+                fontSize = 14.sp
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Vino is thinking...",
+                color = Color(0xFF9C6ADE),
+                fontSize = 12.sp,
+                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+            )
+            Spacer(Modifier.width(6.dp))
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.5.dp,
+                color = Color(0xFF9C6ADE)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatComposerHost(
+    replyingToFlow: StateFlow<JsChatMessage?>,
+    editingMessageFlow: StateFlow<JsChatMessage?>,
+    onCancelReply: () -> Unit,
+    onSendMessage: (String, org.w3c.files.File?) -> Unit,
+    onEditMessage: (String, String) -> Unit,
+    onCancelEditing: () -> Unit,
+    onTyping: () -> Unit,
+    isEmojiPickerOpen: Boolean,
+    onToggleEmojiPicker: () -> Unit,
+    onClosePickers: () -> Unit,
+    isGifPanelOpen: Boolean,
+    onToggleGifPanel: () -> Unit,
+    onCloseGifPanel: () -> Unit,
+    onSendGif: (String, String) -> Unit,
+    isGroupChannel: Boolean,
+) {
+    val replyingTo by replyingToFlow.collectAsState()
+    val editingMessage by editingMessageFlow.collectAsState()
+    val currentReplyingTo = replyingTo
+
+    AnimatedVisibility(
+        visible = currentReplyingTo != null,
+        enter = slideInVertically(initialOffsetY = { it }),
+        exit = slideOutVertically(targetOffsetY = { it })
+    ) {
+        if (currentReplyingTo != null) {
+            ReplyBanner(
+                replyingTo = currentReplyingTo,
+                onCancel = onCancelReply
+            )
+        }
+    }
+
+    AnimatedVisibility(visible = isGifPanelOpen) {
+        GifSearchPanel(
+            onGifSelected = { url, title ->
+                onSendGif(url, title)
+                onCloseGifPanel()
+            },
+            onDismiss = onCloseGifPanel
+        )
+    }
+
+    MessageInput(
+        replyingToUser = currentReplyingTo?.userName,
+        editingMessage = editingMessage,
+        onSendMessage = onSendMessage,
+        onEditMessage = onEditMessage,
+        onCancelEditing = onCancelEditing,
+        onTyping = onTyping,
+        isEmojiPickerOpen = isEmojiPickerOpen,
+        onToggleEmojiPicker = onToggleEmojiPicker,
+        onClosePickers = onClosePickers,
+        isGifPanelOpen = isGifPanelOpen,
+        onToggleGifPanel = onToggleGifPanel,
+        isGroupChannel = isGroupChannel
+    )
 }
 
 @Composable
@@ -2170,7 +2401,7 @@ fun MessageBubble(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                .graphicsLayer { translationX = dragOffsetX }
                 .let {
                     if (!message.isDeleted) {
                         it.pointerInput(message.id) {
@@ -2257,6 +2488,7 @@ fun MessageBubble(
                 // Profile popover
                 if (showProfilePopover) {
                     val moderation = LocalModeration.current
+                    val isModerationLoading by moderation.isModerationLoadingFlow.collectAsState()
                     val messagingViewModel: MessagingViewModel = koinInject()
                     UserProfilePopover(
                         userName = message.userName,
@@ -2265,7 +2497,7 @@ fun MessageBubble(
                         userId = message.userId,
                         isSelf = message.userId == currentUserId,
                         isBlocked = message.userId in moderation.blockedUserIds,
-                        isModerationLoading = moderation.isModerationLoading,
+                        isModerationLoading = isModerationLoading,
                         onDismiss = { showProfilePopover = false },
                         onBlock = {
                             moderation.onBlock(message.userId)
@@ -2878,27 +3110,11 @@ fun MessageBubble(
                                 .padding(horizontal = 2.dp)
                         )
                     }
-                    // ─── Translate button (Phase 5) ─────────────────
+                    // ─── Translate button (Phase 5 — isolated collection scope) ────
                     if (!message.isDeleted && !isMe && message.text.isNotBlank()) {
-                        val aiLocal = LocalAi.current
-                        val hasTranslation = aiLocal.translations.containsKey(message.id)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "🌐",
-                            fontSize = 14.sp,
-                            modifier = Modifier
-                                .semantics {
-                                    contentDescription = if (hasTranslation) "Hide translation" else "Translate message"
-                                    role = Role.Button
-                                }
-                                .clickable {
-                                    if (hasTranslation) {
-                                        aiLocal.onClearTranslation(message.id)
-                                    } else {
-                                        aiLocal.onTranslate(message.id, message.text)
-                                    }
-                                }
-                                .padding(horizontal = 2.dp)
+                        MessageTranslateButtonHost(
+                            messageId = message.id,
+                            messageText = message.text,
                         )
                     }
                 }
@@ -2919,105 +3135,12 @@ fun MessageBubble(
                     )
                 }
 
-                // ─── Translation Overlay (Phase 5) ──────────────────
-                val aiTr = LocalAi.current
-                val translation = aiTr.translations[message.id]
-                AnimatedVisibility(
-                    visible = translation != null,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    if (translation != null) {
-                        Surface(
-                            color = Color(0xFF4ea4e8).copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                if (translation.sourceLanguage.isNotBlank()) {
-                                    Text(
-                                        "Translated from ${translation.sourceLanguage}",
-                                        color = Color(0xFF4ea4e8),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                }
-                                Text(
-                                    translation.translatedText,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 14.sp
-                                )
-                            }
-                        }
-                    }
-                }
+                // ─── Translation Overlay (Phase 5 — isolated per-message scope) ─
+                MessageTranslationOverlayHost(messageId = message.id)
 
-                // ─── Vino Cards (inline below each Vino reply that has them) ───
+                // ─── Vino Cards (inline below each Vino reply — isolated scope) ─
                 if (isVinoBot) {
-                    val aiLocal = LocalAi.current
-                    val rsvpAction = aiLocal.vinoActionsByMessageId[message.id]
-                    val hasRsvpPending = rsvpAction is MessagingViewModel.VinoAction.RsvpPending
-
-                    // Suppress event cards while RSVP confirmation is showing —
-                    // the confirm card already displays event name & date, and
-                    // "View Details" would navigate the user away mid-flow.
-                    val cards = (aiLocal.vinoCardsByMessageId[message.id] ?: emptyList())
-                        .let { all ->
-                            if (hasRsvpPending)
-                                all.filterIsInstance<MessagingViewModel.VinoCard.WineCard>()
-                            else all
-                        }
-                    AnimatedVisibility(
-                        visible = cards.isNotEmpty(),
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
-                    ) {
-                        LazyRow(
-                            modifier = Modifier
-                                .padding(top = 8.dp)
-                                .fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(start = 4.dp, end = 4.dp)
-                        ) {
-                            items(
-                                count = cards.size,
-                                key = { i -> "${message.id}_card_$i" },
-                                contentType = { "vino_card" },
-                            ) { i ->
-                                val card = cards[i]
-                                VinoCardItem(
-                                    card = card,
-                                    onClick = {
-                                        when (card) {
-                                            is MessagingViewModel.VinoCard.EventCard ->
-                                                aiLocal.onNavigateToEvent(card.name)
-                                            is MessagingViewModel.VinoCard.WineCard ->
-                                                aiLocal.onNavigateToWine(card.name)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // ─── RSVP Confirmation Card ────────────────────────────────
-                    if (rsvpAction is MessagingViewModel.VinoAction.RsvpPending) {
-                        val isLoading = aiLocal.vinoRsvpLoading.contains(message.id)
-                        VinoRsvpConfirmCard(
-                            action = rsvpAction,
-                            messageId = message.id,
-                            isLoading = isLoading,
-                            onConfirm = { guests ->
-                                aiLocal.onSubmitVinoRsvp(
-                                    message.id, rsvpAction.eventId, guests
-                                )
-                            },
-                            onDismiss = {
-                                aiLocal.onDismissVinoRsvp(message.id)
-                            }
-                        )
-                    }
+                    VinoBotCardsHost(messageId = message.id)
                 }
 
                 // Reaction picker — use full emoji suite
@@ -3344,10 +3467,14 @@ fun VinoCardItem(
                             maxLines = 2
                         )
                         if (card.date.isNotBlank()) {
-                            val displayDate = formatVinoCardDate(card.date)
-                            val dateTime = buildString {
-                                append(displayDate)
-                                if (card.time.isNotBlank()) append(" \u2022 ${card.time}")
+                            val displayDate = remember(card.date) {
+                                formatVinoCardDate(card.date)
+                            }
+                            val dateTime = remember(displayDate, card.time) {
+                                buildString {
+                                    append(displayDate)
+                                    if (card.time.isNotBlank()) append(" \u2022 ${card.time}")
+                                }
                             }
                             Text(
                                 text = dateTime,
@@ -4022,95 +4149,18 @@ fun MessageInput(
                 }
             }
 
-            // ─── Smart Reply Chips (Phase 2) ────────────────────────────
-            val ai = LocalAi.current
-            AnimatedVisibility(
-                visible = ai.smartReplies.isNotEmpty() && !isEditing,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ai.smartReplies.forEach { reply ->
-                        Surface(
-                            onClick = {
-                                hapticVibrate(HapticDuration.LIGHT, HapticCategory.INTERACTIONS)
-                                ai.onSendSmartReply(reply)
-                            },
-                            color = Color.Transparent,
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, WdwOrange.copy(alpha = 0.6f))
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                TextWithNotoImageEmoji("✨", fontSize = 12.sp)
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    reply,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                    // Dismiss X
-                    Surface(
-                        onClick = { ai.onClearSmartReplies() },
-                        color = Color.Transparent,
-                        shape = CircleShape
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Dismiss suggestions",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp).padding(2.dp)
-                        )
-                    }
-                }
-            }
+            // ─── Smart Reply Chips (Phase 2 — isolated collection scope) ──────────
+            SmartRepliesBarHost(isEditing = isEditing)
 
-            // ─── Undo Rewrite Chip (Phase 3) ────────────────────────────
-            AnimatedVisibility(
-                visible = ai.aiRewriteState is MessagingViewModel.AiRewriteState.Done,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Surface(
-                    onClick = {
-                        val original = ai.onUndoRewrite()
-                        if (original != null) {
-                            textFieldValue = TextFieldValue(
-                                text = original,
-                                selection = TextRange(original.length)
-                            )
-                        }
-                    },
-                    color = Color(0xFF9C6ADE).copy(alpha = 0.1f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text("↩", fontSize = 13.sp)
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "Undo AI rewrite",
-                            color = Color(0xFF9C6ADE),
-                            fontSize = 12.sp
-                        )
-                    }
+            // ─── Undo Rewrite Chip (Phase 3 — isolated collection scope) ──────────
+            AiRewriteUndoChipHost(
+                onRestoreOriginal = { original ->
+                    textFieldValue = TextFieldValue(
+                        text = original,
+                        selection = TextRange(original.length)
+                    )
                 }
-            }
+            )
 
             Row(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
@@ -4236,94 +4286,18 @@ fun MessageInput(
                     )
                 }
 
-                // ─── AI Draft Button (Phase 3) ──────────────────────
-                var showDraftMenu by remember { mutableStateOf(false) }
+                // ─── AI Draft Button (Phase 3 — isolated collection scope) ──────────
                 val showAiButton = textFieldValue.text.length >= 15 && !isEditing
-                AnimatedVisibility(
+                AiRewriteButtonHost(
                     visible = showAiButton,
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Box {
-                        Surface(
-                            onClick = { showDraftMenu = true },
-                            color = if (ai.aiRewriteState is MessagingViewModel.AiRewriteState.Loading)
-                                Color(0xFF9C6ADE).copy(alpha = 0.2f)
-                            else Color(0xFF9C6ADE).copy(alpha = 0.1f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .padding(horizontal = 2.dp)
-                                .semantics {
-                                    contentDescription = "AI rewrite options"
-                                    role = Role.Button
-                                }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                if (ai.aiRewriteState is MessagingViewModel.AiRewriteState.Loading) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = Color(0xFF9C6ADE)
-                                    )
-                                } else {
-                                    TextWithNotoImageEmoji("✨", fontSize = 14.sp)
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "AI",
-                                    color = Color(0xFF9C6ADE),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        MaterialTheme(
-                            colorScheme = MaterialTheme.colorScheme.copy(
-                                surface = MaterialTheme.colorScheme.surfaceVariant
-                            )
-                        ) {
-                            DropdownMenu(
-                                expanded = showDraftMenu,
-                                onDismissRequest = { showDraftMenu = false }
-                            ) {
-                                val options = listOf(
-                                    "improve" to "✏️ Improve",
-                                    "casual" to "💬 Casual",
-                                    "formal" to "👔 Formal",
-                                    "expand" to "↗️ Expand",
-                                    "shorten" to "↙️ Shorten",
-                                    "wine_flair" to "🍷 Wine Flair"
-                                )
-                                options.forEach { (instruction, label) ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                label,
-                                                fontSize = 14.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        },
-                                        onClick = {
-                                            showDraftMenu = false
-                                            ai.onRewriteMessage(
-                                                textFieldValue.text,
-                                                instruction
-                                            ) { result ->
-                                                textFieldValue = TextFieldValue(
-                                                    text = result,
-                                                    selection = TextRange(result.length)
-                                                )
-                                            }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                    currentText = textFieldValue.text,
+                    onRewriteResult = { result ->
+                        textFieldValue = TextFieldValue(
+                            text = result,
+                            selection = TextRange(result.length)
+                        )
+                    },
+                )
 
                 IconButton(
                     onClick = {
@@ -4443,7 +4417,354 @@ private val SKIN_TONE_SUPPORTED_EMOJIS = setOf(
     "☝️", "🫳", "🫴", "🤏", "✍️", "🙏", "💅", "🤳"
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageTranslateButtonHost(
+    messageId: String,
+    messageText: String,
+) {
+    val aiLocal = LocalAi.current
+    val hasTranslationFlow = remember(messageId, aiLocal.translationsFlow) {
+        aiLocal.translationsFlow.map { it.containsKey(messageId) }.distinctUntilChanged()
+    }
+    val hasTranslation by hasTranslationFlow.collectAsState(
+        initial = aiLocal.translationsFlow.value.containsKey(messageId)
+    )
+    Spacer(Modifier.width(8.dp))
+    Text(
+        "🌐",
+        fontSize = 14.sp,
+        modifier = Modifier
+            .semantics {
+                contentDescription = if (hasTranslation) "Hide translation" else "Translate message"
+                role = Role.Button
+            }
+            .clickable {
+                if (hasTranslation) {
+                    aiLocal.onClearTranslation(messageId)
+                } else {
+                    aiLocal.onTranslate(messageId, messageText)
+                }
+            }
+            .padding(horizontal = 2.dp)
+    )
+}
+
+@Composable
+private fun MessageTranslationOverlayHost(messageId: String) {
+    val aiTr = LocalAi.current
+    val translationFlow = remember(messageId, aiTr.translationsFlow) {
+        aiTr.translationsFlow.map { it[messageId] }.distinctUntilChanged()
+    }
+    val translation by translationFlow.collectAsState(
+        initial = aiTr.translationsFlow.value[messageId]
+    )
+    val currentTranslation = translation
+    AnimatedVisibility(
+        visible = currentTranslation != null,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        if (currentTranslation != null) {
+            Surface(
+                color = Color(0xFF4ea4e8).copy(alpha = 0.08f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(8.dp)) {
+                    if (currentTranslation.sourceLanguage.isNotBlank()) {
+                        Text(
+                            "Translated from ${currentTranslation.sourceLanguage}",
+                            color = Color(0xFF4ea4e8),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                    }
+                    Text(
+                        currentTranslation.translatedText,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VinoBotCardsHost(messageId: String) {
+    val aiLocal = LocalAi.current
+    val rsvpActionFlow = remember(messageId, aiLocal.vinoActionsByMessageIdFlow) {
+        aiLocal.vinoActionsByMessageIdFlow.map { it[messageId] }.distinctUntilChanged()
+    }
+    val rawCardsFlow = remember(messageId, aiLocal.vinoCardsByMessageIdFlow) {
+        aiLocal.vinoCardsByMessageIdFlow.map { it[messageId] ?: emptyList() }.distinctUntilChanged()
+    }
+    val isLoadingFlow = remember(messageId, aiLocal.vinoRsvpLoadingFlow) {
+        aiLocal.vinoRsvpLoadingFlow.map { it.contains(messageId) }.distinctUntilChanged()
+    }
+    val rsvpAction by rsvpActionFlow.collectAsState(
+        initial = aiLocal.vinoActionsByMessageIdFlow.value[messageId]
+    )
+    val rawCards by rawCardsFlow.collectAsState(
+        initial = aiLocal.vinoCardsByMessageIdFlow.value[messageId] ?: emptyList()
+    )
+    val isLoading by isLoadingFlow.collectAsState(
+        initial = aiLocal.vinoRsvpLoadingFlow.value.contains(messageId)
+    )
+    val currentRsvpAction = rsvpAction
+    val hasRsvpPending = currentRsvpAction is MessagingViewModel.VinoAction.RsvpPending
+
+    // Suppress event cards while RSVP confirmation is showing —
+    // the confirm card already displays event name & date, and
+    // "View Details" would navigate the user away mid-flow.
+    val cards = remember(rawCards, hasRsvpPending) {
+        if (hasRsvpPending) {
+            rawCards.filterIsInstance<MessagingViewModel.VinoCard.WineCard>()
+        } else {
+            rawCards
+        }
+    }
+    AnimatedVisibility(
+        visible = cards.isNotEmpty(),
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        LazyRow(
+            modifier = Modifier
+                .padding(top = 8.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 4.dp, end = 4.dp)
+        ) {
+            items(
+                count = cards.size,
+                key = { i -> "${messageId}_card_$i" },
+                contentType = { "vino_card" },
+            ) { i ->
+                val card = cards[i]
+                VinoCardItem(
+                    card = card,
+                    onClick = {
+                        when (card) {
+                            is MessagingViewModel.VinoCard.EventCard ->
+                                aiLocal.onNavigateToEvent(card.name)
+                            is MessagingViewModel.VinoCard.WineCard ->
+                                aiLocal.onNavigateToWine(card.name)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    // ─── RSVP Confirmation Card ────────────────────────────────
+    if (currentRsvpAction is MessagingViewModel.VinoAction.RsvpPending) {
+        VinoRsvpConfirmCard(
+            action = currentRsvpAction,
+            messageId = messageId,
+            isLoading = isLoading,
+            onConfirm = { guests ->
+                aiLocal.onSubmitVinoRsvp(
+                    messageId, currentRsvpAction.eventId, guests
+                )
+            },
+            onDismiss = {
+                aiLocal.onDismissVinoRsvp(messageId)
+            }
+        )
+    }
+}
+
+@Composable
+private fun SmartRepliesBarHost(isEditing: Boolean) {
+    val ai = LocalAi.current
+    val smartReplies by ai.smartRepliesFlow.collectAsState()
+    AnimatedVisibility(
+        visible = smartReplies.isNotEmpty() && !isEditing,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            smartReplies.forEach { reply ->
+                Surface(
+                    onClick = {
+                        hapticVibrate(HapticDuration.LIGHT, HapticCategory.INTERACTIONS)
+                        ai.onSendSmartReply(reply)
+                    },
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, WdwOrange.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        TextWithNotoImageEmoji("✨", fontSize = 12.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            reply,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            // Dismiss X
+            Surface(
+                onClick = { ai.onClearSmartReplies() },
+                color = Color.Transparent,
+                shape = CircleShape
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Dismiss suggestions",
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                    modifier = Modifier.size(20.dp).padding(2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiRewriteUndoChipHost(
+    onRestoreOriginal: (String) -> Unit,
+) {
+    val ai = LocalAi.current
+    val rewriteState by ai.aiRewriteStateFlow.collectAsState()
+    AnimatedVisibility(
+        visible = rewriteState is MessagingViewModel.AiRewriteState.Done,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        Surface(
+            onClick = {
+                val original = ai.onUndoRewrite()
+                if (original != null) {
+                    onRestoreOriginal(original)
+                }
+            },
+            color = Color(0xFF9C6ADE).copy(alpha = 0.1f),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("↩", fontSize = 13.sp)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "Undo AI rewrite",
+                    color = Color(0xFF9C6ADE),
+                    fontSize = 12.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiRewriteButtonHost(
+    visible: Boolean,
+    currentText: String,
+    onRewriteResult: (String) -> Unit,
+) {
+    val ai = LocalAi.current
+    val rewriteState by ai.aiRewriteStateFlow.collectAsState()
+    var showDraftMenu by remember { mutableStateOf(false) }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut()
+    ) {
+        Box {
+            Surface(
+                onClick = { showDraftMenu = true },
+                color = if (rewriteState is MessagingViewModel.AiRewriteState.Loading)
+                    Color(0xFF9C6ADE).copy(alpha = 0.2f)
+                else Color(0xFF9C6ADE).copy(alpha = 0.1f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .semantics {
+                        contentDescription = "AI rewrite options"
+                        role = Role.Button
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    if (rewriteState is MessagingViewModel.AiRewriteState.Loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.5.dp,
+                            color = Color(0xFF9C6ADE)
+                        )
+                    } else {
+                        TextWithNotoImageEmoji("✨", fontSize = 14.sp)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "AI",
+                        color = Color(0xFF9C6ADE),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            MaterialTheme(
+                colorScheme = MaterialTheme.colorScheme.copy(
+                    surface = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                DropdownMenu(
+                    expanded = showDraftMenu,
+                    onDismissRequest = { showDraftMenu = false }
+                ) {
+                    val options = listOf(
+                        "improve" to "✏️ Improve",
+                        "casual" to "💬 Casual",
+                        "formal" to "👔 Formal",
+                        "expand" to "↗️ Expand",
+                        "shorten" to "↙️ Shorten",
+                        "wine_flair" to "🍷 Wine Flair"
+                    )
+                    options.forEach { (instruction, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    label,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            onClick = {
+                                showDraftMenu = false
+                                ai.onRewriteMessage(
+                                    currentText,
+                                    instruction,
+                                    onRewriteResult,
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
     var searchQuery by remember { mutableStateOf("") }
@@ -4456,6 +4777,10 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
                 category.contains(searchQuery, ignoreCase = true)
             }
         }
+    }
+
+    val chunkedCategories = remember(filteredCategories) {
+        filteredCategories.map { (category, emojis) -> category to emojis.chunked(9) }
     }
 
     val skinTones = EMOJI_SKIN_TONES
@@ -4535,8 +4860,10 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
             )
             Spacer(Modifier.height(4.dp))
 
-            LazyColumn {
-                filteredCategories.forEach { (category, emojis) ->
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                chunkedCategories.forEach { (category, rows) ->
                     item(key = "emoji_header_$category", contentType = "emoji_header") {
                         Text(
                             category,
@@ -4546,12 +4873,16 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
                     }
-                    item(key = "emoji_grid_$category", contentType = "emoji_grid") {
-                        FlowRow(
+                    itemsIndexed(
+                        items = rows,
+                        key = { rowIndex, _ -> "emoji_row_${category}_$rowIndex" },
+                        contentType = { _, _ -> "emoji_row" },
+                    ) { _, rowEmojis ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            emojis.forEach { emoji ->
+                            rowEmojis.forEach { emoji ->
                                 val displayEmoji =
                                     if (selectedSkinTone.isNotEmpty() && emoji in skinToneEmojis) {
                                         emoji + selectedSkinTone
@@ -4560,12 +4891,15 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
                                     onClick = { onEmojiSelect(displayEmoji) },
                                     color = Color.Transparent,
                                     shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         TextWithNotoImageEmoji(displayEmoji, fontSize = 20.sp)
                                     }
                                 }
+                            }
+                            repeat(9 - rowEmojis.size) {
+                                Spacer(modifier = Modifier.weight(1f).height(36.dp))
                             }
                         }
                     }
@@ -5033,8 +5367,10 @@ fun ThreadPanel(
     parentMessage: JsChatMessage,
     replies: List<JsChatMessage>,
     isLoadingReplies: Boolean = false,
+    threadLoadError: String? = null,
     currentUserId: String?,
-    threadSmartReplies: List<String> = emptyList(),
+    threadSmartRepliesFlow: StateFlow<List<String>> = MutableStateFlow(emptyList()),
+    onRetryLoadThread: () -> Unit = {},
     onClose: () -> Unit,
     onSendReply: (String, org.w3c.files.File?) -> Unit,
     onSendGif: (String, String) -> Unit,
@@ -5149,6 +5485,20 @@ fun ThreadPanel(
                         ChatMessageSkeleton(isOwn = true)
                         ChatMessageSkeleton(isOwn = false)
                     }
+                }
+            } else if (replies.isEmpty() && threadLoadError != null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    OfflineOrErrorState(
+                        title = "Couldn't load replies",
+                        subtitle = threadLoadError,
+                        onRetry = onRetryLoadThread,
+                    )
                 }
             } else {
             LazyColumn(
@@ -5331,9 +5681,9 @@ fun ThreadPanel(
 
             // Override LocalAi for thread scope so smart reply chips target the thread
             val baseAi = LocalAi.current
-            val threadAi = remember(baseAi, threadSmartReplies, onSendSmartReply, onClearSmartReplies) {
+            val threadAi = remember(baseAi, threadSmartRepliesFlow, onSendSmartReply, onClearSmartReplies) {
                 baseAi.copy(
-                    smartReplies = threadSmartReplies,
+                    smartRepliesFlow = threadSmartRepliesFlow,
                     onSendSmartReply = onSendSmartReply,
                     onClearSmartReplies = onClearSmartReplies
                 )
@@ -6346,7 +6696,11 @@ fun ChannelInfoPanel(
 @Composable
 fun ChatSettingsDialog(
     blockedUsers: List<JsStreamUser>,
+    isLoading: Boolean = false,
+    isLoaded: Boolean = false,
+    errorMessage: String? = null,
     isModerationLoading: Boolean = false,
+    onRetry: () -> Unit = {},
     onUnblock: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -6365,7 +6719,11 @@ fun ChatSettingsDialog(
         text = {
             BlockedUsersSection(
                 blockedUsers = blockedUsers,
+                isLoading = isLoading,
+                isLoaded = isLoaded,
+                errorMessage = errorMessage,
                 isModerationLoading = isModerationLoading,
+                onRetry = onRetry,
                 onUnblock = onUnblock
             )
         },
@@ -6383,12 +6741,34 @@ fun ChatSettingsDialog(
 @Composable
 private fun BlockedUsersSection(
     blockedUsers: List<JsStreamUser>,
+    isLoading: Boolean = false,
+    isLoaded: Boolean = false,
+    errorMessage: String? = null,
     isModerationLoading: Boolean = false,
+    onRetry: () -> Unit = {},
     onUnblock: (String) -> Unit
 ) {
-    if (blockedUsers.isEmpty()) {
+    if ((isLoading || (!isLoaded && errorMessage == null)) && blockedUsers.isEmpty()) {
+        ShimmerHost {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                repeat(2) {
+                    PasskeyRowSkeleton()
+                }
+            }
+        }
+    } else if (errorMessage != null && blockedUsers.isEmpty()) {
+        OfflineOrErrorState(
+            title = "Couldn't load blocked users",
+            subtitle = errorMessage,
+            onRetry = onRetry,
+            modifier = Modifier.padding(vertical = 4.dp),
+        )
+    } else if (isLoaded && errorMessage == null && blockedUsers.isEmpty()) {
         Text(
-            "No blocked users",
+            "You haven't blocked anyone.",
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
             modifier = Modifier.padding(vertical = 16.dp)
         )

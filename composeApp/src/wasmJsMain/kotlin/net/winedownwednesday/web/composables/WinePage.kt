@@ -367,7 +367,13 @@ fun WineDetail(
             onEditReviewClick = { showWriteReview = true },
             onDeleteReview = { viewModel.deleteMyReview(it) },
             onFlagReview = { email, reason -> viewModel.flagReview(wine.id, email, reason) },
-            onClearFlagFeedback = { viewModel.clearFlagFeedback() }
+            onClearFlagFeedback = { viewModel.clearFlagFeedback() },
+            onRetryLoadReviews = {
+                viewModel.loadReviewsForWine(wine.id, forceRefresh = true)
+                if (isLoggedIn) {
+                    viewModel.loadMyReview(wine.id)
+                }
+            }
         )
     }
 
@@ -679,7 +685,13 @@ fun WineDetailContent(
             onEditReviewClick = { showWriteReview = true },
             onDeleteReview = { viewModel.deleteMyReview(it) },
             onFlagReview = { email, reason -> viewModel.flagReview(wine.id, email, reason) },
-            onClearFlagFeedback = { viewModel.clearFlagFeedback() }
+            onClearFlagFeedback = { viewModel.clearFlagFeedback() },
+            onRetryLoadReviews = {
+                viewModel.loadReviewsForWine(wine.id, forceRefresh = true)
+                if (isLoggedIn) {
+                    viewModel.loadMyReview(wine.id)
+                }
+            }
         )
     }
 

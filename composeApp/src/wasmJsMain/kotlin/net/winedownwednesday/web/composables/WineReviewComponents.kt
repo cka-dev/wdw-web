@@ -325,7 +325,8 @@ fun ReviewsSection(
     onEditReviewClick: () -> Unit,
     onDeleteReview: (Long) -> Unit,
     onFlagReview: (reviewerEmail: String, reason: String?) -> Unit,
-    onClearFlagFeedback: () -> Unit
+    onClearFlagFeedback: () -> Unit,
+    onRetryLoadReviews: (() -> Unit)? = null
 ) {
     // Track which reviewer email is being flagged
     var flagTargetEmail by remember { mutableStateOf<String?>(null) }
@@ -394,7 +395,17 @@ fun ReviewsSection(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                     )
-                    if (!isLoggedIn && hasFetchedReviews) {
+                    if (!hasFetchedReviews && onRetryLoadReviews != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onRetryLoadReviews,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFD4AF37)
+                            )
+                        ) {
+                            Text("Retry", color = Color.White)
+                        }
+                    } else if (!isLoggedIn && hasFetchedReviews) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = "Log in to leave a review.",
@@ -418,11 +429,15 @@ fun ReviewsSection(
             }
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // Place "my review" at the top if it exists (case-insensitive email comparison)
-                val sortedReviews = if (myReview != null) {
-                    listOf(myReview) + reviews.filter {
-                        !it.userEmail.equals(myReview.userEmail, ignoreCase = true)
+                val sortedReviews = remember(reviews, myReview) {
+                    if (myReview != null) {
+                        listOf(myReview) + reviews.filter {
+                            !it.userEmail.equals(myReview.userEmail, ignoreCase = true)
+                        }
+                    } else {
+                        reviews
                     }
-                } else reviews
+                }
 
                 sortedReviews.forEach { review ->
                     val isMine = userEmail != null &&

@@ -196,15 +196,39 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         val endMarker = "<!-- __WASM_PRELOADS_END__ -->"
         val preloadBlock = if (wasmFiles.isNotEmpty()) {
             val tags = wasmFiles.joinToString("\n    ") { name ->
-                """<link rel="preload" href="/$name" as="fetch" type="application/wasm" crossorigin>"""
+                """<link rel="preload" href="/$name" as="fetch" type="application/wasm" crossorigin fetchpriority="high">"""
             }
             "$startMarker\n    $tags\n    $endMarker"
         } else {
             "$startMarker$endMarker"
         }
 
+        // 2b. Preload CormorantGaramond_Bold.ttf if present at a deterministic path under composeResources
+        val composeResourcesDir = dir.resolve("composeResources")
+        val boldFontRelPath = if (composeResourcesDir.isDirectory) {
+            composeResourcesDir.walkTopDown()
+                .firstOrNull { it.isFile && it.name == "CormorantGaramond_Bold.ttf" }
+                ?.relativeTo(dir)
+                ?.invariantSeparatorsPath
+        } else {
+            null
+        }
+        val fontStartMarker = "<!-- __FONT_PRELOADS_START__ -->"
+        val fontEndMarker = "<!-- __FONT_PRELOADS_END__ -->"
+        val fontPreloadBlock = if (boldFontRelPath != null) {
+            // CMP Wasm fetches Compose font resources via window.fetch() (destination ""),
+            // so as="fetch" crossorigin matches the preload cache key without double-fetching.
+            val tag = """<link rel="preload" href="/$boldFontRelPath" as="fetch" crossorigin>"""
+            "$fontStartMarker\n    $tag\n    $fontEndMarker"
+        } else {
+            "$fontStartMarker$fontEndMarker"
+        }
+
         val markerBlockRegex = Regex(
             "${Regex.escape(startMarker)}[\\s\\S]*?${Regex.escape(endMarker)}"
+        )
+        val fontMarkerBlockRegex = Regex(
+            "${Regex.escape(fontStartMarker)}[\\s\\S]*?${Regex.escape(fontEndMarker)}"
         )
         val legacyMarker = "<!-- __WASM_PRELOADS__ -->"
         val queryVersionRegex = Regex(
@@ -220,20 +244,33 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
                 html.replace(legacyMarker, preloadBlock)
             else -> html
         }
+        if (fontMarkerBlockRegex.containsMatchIn(html)) {
+            html = fontMarkerBlockRegex.replace(html) { fontPreloadBlock }
+        }
         html = queryVersionRegex.replace(html) { "?v=$assetVersion" }
         if (html != originalHtml) {
             indexFile.writeText(html, Charsets.UTF_8)
         }
 
-        // 3. Keep sw.js APP_VERSION in sync with stamped index.html ?v= tag
+        // 3. Keep sw.js APP_VERSION and WASM_URLS in sync with stamped index.html
         val swFile = dir.resolve("sw.js")
         if (swFile.exists()) {
             val swOriginal = swFile.readText(Charsets.UTF_8)
             val swVersionRegex = Regex(
                 """const APP_VERSION = '${Regex.escape(version)}(?:-[0-9a-f]{8})?';"""
             )
-            val swUpdated = swVersionRegex.replace(swOriginal) {
+            var swUpdated = swVersionRegex.replace(swOriginal) {
                 "const APP_VERSION = '$assetVersion';"
+            }
+            val wasmStartMarker = "/* __WASM_URLS_START__ */"
+            val wasmEndMarker = "/* __WASM_URLS_END__ */"
+            val wasmListRegex = Regex(
+                "${Regex.escape(wasmStartMarker)}[\\s\\S]*?${Regex.escape(wasmEndMarker)}"
+            )
+            val wasmEntries = wasmFiles.joinToString(", ") { name -> "'/$name'" }
+            val wasmReplacement = "$wasmStartMarker$wasmEntries$wasmEndMarker"
+            if (wasmListRegex.containsMatchIn(swUpdated)) {
+                swUpdated = wasmListRegex.replace(swUpdated) { wasmReplacement }
             }
             if (swUpdated != swOriginal) {
                 swFile.writeText(swUpdated, Charsets.UTF_8)
