@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,13 +77,18 @@ fun Footer(modifier: Modifier = Modifier) {
                 .background(AccentOrange)
         )
 
-        // ── Main content row (4 columns) ────────────────────────────
-        Row(
+        // ── Main content grid (4 responsive equal-track columns via Compose 1.13 Grid) ──
+        Grid(
+            config = {
+                column(1.fr)
+                column(1.fr)
+                column(1.fr)
+                column(1.fr)
+                gap(row = 0.dp, column = 24.dp)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 48.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
         ) {
             // ── Col 1 · Connect (social icons) ───────────────────────
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

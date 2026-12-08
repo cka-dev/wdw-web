@@ -1,6 +1,8 @@
 package net.winedownwednesday.web.composables
 
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -71,6 +73,7 @@ private fun wdwLightColorScheme() = lightColorScheme(
 // ── CompositionLocal so any composable can read the current mode ───────────
 val LocalIsDarkTheme = staticCompositionLocalOf { true }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun WdwTheme(
     isDark: Boolean = true,
@@ -82,9 +85,10 @@ fun WdwTheme(
         LocalIsDarkTheme provides isDark,
         LocalIsTouchDevice provides isTouchDevice
     ) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            content     = content
+        MaterialExpressiveTheme(
+            colorScheme  = colorScheme,
+            motionScheme = MotionScheme.expressive(),
+            content      = content
         )
     }
 }

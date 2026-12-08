@@ -387,6 +387,12 @@ fun ThemeTogglePill(
             shape = CircleShape,
             containerColor = WdwOrange,
             contentColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A),
+            modifier = Modifier.wdwGlowShadow(
+                shape = CircleShape,
+                color = WdwOrange,
+                radius = 16.dp,
+                alpha = 0.32f,
+            ),
             elevation = FloatingActionButtonDefaults.elevation(
                 defaultElevation = 6.dp,
                 pressedElevation = 10.dp

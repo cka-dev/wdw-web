@@ -1,6 +1,7 @@
 package net.winedownwednesday.web.composables
 
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -46,8 +47,10 @@ val LocalIsTouchDevice = staticCompositionLocalOf {
 // ── Brand-coloured PullToRefreshBox ───────────────────────────────────────
 
 /**
- * A [PullToRefreshBox] that uses WDW Orange for the refresh spinner.
+ * A [PullToRefreshBox] that uses Material 3 Expressive's shape-morphing
+ * [PullToRefreshDefaults.LoadingIndicator] in WDW Orange.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun WdwPullToRefreshBox(
     isRefreshing: Boolean,
@@ -62,7 +65,7 @@ fun WdwPullToRefreshBox(
         modifier = modifier,
         state = state,
         indicator = {
-            PullToRefreshDefaults.Indicator(
+            PullToRefreshDefaults.LoadingIndicator(
                 state = state,
                 isRefreshing = isRefreshing,
                 color = WdwOrange,

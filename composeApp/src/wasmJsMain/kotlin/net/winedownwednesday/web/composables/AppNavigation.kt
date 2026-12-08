@@ -1,5 +1,11 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -679,11 +685,19 @@ fun AppNavigation(
 
 
                     Box(modifier = Modifier.weight(1f)) {
+                        @OptIn(ExperimentalSharedTransitionApi::class)
+                        SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
                         NavDisplay(
                             backStack = backStack,
                             entryDecorators = listOf(
                                 rememberSaveableStateHolderNavEntryDecorator()
                             ),
+                            transitionSpec = {
+                                fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                            },
+                            popTransitionSpec = {
+                                fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                            },
                             onBack = {
                                 if (backStack.size > 1) {
                                     backStack.removeAt(backStack.lastIndex)
@@ -691,66 +705,52 @@ fun AppNavigation(
                             },
                             entryProvider = entryProvider {
                                 entry<Route.Home> {
-                                    FadeInPage {
-                                        HomePage(
-                                            sizeInfo = sizeInfo,
-                                            isLoggedIn = isLoggedIn,
-                                            onJoinClick = { navigateTo(Route.Login) }
-                                        )
-                                    }
+                                    HomePage(
+                                        sizeInfo = sizeInfo,
+                                        isLoggedIn = isLoggedIn,
+                                        onJoinClick = { navigateTo(Route.Login) }
+                                    )
                                 }
                                 entry<Route.About> {
-                                    FadeInPage {
-                                        AboutPage(
-                                            sizeInfo = sizeInfo
-                                        )
-                                    }
+                                    AboutPage(
+                                        sizeInfo = sizeInfo
+                                    )
                                 }
                                 entry<Route.Members>   {
-                                    FadeInPage {
-                                        MembersPage(
-                                            sizeInfo = sizeInfo,
-                                            uiState = uiState,
-                                            userProfileData = userProfileData
-                                        )
-                                    }
+                                    MembersPage(
+                                        sizeInfo = sizeInfo,
+                                        uiState = uiState,
+                                        userProfileData = userProfileData
+                                    )
                                 }
                                 entry<Route.Podcasts>  {
-                                    FadeInPage {
-                                        PodcastsPage(
-                                            sizeInfo = sizeInfo,
-                                            isObscured = isOverlayBlockingPlayer,
-                                        )
-                                    }
+                                    PodcastsPage(
+                                        sizeInfo = sizeInfo,
+                                        isObscured = isOverlayBlockingPlayer,
+                                    )
                                 }
                                 entry<Route.Events>    {
-                                    FadeInPage {
-                                        EventsPage(
-                                            sizeInfo = sizeInfo,
-                                            uiState = uiState,
-                                            authPageViewModel = authViewModel
-                                        )
-                                    }
+                                    EventsPage(
+                                        sizeInfo = sizeInfo,
+                                        uiState = uiState,
+                                        authPageViewModel = authViewModel
+                                    )
                                 }
                                 entry<Route.Wines>     {
-                                    FadeInPage {
-                                        WinePage(
-                                            sizeInfo = sizeInfo,
-                                            isLoggedIn = isLoggedIn,
-                                            userName = userProfileData?.name,
-                                            userEmail = userEmail
-                                        )
-                                    }
+                                    WinePage(
+                                        sizeInfo = sizeInfo,
+                                        isLoggedIn = isLoggedIn,
+                                        userName = userProfileData?.name,
+                                        userEmail = userEmail
+                                    )
                                 }
                                 entry<Route.Login>     {
                                     if (!isLoggedIn) {
-                                        FadeInPage {
-                                            LoginScreen(
-                                                isCompactScreen = sizeInfo.useCompactNav,
-                                                onLoginSuccess  = { },
-                                                viewModel       = authViewModel
-                                            )
-                                        }
+                                        LoginScreen(
+                                            isCompactScreen = sizeInfo.useCompactNav,
+                                            onLoginSuccess  = { },
+                                            viewModel       = authViewModel
+                                        )
                                     } else {
                                         LaunchedEffect(Unit) { replaceTop(Route.Home) }
                                     }
@@ -758,24 +758,22 @@ fun AppNavigation(
                                 entry<Route.Profile>   {
                                     when {
                                         isLoggedIn -> {
-                                            FadeInPage {
-                                                ProfilePage(
-                                                    isCompactScreen        = sizeInfo.useCompactNav,
-                                                    onLogout               = performLogout,
-                                                    isNewUser              = isNewUser,
-                                                    viewModel              = authViewModel,
-                                                    userEmail              = userEmail,
-                                                    onNavigateToSettings   = { navigateTo(Route.Settings) },
-                                                    onNavigateHome         = { replaceTop(Route.Home) }
-                                                )
-                                            }
+                                            ProfilePage(
+                                                isCompactScreen        = sizeInfo.useCompactNav,
+                                                onLogout               = performLogout,
+                                                isNewUser              = isNewUser,
+                                                viewModel              = authViewModel,
+                                                userEmail              = userEmail,
+                                                onNavigateToSettings   = { navigateTo(Route.Settings) },
+                                                onNavigateHome         = { replaceTop(Route.Home) }
+                                            )
                                         }
                                         !isAuthReady -> {
                                             Box(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                CircularProgressIndicator(color = Color(0xFFFF7F33))
+                                                WdwLoadingIndicator()
                                             }
                                         }
                                         else -> {
@@ -784,12 +782,10 @@ fun AppNavigation(
                                     }
                                 }
                                 entry<Route.Blog>      {
-                                    FadeInPage {
-                                        BlogPage(
-                                            sizeInfo = sizeInfo,
-                                            isLoggedIn = isLoggedIn,
-                                        )
-                                    }
+                                    BlogPage(
+                                        sizeInfo = sizeInfo,
+                                        isLoggedIn = isLoggedIn,
+                                    )
                                 }
                                 entry<Route.Messaging> {
                                     when {
@@ -815,7 +811,7 @@ fun AppNavigation(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                CircularProgressIndicator(color = Color(0xFFFF7F33))
+                                                WdwLoadingIndicator()
                                             }
                                         }
                                         else -> {
@@ -826,24 +822,22 @@ fun AppNavigation(
                                 entry<Route.Settings> {
                                     when {
                                         isLoggedIn -> {
-                                            FadeInPage {
-                                                SettingsPage(
-                                                    isCompactScreen = sizeInfo.useCompactNav,
-                                                    viewModel       = authViewModel,
-                                                    onLogout        = performLogout,
-                                                    onNavigateBack  = {
-                                                        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                                                        else replaceTop(Route.Profile)
-                                                    }
-                                                )
-                                            }
+                                            SettingsPage(
+                                                isCompactScreen = sizeInfo.useCompactNav,
+                                                viewModel       = authViewModel,
+                                                onLogout        = performLogout,
+                                                onNavigateBack  = {
+                                                    if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                                                    else replaceTop(Route.Profile)
+                                                }
+                                            )
                                         }
                                         !isAuthReady -> {
                                             Box(
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                CircularProgressIndicator(color = Color(0xFFFF7F33))
+                                                WdwLoadingIndicator()
                                             }
                                         }
                                         else -> {
@@ -853,6 +847,7 @@ fun AppNavigation(
                                 }
                             }
                         )
+                        } // SharedTransitionLayout
                     // Floating theme toggle — only on wide screens
                     if (!sizeInfo.useCompactNav && currentRoute !is Route.Messaging) {
                         Box(

@@ -576,39 +576,35 @@ fun WineDetailContent(
             }
         }
 
-        // Action buttons row
+        // Action buttons row — Expressive SplitButton (Share + QR Code)
         val shareOrCopy = rememberShareOrCopy()
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        var showShareMenu by remember { mutableStateOf(false) }
+        WdwSplitActionButton(
+            label = if (shareConfirmation != null) "Copied!" else "Share",
+            leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+            onPrimaryClick = {
+                val usedNative = shareOrCopy(
+                    shareUrl,
+                    wine.name,
+                    "Check out this wine: ${wine.name}"
+                )
+                shareConfirmation = if (usedNative) null else "Link copied!"
+            },
+            menuExpanded = showShareMenu,
+            onMenuExpandedChange = { showShareMenu = it },
+            menuContentDescription = "More share options",
+            containerColor = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
         ) {
-            IconButton(
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Show QR Code") },
+                leadingIcon = {
+                    Icon(WdwIcons.QrCode2, contentDescription = null, tint = WdwOrange)
+                },
                 onClick = {
-                    val usedNative = shareOrCopy(
-                        shareUrl,
-                        wine.name,
-                        "Check out this wine: ${wine.name}"
-                    )
-                    shareConfirmation = if (usedNative) null
-                        else "Link copied!"
-                }
-            ) {
-                Icon(
-                    imageVector = if (shareConfirmation != null)
-                        Icons.Default.Check
-                    else Icons.Default.Share,
-                    contentDescription = "Share wine",
-                    tint = if (shareConfirmation != null)
-                        Color(0xFF4CAF50)
-                    else WdwOrange
-                )
-            }
-            IconButton(onClick = { showQrDialog = true }) {
-                Icon(
-                    imageVector = WdwIcons.QrCode2,
-                    contentDescription = "Show QR code",
-                    tint = WdwOrange
-                )
-            }
+                    showShareMenu = false
+                    showQrDialog = true
+                },
+            )
         }
 
         if (shareConfirmation != null) {

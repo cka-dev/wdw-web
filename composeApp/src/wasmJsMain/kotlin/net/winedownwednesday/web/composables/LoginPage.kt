@@ -39,8 +39,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -79,9 +80,7 @@ fun LoginScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val isDark = LocalIsDarkTheme.current
-    val backgroundBrush = if (!isDark) Brush.verticalGradient(
-        colors = listOf(ChampagneLight, ChampagneDark)
-    ) else null
+    val meshBackdrop = rememberWdwHeroMeshPainter(isDark = isDark)
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -89,10 +88,7 @@ fun LoginScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    if (isDark) Color.Black
-                    else MaterialTheme.colorScheme.background
-                )
+                .paint(meshBackdrop, contentScale = ContentScale.FillBounds)
         ) {
             Column(
                 modifier = Modifier
@@ -102,7 +98,7 @@ fun LoginScreen(
                 verticalArrangement = Arrangement.Center
             ) {
                 Card(
-                    modifier = if (isCompactScreen) {
+                    modifier = (if (isCompactScreen) {
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 400.dp)
@@ -110,7 +106,12 @@ fun LoginScreen(
                         Modifier
                             .width(400.dp)
                             .heightIn(min = 450.dp)
-                    },
+                    }).wdwGlowShadow(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isDark) WdwBurgundy else ChampagneDark,
+                        radius = 28.dp,
+                        alpha = 0.35f,
+                    ),
                     shape = RoundedCornerShape(16.dp),
                     elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
                     colors = CardDefaults.cardColors(

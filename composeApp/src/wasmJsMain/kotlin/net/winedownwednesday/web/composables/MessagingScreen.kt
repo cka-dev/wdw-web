@@ -2330,10 +2330,9 @@ private fun VinoThinkingIndicatorHost(vinoRespondingFlow: StateFlow<Boolean>) {
                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
             )
             Spacer(Modifier.width(6.dp))
-            CircularProgressIndicator(
-                modifier = Modifier.size(12.dp),
-                strokeWidth = 1.5.dp,
-                color = Color(0xFF9C6ADE)
+            WdwLoadingIndicator(
+                color = Color(0xFF9C6ADE),
+                size = 18.dp,
             )
         }
     }

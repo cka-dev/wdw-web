@@ -256,43 +256,11 @@ fun EventsPage(
                 }
             )
 
-        val upcomingColor by animateColorAsState(
-            targetValue  = if (showUpcoming) Color(0xFFFF7F33) else MaterialTheme.colorScheme.surfaceVariant,
-            animationSpec = tween(durationMillis = 300),
-            label        = "upcomingToggle"
-        )
-        val pastColor by animateColorAsState(
-            targetValue  = if (!showUpcoming) Color(0xFFFF7F33) else MaterialTheme.colorScheme.surfaceVariant,
-            animationSpec = tween(durationMillis = 300),
-            label        = "pastToggle"
-        )
-
-            Row {
-                Button(
-                    onClick = { viewModel.setShowUpcoming(true) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = upcomingColor,
-                        contentColor   = if (LocalIsDarkTheme.current) Color.White
-                                         else MaterialTheme.colorScheme.onSurface
-                    ),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.padding(end = 8.dp)
-                ) {
-                    Text("Upcoming Events")
-                }
-
-                Button(
-                    onClick = { viewModel.setShowUpcoming(false) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = pastColor,
-                        contentColor   = if (LocalIsDarkTheme.current) Color.White
-                                         else MaterialTheme.colorScheme.onSurface
-                    ),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Past Events")
-                }
-            }
+            WdwConnectedToggleGroup(
+                options = listOf("Upcoming Events", "Past Events"),
+                selectedIndex = if (showUpcoming) 0 else 1,
+                onSelect = { idx -> viewModel.setShowUpcoming(idx == 0) },
+            )
         }
 
         val eventsToDisplay = if (showUpcoming) upcomingEvents else pastEvents
@@ -1002,119 +970,81 @@ fun EventDetailContent(
                 }
             }
 
-            // Action buttons row
+            // Action buttons row — Material 3 Expressive SplitButton for Share + Calendar/QR options
             val shareOrCopy = rememberShareOrCopy()
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Share button
-                IconButton(
-                    onClick = {
+                WdwSplitActionButton(
+                    label = if (shareConfirmation != null) "Copied!" else "Share",
+                    leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+                    onPrimaryClick = {
                         val usedNative = shareOrCopy(
                             shareUrl,
                             event.name,
                             "Check out this event: ${event.name}"
                         )
-                        shareConfirmation = if (usedNative) {
-                            null // Native share sheet handles feedback
-                        } else {
-                            "Link copied!"
-                        }
-                    }
+                        shareConfirmation = if (usedNative) null else "Link copied!"
+                    },
+                    menuExpanded = showCalendarMenu,
+                    onMenuExpandedChange = { showCalendarMenu = it },
+                    menuContentDescription = "Calendar and QR options",
+                    containerColor = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
                 ) {
-                    Icon(
-                        imageVector = if (shareConfirmation != null)
-                            Icons.Default.Check
-                        else Icons.Default.Share,
-                        contentDescription = "Share event",
-                        tint = if (shareConfirmation != null)
-                            Color(0xFF4CAF50)
-                        else WdwOrange
-                    )
-                }
-
-                // Calendar button
-                Box {
-                    IconButton(
-                        onClick = { showCalendarMenu = !showCalendarMenu }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DateRange,
-                            contentDescription = "Add to calendar",
-                            tint = WdwOrange
-                        )
-                    }
-
-                    // Calendar dropdown
-                    androidx.compose.material3.DropdownMenu(
-                        expanded = showCalendarMenu,
-                        onDismissRequest = {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Add to Google Calendar") },
+                        leadingIcon = {
+                            Icon(Icons.Default.DateRange, contentDescription = null, tint = WdwOrange)
+                        },
+                        onClick = {
                             showCalendarMenu = false
+                            val url = CalendarUtils.buildGoogleCalendarUrl(
+                                title = event.name,
+                                date = event.date,
+                                time = event.time,
+                                location = event.location,
+                                description = event.description
+                            )
+                            if (url.isNotEmpty()) {
+                                window.open(url, "_blank")
+                            }
                         }
-                    ) {
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = {
-                                Text("Google Calendar")
-                            },
-                            onClick = {
-                                showCalendarMenu = false
-                                val url =
-                                    CalendarUtils.buildGoogleCalendarUrl(
-                                        title = event.name,
-                                        date = event.date,
-                                        time = event.time,
-                                        location = event.location,
-                                        description =
-                                            event.description
-                                    )
-                                if (url.isNotEmpty()) {
-                                    window.open(url, "_blank")
-                                }
-                            }
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Download .ics " +
-                                        "(Apple/Outlook)"
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Download .ics (Apple/Outlook)") },
+                        leadingIcon = {
+                            Icon(Icons.Default.DateRange, contentDescription = null, tint = WdwOrange)
+                        },
+                        onClick = {
+                            showCalendarMenu = false
+                            val ics = CalendarUtils.buildIcsContent(
+                                title = event.name,
+                                date = event.date,
+                                time = event.time,
+                                location = event.location,
+                                description = event.description
+                            )
+                            if (ics.isNotEmpty()) {
+                                val filename = event.name
+                                    .replace(EVENTS_NON_ALNUM_REGEX, "_") + ".ics"
+                                downloadIcsFile(
+                                    ics.toJsString(),
+                                    filename.toJsString()
                                 )
-                            },
-                            onClick = {
-                                showCalendarMenu = false
-                                val ics =
-                                    CalendarUtils.buildIcsContent(
-                                        title = event.name,
-                                        date = event.date,
-                                        time = event.time,
-                                        location = event.location,
-                                        description =
-                                            event.description
-                                    )
-                                if (ics.isNotEmpty()) {
-                                    val filename = event.name
-                                        .replace(
-                                            EVENTS_NON_ALNUM_REGEX,
-                                            "_"
-                                        ) + ".ics"
-                                    downloadIcsFile(
-                                        ics.toJsString(),
-                                        filename.toJsString()
-                                    )
-                                }
                             }
-                        )
-                    }
-                }
-
-                // QR code button
-                IconButton(
-                    onClick = { showQrDialog = true }
-                ) {
-                    Icon(
-                        imageVector = WdwIcons.QrCode2,
-                        contentDescription = "Show QR code",
-                        tint = WdwOrange
+                        }
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Show QR Code") },
+                        leadingIcon = {
+                            Icon(WdwIcons.QrCode2, contentDescription = null, tint = WdwOrange)
+                        },
+                        onClick = {
+                            showCalendarMenu = false
+                            showQrDialog = true
+                        }
                     )
                 }
             }

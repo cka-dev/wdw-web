@@ -191,7 +191,12 @@ fun EventPromoDialog(
                             decodeHeightPx = 560,
                             cacheTag = "promo960",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .wdwBottomProgressiveBlur(
+                                    maxRadius = 10.dp,
+                                    clearUntilFraction = 0.58f,
+                                ),
                         )
                     }
                     // Gradient overlay
