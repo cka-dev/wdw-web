@@ -1,5 +1,6 @@
 import java.security.MessageDigest
 import org.gradle.language.jvm.tasks.ProcessResources
+import org.jetbrains.kotlin.gradle.ExperimentalJsTestDsl
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
 
 plugins {
@@ -24,10 +25,10 @@ kotlin {
                     }
                 }
             }
-            testTask {
-                useKarma {
-                    useChromeHeadlessNoSandbox()
-                }
+            @OptIn(ExperimentalJsTestDsl::class)
+            test {
+                chromium("chromium")
+                webkit("webkit")
             }
         }
         binaries.executable()
@@ -69,9 +70,10 @@ kotlin {
             // Kotlinx DateTime
             implementation(libs.kotlinx.datetime)
 
-            // File Picker
+            // File Picker (FileKit 0.17.1)
             implementation(libs.filekit.core)
-            implementation(libs.filekit.compose)
+            implementation(libs.filekit.dialogs)
+            implementation(libs.filekit.dialogs.compose)
 
             // Material Icons Core (non-core icons live in ui/icons/WdwIcons.kt)
             implementation(libs.compose.material.icons.core)

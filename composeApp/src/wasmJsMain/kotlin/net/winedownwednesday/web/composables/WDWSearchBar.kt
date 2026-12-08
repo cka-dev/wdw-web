@@ -16,6 +16,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
@@ -34,6 +36,8 @@ fun WDWSearchBar(
     modifier: Modifier = Modifier
 ) {
     val state = rememberTextFieldState(initialText = query)
+    val latestQuery by rememberUpdatedState(query)
+    val latestOnQueryChange by rememberUpdatedState(onQueryChange)
 
     LaunchedEffect(query) {
         if (state.text.toString() != query) {
@@ -45,8 +49,8 @@ fun WDWSearchBar(
         snapshotFlow { state.text.toString() }
             .distinctUntilChanged()
             .collect { current ->
-                if (current != query) {
-                    onQueryChange(current)
+                if (current != latestQuery) {
+                    latestOnQueryChange(current)
                 }
             }
     }
@@ -57,11 +61,10 @@ fun WDWSearchBar(
             .padding(16.dp)
             .fillMaxWidth()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown &&
-                    event.key == Key.Escape &&
-                    state.text.isNotEmpty()
-                ) {
-                    state.clearText()
+                if (event.key == Key.Escape && state.text.isNotEmpty()) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        state.clearText()
+                    }
                     true
                 } else {
                     false

@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -108,6 +109,8 @@ fun WdwPhoneOutlinedTextField(
         phone.replace(NON_DIGIT_REGEX, "").take(10)
     }
     val state = rememberTextFieldState(initialText = sanitizedInitial)
+    val latestPhone by rememberUpdatedState(phone)
+    val latestOnPhoneChange by rememberUpdatedState(onPhoneChange)
 
     // Sync external updates (e.g. profile load or reset) into TextFieldState
     LaunchedEffect(phone) {
@@ -122,8 +125,8 @@ fun WdwPhoneOutlinedTextField(
         snapshotFlow { state.text.toString() }
             .distinctUntilChanged()
             .collect { digits ->
-                if (digits != phone) {
-                    onPhoneChange(digits)
+                if (digits != latestPhone) {
+                    latestOnPhoneChange(digits)
                 }
             }
     }

@@ -61,9 +61,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.vinceglb.filekit.compose.rememberFilePickerLauncher
-import io.github.vinceglb.filekit.core.PickerMode
-import io.github.vinceglb.filekit.core.PickerType
+import io.github.vinceglb.filekit.dialogs.FileKitMode
+import io.github.vinceglb.filekit.dialogs.FileKitType
+import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
+import io.github.vinceglb.filekit.readBytes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Instant
@@ -1006,8 +1007,8 @@ fun ProfilePictureSection(
             .clip(CircleShape)
     ) {
         val launcher = rememberFilePickerLauncher(
-            mode = PickerMode.Single,
-            type = PickerType.Image,
+            mode = FileKitMode.Single,
+            type = FileKitType.Image,
         ) { file ->
             if (file != null) {
                 coroutineScope.launch {

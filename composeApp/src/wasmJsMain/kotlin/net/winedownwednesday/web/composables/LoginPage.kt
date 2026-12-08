@@ -36,6 +36,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,7 @@ fun LoginScreen(
 ) {
     val email by viewModel.email.collectAsStateWithLifecycle()
     val emailState = rememberTextFieldState(initialText = email)
+    val latestEmail by rememberUpdatedState(email)
     LaunchedEffect(email) {
         if (emailState.text.toString() != email) {
             emailState.setTextAndPlaceCursorAtEnd(email)
@@ -71,11 +74,11 @@ fun LoginScreen(
         snapshotFlow { emailState.text.toString() }
             .distinctUntilChanged()
             .collect { current ->
-                if (current != email) viewModel.setEmail(current)
+                if (current != latestEmail) viewModel.setEmail(current)
             }
     }
-    var isRegistering by remember { mutableStateOf(false) }
-    var isShowingOtherOptions by remember { mutableStateOf(false) }
+    var isRegistering by rememberSaveable { mutableStateOf(false) }
+    var isShowingOtherOptions by rememberSaveable { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
 

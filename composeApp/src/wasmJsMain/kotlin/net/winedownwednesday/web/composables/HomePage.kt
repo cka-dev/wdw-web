@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil3.size.Scale
@@ -212,6 +213,7 @@ fun HomePage(
                         Text(
                             text = displayedTitle,
                             fontSize = 30.sp,
+                            lineHeight = 1.22.em,
                             autoSize = TextAutoSize.StepBased(
                                 minFontSize = 20.sp,
                                 maxFontSize = 34.sp,

@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +61,7 @@ fun OtherSignInOptionsScreen(
 
     val email by viewModel.email.collectAsStateWithLifecycle()
     val emailState = rememberTextFieldState(initialText = email)
+    val latestEmail by rememberUpdatedState(email)
     LaunchedEffect(email) {
         if (emailState.text.toString() != email) {
             emailState.setTextAndPlaceCursorAtEnd(email)
@@ -69,7 +71,7 @@ fun OtherSignInOptionsScreen(
         snapshotFlow { emailState.text.toString() }
             .distinctUntilChanged()
             .collect { current ->
-                if (current != email) viewModel.setEmail(current)
+                if (current != latestEmail) viewModel.setEmail(current)
             }
     }
 
@@ -106,10 +108,11 @@ fun OtherSignInOptionsScreen(
         )
 
         val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Color(0xFF800020),
+            focusedBorderColor = Color(0xFFFF7F33),
             unfocusedBorderColor = Color.LightGray,
-            focusedLabelColor = Color(0xFF800020),
-            cursorColor = Color.White,
+            focusedLabelColor = Color(0xFFFF7F33),
+            unfocusedLabelColor = Color.LightGray,
+            cursorColor = Color(0xFFFF7F33),
             focusedTextColor = Color.White,
             unfocusedTextColor = Color.White,
             focusedTrailingIconColor = Color.LightGray,
@@ -207,7 +210,7 @@ fun OtherSignInOptionsScreen(
                 isSignUp = !isSignUp
                 passwordMismatchError = false
             }) {
-                Text(if (isSignUp) "Sign In" else "Sign Up", color = Color(0xFF800020))
+                Text(if (isSignUp) "Sign In" else "Sign Up", color = Color(0xFFFF7F33))
             }
         }
 
