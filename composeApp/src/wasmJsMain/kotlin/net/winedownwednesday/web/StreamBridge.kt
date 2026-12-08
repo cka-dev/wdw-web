@@ -19,8 +19,18 @@ external fun isStreamBridgeReady(): Boolean
 )
 external fun setStreamMentionAllEnabled(enabled: Boolean)
 
+@JsFun(
+    """() => {
+    if (typeof window !== "undefined" && typeof window.__wdwLoadBridge === "function") {
+        window.__wdwLoadBridge("stream");
+    }
+}"""
+)
+private external fun jsTriggerStreamBridgeLoad()
+
 suspend fun awaitStreamBridgeReady(timeoutMs: Int = 5000): Boolean {
     if (isStreamBridgeReady()) return true
+    jsTriggerStreamBridgeLoad()
     var elapsed = 0
     while (elapsed < timeoutMs) {
         delay(25)
@@ -39,6 +49,15 @@ suspend fun awaitStreamBridgeReady(timeoutMs: Int = 5000): Boolean {
     }
     if (typeof window.setupDragDrop === "function") {
         window.setupDragDrop(onDragChange, onFileDrop);
+    } else if (typeof window.__wdwLoadBridge === "function") {
+        const token = {};
+        window.__wdwPendingDragDropToken = token;
+        window.__wdwLoadBridge("stream").then(() => {
+            if (window.__wdwPendingDragDropToken === token && typeof window.setupDragDrop === "function") {
+                window.__wdwPendingDragDropToken = null;
+                window.setupDragDrop(onDragChange, onFileDrop);
+            }
+        });
     } else {
         const listener = () => {
             window.__wdwPendingDragDropListener = null;
@@ -59,6 +78,7 @@ external fun setupDragDropSafe(
 @JsFun(
     """() => {
     if (typeof window === "undefined") return;
+    window.__wdwPendingDragDropToken = null;
     if (window.__wdwPendingDragDropListener) {
         document.removeEventListener("DOMContentLoaded", window.__wdwPendingDragDropListener);
         window.__wdwPendingDragDropListener = null;

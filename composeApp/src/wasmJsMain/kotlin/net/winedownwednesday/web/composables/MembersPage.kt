@@ -89,6 +89,7 @@ import net.winedownwednesday.web.viewmodels.MembersPageViewModel
 import net.winedownwednesday.web.viewmodels.matchesQuery
 import net.winedownwednesday.web.vibrate
 import org.koin.compose.koinInject
+import net.winedownwednesday.web.ensureEmojiServiceInitialized
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 
 // ---------------------------------------------------------------------------
@@ -100,6 +101,7 @@ fun MembersPage(
     uiState: LoginUIState,
     userProfileData: UserProfileData?
 ) {
+    remember { ensureEmojiServiceInitialized() }
     val viewModel: MembersPageViewModel = koinInject()
     val memberSections by viewModel.allMemberSections.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()

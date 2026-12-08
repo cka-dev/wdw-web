@@ -32,6 +32,7 @@ import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.network.ProfileFetchResult
 import net.winedownwednesday.web.data.repositories.AppRepository
+import net.winedownwednesday.web.awaitWebAuthnBridgeReady
 import net.winedownwednesday.web.myWebAuthnBridge
 import net.winedownwednesday.web.toBase64Url
 import kotlinx.browser.localStorage
@@ -113,11 +114,11 @@ class AuthPageViewModel(
 
 
     init {
-        ensureFirebaseAuthInitialized()
+        maybeInitFirebaseAuthOnBoot()
 
         NetworkMonitor.onReconnect {
             if (!authObserverRegistered) {
-                ensureFirebaseAuthInitialized()
+                maybeInitFirebaseAuthOnBoot()
             } else if (_uiState.value is LoginUIState.Authenticated) {
                 val currentEmail = _email.value
                 if (currentEmail.isNotBlank() &&
@@ -138,6 +139,31 @@ class AuthPageViewModel(
                 } else {
                     resolveBlockedUsers(blockedIds, epoch)
                 }
+            }
+        }
+    }
+
+    private fun maybeInitFirebaseAuthOnBoot() {
+        if (authObserverRegistered) return
+        if (initAuthJob?.isActive == true) return
+        initAuthJob = viewModelScope.launch {
+            val shouldCheckAuth = try {
+                FirebaseBridge.hasPersistedSession().await<JsBoolean>().toBoolean()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                true
+            }
+            if (shouldCheckAuth) {
+                initAuthJob = null
+                ensureFirebaseAuthInitialized()
+            } else {
+                // Brand-new anonymous visitor: avoid downloading Firebase Auth SDK (64 KiB)
+                // until user actually opens login/sign-up, while still clearing any orphaned caches.
+                sessionEpoch++
+                repository.clearUserSessionCaches()
+                LocalCacheStore.clearAllUserCaches()
+                _isAuthReady.value = true
             }
         }
     }
@@ -423,6 +449,9 @@ class AuthPageViewModel(
                     val options = result.data
 
                     try {
+                        if (!awaitWebAuthnBridgeReady()) {
+                            throw IllegalStateException("Passkey bridge failed to load")
+                        }
                         val credential = myWebAuthnBridge.startRegistration(
                             challenge = options.challenge,
                             rpId = options.rp.id,
@@ -478,12 +507,15 @@ class AuthPageViewModel(
                 is ApiResult.Success -> {
                     val options = result.data
 
-                    val allowCredentialIds = options.allowCredentials?.joinToString(
-                        ",", "[", "]") {
-                        "\"" + it.id.toBase64Url() + "\""
-                    } ?: "[]"
-
                     try {
+                        if (!awaitWebAuthnBridgeReady()) {
+                            throw IllegalStateException("Passkey bridge failed to load")
+                        }
+                        val allowCredentialIds = options.allowCredentials?.joinToString(
+                            ",", "[", "]") {
+                            "\"" + it.id.toBase64Url() + "\""
+                        } ?: "[]"
+
                         val credential = myWebAuthnBridge.startAuthentication(
                             challenge = options.challenge,
                             rpId = options.rpId,
@@ -1390,6 +1422,11 @@ class AuthPageViewModel(
                     }
                     is ApiResult.Success -> {
                         val options = result.data
+                        if (!awaitWebAuthnBridgeReady()) {
+                            _passkeyError.value = "Passkey bridge failed to load"
+                            onResult(false, "Passkey bridge failed to load")
+                            return@launch
+                        }
                         val credential = myWebAuthnBridge.startRegistration(
                             challenge = options.challenge,
                             rpId = options.rp.id,

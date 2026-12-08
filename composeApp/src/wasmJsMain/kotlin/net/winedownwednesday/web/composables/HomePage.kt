@@ -38,11 +38,14 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CardDefaults.cardElevation
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,6 +80,8 @@ import kotlinx.datetime.toLocalDateTime
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
+import net.winedownwednesday.web.ensureEmojiServiceInitialized
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.viewmodels.HomePageViewModel
 import org.koin.compose.koinInject
@@ -1158,12 +1163,24 @@ fun MemberSpotlightCard(
                             color = if (isBirthdayMonth) Color(0xFF4A3000) else Color(0xFF1A3A1A),
                             modifier = Modifier.padding(bottom = 8.dp)
                         ) {
-                            TextWithNotoImageEmoji(
-                                text = if (isBirthdayMonth) "🎂 Birthday Spotlight" else "⭐ Featured Member",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isBirthdayMonth) Color(0xFFFFD54F) else Color(0xFF81C784),
+                            val badgeTint = if (isBirthdayMonth) Color(0xFFFFD54F) else Color(0xFF81C784)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            ) {
+                                Icon(
+                                    imageVector = if (isBirthdayMonth) WdwIcons.Cake else Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = badgeTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (isBirthdayMonth) "Birthday Spotlight" else "Featured Member",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeTint
+                                )
+                            }
                         }
 
                         Card(
@@ -1195,11 +1212,23 @@ fun MemberSpotlightCard(
                         )
                         if (isBirthdayMonth) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            TextWithNotoImageEmoji(
-                                text = "🎉 Birthday: ${formatBirthdayDisplay(featuredMember.birthday)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (LocalIsDarkTheme.current) Color(0xFFFFD54F) else WdwOrange
-                            )
+                            val birthdayTint = if (LocalIsDarkTheme.current) Color(0xFFFFD54F) else WdwOrange
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = WdwIcons.Cake,
+                                    contentDescription = null,
+                                    tint = birthdayTint,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Birthday: ${formatBirthdayDisplay(featuredMember.birthday)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = birthdayTint
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -1229,6 +1258,7 @@ private fun MemberDetailsDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    remember { ensureEmojiServiceInitialized() }
     Dialog(onDismissRequest = onDismiss) {
         Card(
             modifier = Modifier

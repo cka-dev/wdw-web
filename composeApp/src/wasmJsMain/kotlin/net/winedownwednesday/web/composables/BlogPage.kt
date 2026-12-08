@@ -56,6 +56,7 @@ import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ContentBlock
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
+import net.winedownwednesday.web.ensureEmojiServiceInitialized
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
 
@@ -67,6 +68,7 @@ fun BlogPage(
     isLoggedIn: Boolean = false,
     viewModel: BlogPageViewModel = koinInject()
 ) {
+    remember { ensureEmojiServiceInitialized() }
     val blogPosts by viewModel.blogPosts.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val lastError by viewModel.lastError.collectAsState()

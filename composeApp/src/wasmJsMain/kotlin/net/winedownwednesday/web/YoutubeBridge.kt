@@ -8,8 +8,19 @@ package net.winedownwednesday.web
 
 @JsFun(
     """(videoId, left, top, width, height, onReady) => {
+    window.__wdwYoutubePendingId = (window.__wdwYoutubePendingId || 0) + 1;
+    const reqId = window.__wdwYoutubePendingId;
     if (window.wdwYoutubeBridge) {
         window.wdwYoutubeBridge.showPlayer(videoId, left, top, width, height, onReady);
+    } else if (typeof window.__wdwLoadBridge === "function") {
+        window.__wdwLoadBridge("youtube").then(() => {
+            if (window.__wdwYoutubePendingId !== reqId) return;
+            if (window.wdwYoutubeBridge) {
+                window.wdwYoutubeBridge.showPlayer(videoId, left, top, width, height, onReady);
+            } else if (typeof onReady === "function") {
+                try { onReady(); } catch (_) {}
+            }
+        });
     } else {
         console.error("YoutubeBridge: wdwYoutubeBridge not found on window");
         if (typeof onReady === "function") {
@@ -42,6 +53,7 @@ fun showYouTubePlayer(
 /** Removes the YouTube iframe from the DOM. */
 fun hideYouTubePlayer(): Unit = js("""
     {
+        window.__wdwYoutubePendingId = (window.__wdwYoutubePendingId || 0) + 1;
         if (window.wdwYoutubeBridge) {
             window.wdwYoutubeBridge.hidePlayer();
         }

@@ -371,7 +371,32 @@ window.wdwFirebaseBridge = {
         return await this.setPersistenceFunc(this.auth, this.browserLocalPersistence);
     },
 
+    /**
+     * Fast local check for whether this browser may hold a persisted Firebase Auth
+     * session. Allows brand-new anonymous visits to skip downloading firebase-app.js
+     * and firebase-auth.js (64 KiB) until the user opens an auth flow, while returning
+     * signed-in users initialize Auth immediately with zero delay.
+     */
+    hasPersistedSession: async function() {
+        try {
+            if (localStorage.getItem('wdw_has_session') === '1') return true;
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.indexOf('firebase:authUser:') === 0) return true;
+            }
+        } catch (_) {}
+        try {
+            if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+                const dbs = await indexedDB.databases();
+                return Array.isArray(dbs) && dbs.some(d => d && d.name === 'firebaseLocalStorageDb');
+            }
+        } catch (_) {}
+        // Safe fallback on browsers without indexedDB.databases(): check Auth eagerly.
+        return true;
+    },
+
     signOut: async function() {
+        try { localStorage.removeItem('wdw_has_session'); } catch (_) {}
         if (!this.auth) throw new Error("Auth not initialized");
         return await this.auth.signOut();
     },
@@ -396,6 +421,13 @@ window.wdwFirebaseBridge = {
             return;
         }
         return this._onAuthStateChanged(this.auth, (user) => {
+            try {
+                if (user) {
+                    localStorage.setItem('wdw_has_session', '1');
+                } else {
+                    localStorage.removeItem('wdw_has_session');
+                }
+            } catch (_) {}
             if (user) {
                 // Warm App Check in the background for authenticated sessions
                 this._ensureAppCheck().catch(() => {});
@@ -525,8 +557,16 @@ window.wdwFirebaseBridge = {
     }
 };
 
-// Kick off Firebase Auth SDK dynamic import immediately in parallel with Wasm download
-// (succeeds offline too once sw.js caches the pinned Firebase 11.2.0 ESM modules)
+// Warm Firebase Auth SDK immediately ONLY when a persisted session may exist;
+// brand-new anonymous visits defer the 64 KiB Firebase SDK until login/sign-up.
 if (typeof window !== 'undefined') {
-    window.wdwFirebaseBridge.initFirebase().catch(() => {});
+    window.wdwFirebaseBridge.hasPersistedSession()
+        .then((hasSession) => {
+            if (hasSession) {
+                window.wdwFirebaseBridge.initFirebase().catch(() => {});
+            }
+        })
+        .catch(() => {
+            window.wdwFirebaseBridge.initFirebase().catch(() => {});
+        });
 }

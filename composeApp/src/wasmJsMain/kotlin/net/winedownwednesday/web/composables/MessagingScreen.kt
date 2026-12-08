@@ -147,6 +147,7 @@ import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.clearDragDropCallbacksSafe
 import net.winedownwednesday.web.setupDragDropSafe
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
+import net.winedownwednesday.web.ensureEmojiServiceInitialized
 import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
 
@@ -264,6 +265,7 @@ fun MessagingScreen(
     onNavigateToEvents: (eventName: String) -> Unit = {},
     onNavigateToWines: (wineName: String) -> Unit = {}
 ) {
+    remember { ensureEmojiServiceInitialized() }
     // ── Onboarding enforcement gate ──
     val flags = LocalFeatureFlags.current
     if (flags.onboardingEnforcement) {

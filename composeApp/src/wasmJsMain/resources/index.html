@@ -247,11 +247,31 @@
     <script defer fetchpriority="high" src="/cache-bridge.js?v=__APP_VERSION__"></script>
     <script defer fetchpriority="high" src="/firebase-bridge.js?v=__APP_VERSION__"></script>
     <script defer fetchpriority="high" src="/composeApp.js?v=__APP_VERSION__"></script>
-    <!-- Secondary feature bridges load after composeApp.js so Wasm instantiation starts immediately -->
-    <script defer fetchpriority="low" src="/webauthn-bridge.js?v=__APP_VERSION__"></script>
-    <script defer fetchpriority="low" src="/stream-bridge.js?v=__APP_VERSION__"></script>
-    <script defer fetchpriority="low" src="/youtube-bridge.js?v=__APP_VERSION__"></script>
-    <script defer fetchpriority="low" src="/ai-bridge.js?v=__APP_VERSION__"></script>
+    <!-- On-demand loader for non-Home feature bridges (zero cold-boot download/parse cost) -->
+    <script>
+    (function() {
+        var urls = {
+            webauthn: '/webauthn-bridge.js?v=__APP_VERSION__',
+            stream: '/stream-bridge.js?v=__APP_VERSION__',
+            youtube: '/youtube-bridge.js?v=__APP_VERSION__',
+            ai: '/ai-bridge.js?v=__APP_VERSION__'
+        };
+        var pending = {};
+        window.__wdwLoadBridge = function(name) {
+            if (!urls[name]) return Promise.resolve(false);
+            if (pending[name]) return pending[name];
+            pending[name] = new Promise(function(resolve) {
+                var s = document.createElement('script');
+                s.src = urls[name];
+                s.async = true;
+                s.onload = function() { resolve(true); };
+                s.onerror = function() { delete pending[name]; resolve(false); };
+                document.head.appendChild(s);
+            });
+            return pending[name];
+        };
+    })();
+    </script>
 </head>
 <body>
 <main id="wdw-app">
@@ -353,19 +373,13 @@
             observedRoots.add(sr);
         }
         sanitizeComposeA11y(sr);
-        var scheduled = false;
+        var timerId = null;
         var schedule = function() {
-            if (scheduled) return;
-            scheduled = true;
-            var run = function() {
-                scheduled = false;
+            if (timerId !== null) return;
+            timerId = setTimeout(function() {
+                timerId = null;
                 sanitizeComposeA11y(sr);
-            };
-            if (typeof queueMicrotask === 'function') {
-                queueMicrotask(run);
-            } else {
-                Promise.resolve().then(run);
-            }
+            }, 120);
         };
         if (typeof MutationObserver !== 'undefined') {
             var srObs = new MutationObserver(schedule);
@@ -638,10 +652,10 @@
 })();
 </script>
 
-<!-- ===== Unified Offline-First + FCM Service Worker Registration ===== -->
+<!-- ===== Unified Offline-First + FCM Service Worker Registration (deferred off boot TBT) ===== -->
 <script>
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    window.addEventListener('load', function() {
+    var registerWdwSw = function() {
         navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
             .then(function(reg) {
                 if (window.wdwFirebaseBridge && !window.wdwFirebaseBridge.swRegistration) {
@@ -665,6 +679,22 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
                 });
             })
             .catch(function() { /* non-critical */ });
+    };
+    window.addEventListener('load', function() {
+        // Already controlled on repeat visits: attach update listeners without waiting.
+        if (navigator.serviceWorker.controller) {
+            registerWdwSw();
+            return;
+        }
+        // Cold visit: defer initial SW install + 18 MB precaching until post-render idle
+        // so it never competes with Wasm startup or Lighthouse's TBT/Speed Index window.
+        setTimeout(function() {
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(registerWdwSw, { timeout: 2000 });
+            } else {
+                registerWdwSw();
+            }
+        }, 5000);
     });
 }
 </script>

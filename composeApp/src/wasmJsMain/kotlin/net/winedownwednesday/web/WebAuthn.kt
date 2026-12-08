@@ -1,11 +1,38 @@
 package net.winedownwednesday.web
 
+import kotlinx.coroutines.delay
 import org.khronos.webgl.ArrayBuffer
 import org.khronos.webgl.Int8Array
 import org.khronos.webgl.Uint8Array
 import org.khronos.webgl.get
 import org.khronos.webgl.set
 import kotlin.js.Promise
+
+@JsFun(
+    """() => typeof window !== "undefined" && typeof window.myWebAuthnBridge !== "undefined" && window.myWebAuthnBridge !== null"""
+)
+external fun isWebAuthnBridgeReady(): Boolean
+
+@JsFun(
+    """() => {
+    if (typeof window !== "undefined" && typeof window.__wdwLoadBridge === "function") {
+        window.__wdwLoadBridge("webauthn");
+    }
+}"""
+)
+private external fun jsTriggerWebAuthnBridgeLoad()
+
+suspend fun awaitWebAuthnBridgeReady(timeoutMs: Int = 5000): Boolean {
+    if (isWebAuthnBridgeReady()) return true
+    jsTriggerWebAuthnBridgeLoad()
+    var elapsed = 0
+    while (elapsed < timeoutMs) {
+        delay(25)
+        elapsed += 25
+        if (isWebAuthnBridgeReady()) return true
+    }
+    return isWebAuthnBridgeReady()
+}
 
 
 external object myWebAuthnBridge {

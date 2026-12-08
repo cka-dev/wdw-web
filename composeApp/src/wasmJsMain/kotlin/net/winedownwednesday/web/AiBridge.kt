@@ -8,8 +8,18 @@ import kotlin.js.Promise
 )
 external fun isAiBridgeReady(): Boolean
 
+@JsFun(
+    """() => {
+    if (typeof window !== "undefined" && typeof window.__wdwLoadBridge === "function") {
+        window.__wdwLoadBridge("ai");
+    }
+}"""
+)
+private external fun jsTriggerAiBridgeLoad()
+
 suspend fun awaitAiBridgeReady(timeoutMs: Int = 5000): Boolean {
     if (isAiBridgeReady()) return true
+    jsTriggerAiBridgeLoad()
     var elapsed = 0
     while (elapsed < timeoutMs) {
         delay(25)
