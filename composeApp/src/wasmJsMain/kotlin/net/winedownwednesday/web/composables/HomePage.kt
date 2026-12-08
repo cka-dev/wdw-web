@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -51,7 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -118,15 +117,15 @@ fun HomePage(
     modifier: Modifier = Modifier
 ) {
     val viewModel: HomePageViewModel = koinInject()
-    val upcomingEvents by viewModel.upcomingEvents.collectAsState()
-    val featuredWines by viewModel.featuredWines.collectAsState()
-    val highlightedMembers by viewModel.highlightedMembers.collectAsState()
-    val eventsLoaded by viewModel.eventsLoaded.collectAsState()
-    val winesLoaded by viewModel.winesLoaded.collectAsState()
-    val spotlightLoaded by viewModel.spotlightLoaded.collectAsState()
-    val campaignName by viewModel.campaignName.collectAsState()
-    val campaignDescription by viewModel.campaignDescription.collectAsState()
-    val lastError by viewModel.lastError.collectAsState()
+    val upcomingEvents by viewModel.upcomingEvents.collectAsStateWithLifecycle()
+    val featuredWines by viewModel.featuredWines.collectAsStateWithLifecycle()
+    val highlightedMembers by viewModel.highlightedMembers.collectAsStateWithLifecycle()
+    val eventsLoaded by viewModel.eventsLoaded.collectAsStateWithLifecycle()
+    val winesLoaded by viewModel.winesLoaded.collectAsStateWithLifecycle()
+    val spotlightLoaded by viewModel.spotlightLoaded.collectAsStateWithLifecycle()
+    val campaignName by viewModel.campaignName.collectAsStateWithLifecycle()
+    val campaignDescription by viewModel.campaignDescription.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
 
     var selectedEvent by remember { mutableStateOf<Event?>(null) }
     var selectedWine by remember { mutableStateOf<Wine?>(null) }
@@ -141,7 +140,7 @@ fun HomePage(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        val homeListState = rememberLazyListState()
+        val homeListState = rememberWdwLazyListState()
         val isTouchDevice = LocalIsTouchDevice.current
         var isRefreshing by remember { mutableStateOf(false) }
 

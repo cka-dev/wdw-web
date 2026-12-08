@@ -26,7 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,10 +54,10 @@ fun LoginScreen(
     onLoginSuccess: () -> Unit,
     viewModel: AuthPageViewModel
 ) {
-    val email by viewModel.email.collectAsState()
+    val email by viewModel.email.collectAsStateWithLifecycle()
     var isRegistering by remember { mutableStateOf(false) }
     var isShowingOtherOptions by remember { mutableStateOf(false) }
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
 
     val isDark = LocalIsDarkTheme.current

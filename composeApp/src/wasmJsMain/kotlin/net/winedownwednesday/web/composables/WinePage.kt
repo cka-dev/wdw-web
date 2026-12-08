@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -46,7 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,17 +78,17 @@ fun WinePage(
     userEmail: String? = null
 ) {
     val viewModel: WinePageViewModel = koinInject()
-    val wines by viewModel.wineList.collectAsState()
-    val selectedWine by viewModel.selectedWine.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
-    val pendingWineName by viewModel.pendingWineName.collectAsState()
-    val recommendations by viewModel.vinoRecommendations.collectAsState()
-    val isFetchingRecs by viewModel.isFetchingRecs.collectAsState()
-    val isLoadingWines by viewModel.isLoading.collectAsState()
-    val winesLastError by viewModel.lastError.collectAsState()
+    val wines by viewModel.wineList.collectAsStateWithLifecycle()
+    val selectedWine by viewModel.selectedWine.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val pendingWineName by viewModel.pendingWineName.collectAsStateWithLifecycle()
+    val recommendations by viewModel.vinoRecommendations.collectAsStateWithLifecycle()
+    val isFetchingRecs by viewModel.isFetchingRecs.collectAsStateWithLifecycle()
+    val isLoadingWines by viewModel.isLoading.collectAsStateWithLifecycle()
+    val winesLastError by viewModel.lastError.collectAsStateWithLifecycle()
     val isWinesLoaded = !isLoadingWines
 
-    val recPanelExpanded by viewModel.recPanelExpanded.collectAsState()
+    val recPanelExpanded by viewModel.recPanelExpanded.collectAsStateWithLifecycle()
 
     val filteredWines = remember(wines, searchQuery) {
         wines?.filter { it.matchesQuery(searchQuery) } ?: emptyList()
@@ -106,7 +105,7 @@ fun WinePage(
     }
 
     // Auto-select a wine by ID from a shared deep link
-    val pendingWineId by viewModel.pendingWineId.collectAsState()
+    val pendingWineId by viewModel.pendingWineId.collectAsStateWithLifecycle()
     LaunchedEffect(wines, pendingWineId) {
         val id = pendingWineId ?: return@LaunchedEffect
         val match = wines?.firstOrNull { it.id == id }
@@ -246,17 +245,17 @@ fun WineDetail(
     userName: String?,
     userEmail: String?
 ) {
-    val reviews by viewModel.reviewsForSelectedWine.collectAsState()
-    val myReview by viewModel.myReviewForSelectedWine.collectAsState()
-    val isLoadingReviews by viewModel.isLoadingReviews.collectAsState()
-    val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsState()
-    val isSubmittingReview by viewModel.isSubmittingReview.collectAsState()
-    val isDeletingReview by viewModel.isDeletingReview.collectAsState()
-    val reviewSubmitError by viewModel.reviewSubmitError.collectAsState()
-    val reviewDeleteError by viewModel.reviewDeleteError.collectAsState()
-    val isFlaggingReview by viewModel.isFlaggingReview.collectAsState()
-    val flagSuccess by viewModel.flagSuccess.collectAsState()
-    val flagError by viewModel.flagError.collectAsState()
+    val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
+    val myReview by viewModel.myReviewForSelectedWine.collectAsStateWithLifecycle()
+    val isLoadingReviews by viewModel.isLoadingReviews.collectAsStateWithLifecycle()
+    val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsStateWithLifecycle()
+    val isSubmittingReview by viewModel.isSubmittingReview.collectAsStateWithLifecycle()
+    val isDeletingReview by viewModel.isDeletingReview.collectAsStateWithLifecycle()
+    val reviewSubmitError by viewModel.reviewSubmitError.collectAsStateWithLifecycle()
+    val reviewDeleteError by viewModel.reviewDeleteError.collectAsStateWithLifecycle()
+    val isFlaggingReview by viewModel.isFlaggingReview.collectAsStateWithLifecycle()
+    val flagSuccess by viewModel.flagSuccess.collectAsStateWithLifecycle()
+    val flagError by viewModel.flagError.collectAsStateWithLifecycle()
     var showWriteReview by rememberSaveable { mutableStateOf(false) }
 
     // URL sync on wide-screen wine selection without clobbering newly navigated routes
@@ -276,7 +275,7 @@ fun WineDetail(
     }
 
     // Close dialog when success
-    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsState()
+    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsStateWithLifecycle()
     LaunchedEffect(reviewSubmitSuccess) {
         if (reviewSubmitSuccess) {
             showWriteReview = false
@@ -505,17 +504,17 @@ fun WineDetailContent(
     userEmail: String?,
     onCloseClick: () -> Unit
 ) {
-    val reviews by viewModel.reviewsForSelectedWine.collectAsState()
-    val myReview by viewModel.myReviewForSelectedWine.collectAsState()
-    val isLoadingReviews by viewModel.isLoadingReviews.collectAsState()
-    val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsState()
-    val isSubmittingReview by viewModel.isSubmittingReview.collectAsState()
-    val isDeletingReview by viewModel.isDeletingReview.collectAsState()
-    val reviewSubmitError by viewModel.reviewSubmitError.collectAsState()
-    val reviewDeleteError by viewModel.reviewDeleteError.collectAsState()
-    val isFlaggingReview by viewModel.isFlaggingReview.collectAsState()
-    val flagSuccess by viewModel.flagSuccess.collectAsState()
-    val flagError by viewModel.flagError.collectAsState()
+    val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
+    val myReview by viewModel.myReviewForSelectedWine.collectAsStateWithLifecycle()
+    val isLoadingReviews by viewModel.isLoadingReviews.collectAsStateWithLifecycle()
+    val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsStateWithLifecycle()
+    val isSubmittingReview by viewModel.isSubmittingReview.collectAsStateWithLifecycle()
+    val isDeletingReview by viewModel.isDeletingReview.collectAsStateWithLifecycle()
+    val reviewSubmitError by viewModel.reviewSubmitError.collectAsStateWithLifecycle()
+    val reviewDeleteError by viewModel.reviewDeleteError.collectAsStateWithLifecycle()
+    val isFlaggingReview by viewModel.isFlaggingReview.collectAsStateWithLifecycle()
+    val flagSuccess by viewModel.flagSuccess.collectAsStateWithLifecycle()
+    val flagError by viewModel.flagError.collectAsStateWithLifecycle()
     var showWriteReview by rememberSaveable { mutableStateOf(false) }
     var shareConfirmation by remember { mutableStateOf<String?>(null) }
     var showQrDialog by remember { mutableStateOf(false) }
@@ -539,7 +538,7 @@ fun WineDetailContent(
     }
 
     // Close dialog when success
-    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsState()
+    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsStateWithLifecycle()
     LaunchedEffect(reviewSubmitSuccess) {
         if (reviewSubmitSuccess) {
             showWriteReview = false
@@ -776,7 +775,7 @@ fun CompactScreenWinePage(
     recPanelExpanded: Boolean = false,
     onRecPanelExpandedChange: (Boolean) -> Unit = {}
 ) {
-    val searchQuery by viewModel.searchQuery.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     ShimmerHost(active = !isLoaded && favoriteWines.isEmpty()) {
         LazyColumn(
@@ -898,7 +897,7 @@ fun LargeScreenWinePage(
     recPanelExpanded: Boolean = false,
     onRecPanelExpandedChange: (Boolean) -> Unit = {}
 ) {
-    val searchQuery by viewModel.searchQuery.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     Row(modifier = Modifier.fillMaxSize()) {
 
@@ -956,7 +955,7 @@ fun LargeScreenWinePage(
                             .padding(16.dp)
                             .semantics { heading() }
                     )
-                    val wineListState = rememberLazyListState()
+                    val wineListState = rememberWdwLazyListState()
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             state          = wineListState,

@@ -1,6 +1,5 @@
 import java.security.MessageDigest
 import org.gradle.language.jvm.tasks.ProcessResources
-import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
 
 plugins {
@@ -11,7 +10,6 @@ plugins {
 }
 
 kotlin {
-    @OptIn(ExperimentalWasmDsl::class)
     wasmJs {
         outputModuleName.set("composeApp")
         browser {
@@ -138,11 +136,12 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask<*>>().con
 
 // ── Stamp __APP_VERSION__ in index.html & sw.js during resource processing ──
 tasks.named<ProcessResources>("wasmJsProcessResources") {
+    val stampedVersion = appVersion
     dependsOn(generateVersionJson)
-    inputs.property("appVersion", appVersion)
+    inputs.property("appVersion", stampedVersion)
     filteringCharset = "UTF-8"
     filesMatching(listOf("index.html", "sw.js")) {
-        filter { line -> line.replace("__APP_VERSION__", appVersion) }
+        filter { line -> line.replace("__APP_VERSION__", stampedVersion) }
     }
 }
 
@@ -202,11 +201,16 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
             "$startMarker$endMarker"
         }
 
-        // 2b. Preload CormorantGaramond_Bold.ttf if present at a deterministic path under composeResources
+        // 2b. Preload CormorantGaramond_Bold.woff2 if present at a deterministic path under composeResources
         val composeResourcesDir = dir.resolve("composeResources")
         val boldFontRelPath = if (composeResourcesDir.isDirectory) {
             composeResourcesDir.walkTopDown()
-                .firstOrNull { it.isFile && it.name == "CormorantGaramond_Bold.ttf" }
+                .firstOrNull {
+                    it.isFile && (
+                        it.name == "CormorantGaramond_Bold.woff2" ||
+                            it.name == "CormorantGaramond_Bold.ttf"
+                        )
+                }
                 ?.relativeTo(dir)
                 ?.invariantSeparatorsPath
         } else {

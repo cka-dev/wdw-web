@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -67,7 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -142,19 +141,19 @@ fun EventsPage(
 ) {
     val viewModel: EventsPageViewModel = koinInject()
 
-    val upcomingEvents by viewModel.upcomingEvents.collectAsState()
-    val pastEvents by viewModel.pastEvents.collectAsState()
-    val isLoadingEvents by viewModel.isLoading.collectAsState()
-    val eventsLastError by viewModel.lastError.collectAsState()
-    val pendingEventName by viewModel.pendingEventName.collectAsState()
-    val pendingEventId by viewModel.pendingEventId.collectAsState()
+    val upcomingEvents by viewModel.upcomingEvents.collectAsStateWithLifecycle()
+    val pastEvents by viewModel.pastEvents.collectAsStateWithLifecycle()
+    val isLoadingEvents by viewModel.isLoading.collectAsStateWithLifecycle()
+    val eventsLastError by viewModel.lastError.collectAsStateWithLifecycle()
+    val pendingEventName by viewModel.pendingEventName.collectAsStateWithLifecycle()
+    val pendingEventId by viewModel.pendingEventId.collectAsStateWithLifecycle()
 
-    val showUpcoming by viewModel.showUpcoming.collectAsState()
+    val showUpcoming by viewModel.showUpcoming.collectAsStateWithLifecycle()
 
-    val selectedEvent by viewModel.selectedEvent.collectAsState()
-    val userProfileData by authPageViewModel.profileData.collectAsState()
-    val isFetchingProfile by authPageViewModel.isFetchingProfile.collectAsState()
-    val profileFetchFailed by authPageViewModel.profileFetchFailed.collectAsState()
+    val selectedEvent by viewModel.selectedEvent.collectAsStateWithLifecycle()
+    val userProfileData by authPageViewModel.profileData.collectAsStateWithLifecycle()
+    val isFetchingProfile by authPageViewModel.isFetchingProfile.collectAsStateWithLifecycle()
+    val profileFetchFailed by authPageViewModel.profileFetchFailed.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
     val isUserAuthenticated = uiState is LoginUIState.Authenticated
     val pageScope = rememberCoroutineScope()
@@ -305,7 +304,7 @@ fun EventsPage(
             WidthClass.Large    -> 380.dp
             WidthClass.XLarge   -> 420.dp
         }
-        val gridState = rememberLazyGridState()
+        val gridState = rememberWdwLazyGridState()
         Box(modifier = Modifier.fillMaxSize()) {
             if (isLoadingEvents && eventsToDisplay.isNullOrEmpty()) {
                 ShimmerHost {

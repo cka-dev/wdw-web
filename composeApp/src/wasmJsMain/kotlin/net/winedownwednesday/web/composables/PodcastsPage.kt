@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -45,7 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,18 +82,18 @@ fun PodcastsPage(
     isObscured: Boolean = false,
 ) {
     val viewModel: PodcastsPageViewModel = koinInject()
-    val episodes by viewModel.episodes.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val lastError by viewModel.lastError.collectAsState()
+    val episodes by viewModel.episodes.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
     val sortedEpisodes = remember(episodes) {
         episodes?.sortedByDescending { it.date }
     }
-    val searchQuery by viewModel.searchQuery.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val filteredEpisodes = remember (sortedEpisodes, searchQuery){
         sortedEpisodes?.filter { it.matchesQuery(searchQuery) }
     }
-    val selectedEpisode = viewModel.selectedEpisode.collectAsState()
-    val pendingPodcastId by viewModel.pendingPodcastId.collectAsState()
+    val selectedEpisode = viewModel.selectedEpisode.collectAsStateWithLifecycle()
+    val pendingPodcastId by viewModel.pendingPodcastId.collectAsStateWithLifecycle()
 
     // Deep-link: auto-select episode by ID
     LaunchedEffect(episodes, pendingPodcastId) {
@@ -231,7 +230,7 @@ fun LargeScreenPodcastPage(
                         .padding(16.dp)
                         .semantics { heading() }
                 )
-                val episodeListState = rememberLazyListState()
+                val episodeListState = rememberWdwLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                     when {
                         isLoading && filteredEpisodes == null -> {
@@ -690,7 +689,7 @@ fun CompactPodcastsScreen(
             onQueryChange = onSearchQueryChange
         )
 
-        val compactListState = rememberLazyListState()
+        val compactListState = rememberWdwLazyListState()
         Box(
             modifier = Modifier
                 .fillMaxSize()

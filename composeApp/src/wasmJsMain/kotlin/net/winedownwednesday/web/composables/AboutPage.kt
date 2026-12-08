@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,7 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,15 +69,15 @@ fun AboutPage(
     sizeInfo: WindowSizeInfo
 ) {
     val viewModel: AboutPageViewModel = koinInject()
-    val aboutSections by viewModel.aboutSections.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val lastError by viewModel.lastError.collectAsState()
-    val selectedSection by viewModel.selectedSection.collectAsState()
+    val aboutSections by viewModel.aboutSections.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
+    val selectedSection by viewModel.selectedSection.collectAsStateWithLifecycle()
 
     val isTouchDevice = LocalIsTouchDevice.current
     var isRefreshing by remember { mutableStateOf(false) }
 
-    val aboutListState = rememberLazyListState()
+    val aboutListState = rememberWdwLazyListState()
     val chunkedSections = remember(aboutSections) { aboutSections.chunked(2) }
 
     val aboutContent: @Composable () -> Unit = {

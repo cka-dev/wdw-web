@@ -37,7 +37,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -169,8 +169,8 @@ fun AppNavigation(
     val podcastsViewModel: PodcastsPageViewModel = koinInject()
     val messagingViewModel: MessagingViewModel = koinInject()
     val appRepository: AppRepository = koinInject()
-    val featureFlags by appRepository.featureFlags.collectAsState()
-    val whatsNew by appRepository.whatsNew.collectAsState()
+    val featureFlags by appRepository.featureFlags.collectAsStateWithLifecycle()
+    val whatsNew by appRepository.whatsNew.collectAsStateWithLifecycle()
     // --- Nav 3 back stack ------------------------------------------------
     // SavedStateConfiguration is required by the API. An empty config is safe
     // because browser URL hash handles route restoration on reload.
@@ -238,19 +238,19 @@ fun AppNavigation(
     }
 
     // --- Auth state -------------------------------------------------------
-    val uiState by authViewModel.uiState.collectAsState()
-    val isAuthReady by authViewModel.isAuthReady.collectAsState()
+    val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
+    val isAuthReady by authViewModel.isAuthReady.collectAsStateWithLifecycle()
     val isLoggedIn = uiState is LoginUIState.Authenticated
-    val userEmail by authViewModel.email.collectAsState()
-    val userProfileData by authViewModel.profileData.collectAsState()
+    val userEmail by authViewModel.email.collectAsStateWithLifecycle()
+    val userProfileData by authViewModel.profileData.collectAsStateWithLifecycle()
 
-    val isFetchingProfile by authViewModel.isFetchingProfile.collectAsState()
-    val profileFetchFailed by authViewModel.profileFetchFailed.collectAsState()
+    val isFetchingProfile by authViewModel.isFetchingProfile.collectAsStateWithLifecycle()
+    val profileFetchFailed by authViewModel.profileFetchFailed.collectAsStateWithLifecycle()
 
-    val isOnline by NetworkMonitor.isOnline.collectAsState()
-    val isRefreshingData by appRepository.isRefreshing.collectAsState()
-    val hasLoadedInitialData by appRepository.hasLoadedInitialData.collectAsState()
-    val repoLastError by appRepository.lastError.collectAsState()
+    val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+    val isRefreshingData by appRepository.isRefreshing.collectAsStateWithLifecycle()
+    val hasLoadedInitialData by appRepository.hasLoadedInitialData.collectAsStateWithLifecycle()
+    val repoLastError by appRepository.lastError.collectAsStateWithLifecycle()
 
     // Treat a user as "new" if:
     //   (a) profile loaded but onboarding is not complete, OR
@@ -437,7 +437,7 @@ fun AppNavigation(
 
         // ── Passkey promotion dialog ──────────────────────
         val showPasskeyPromo by authViewModel
-            .showPasskeyPromotion.collectAsState()
+            .showPasskeyPromotion.collectAsStateWithLifecycle()
         if (featureFlags.autoPasskeyPrompt &&
             showPasskeyPromo && isLoggedIn
         ) {
@@ -503,7 +503,7 @@ fun AppNavigation(
 
         // ── Event Promo dialog ───────────────────────────
         // Priority: WhatsNew > PasskeyPromo > EventPromo
-        val eventPromo by appRepository.eventPromo.collectAsState()
+        val eventPromo by appRepository.eventPromo.collectAsStateWithLifecycle()
         var showEventPromo by remember { mutableStateOf(false) }
 
         LaunchedEffect(

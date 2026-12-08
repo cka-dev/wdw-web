@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,7 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,18 +68,18 @@ fun BlogPage(
     viewModel: BlogPageViewModel = koinInject()
 ) {
     remember { ensureEmojiServiceInitialized() }
-    val blogPosts by viewModel.blogPosts.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val lastError by viewModel.lastError.collectAsState()
-    val summaries by viewModel.summaries.collectAsState()
-    val summarizing by viewModel.summarizing.collectAsState()
-    val summaryErrors by viewModel.summaryErrors.collectAsState()
-    val selectedPost by viewModel.selectedPost.collectAsState()
-    val postBodyError by viewModel.postBodyError.collectAsState()
-    val showTldr by viewModel.showTldr.collectAsState()
+    val blogPosts by viewModel.blogPosts.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
+    val summaries by viewModel.summaries.collectAsStateWithLifecycle()
+    val summarizing by viewModel.summarizing.collectAsStateWithLifecycle()
+    val summaryErrors by viewModel.summaryErrors.collectAsStateWithLifecycle()
+    val selectedPost by viewModel.selectedPost.collectAsStateWithLifecycle()
+    val postBodyError by viewModel.postBodyError.collectAsStateWithLifecycle()
+    val showTldr by viewModel.showTldr.collectAsStateWithLifecycle()
 
     // Deep-link: auto-select a blog post by ID
-    val pendingPostId by viewModel.pendingPostId.collectAsState()
+    val pendingPostId by viewModel.pendingPostId.collectAsStateWithLifecycle()
     LaunchedEffect(blogPosts, pendingPostId) {
         val id = pendingPostId ?: return@LaunchedEffect
         val match = blogPosts?.firstOrNull { it.id == id }
@@ -114,7 +113,7 @@ fun BlogPage(
         viewModel.setShowTldr(false)
     }
 
-    val isLoadingPostBody by viewModel.isLoadingPostBody.collectAsState()
+    val isLoadingPostBody by viewModel.isLoadingPostBody.collectAsStateWithLifecycle()
 
     val padding = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> 16.dp
@@ -170,7 +169,7 @@ fun BlogPage(
             val post = selectedPost
             if (post != null) {
                 // Detail View - Centered and constrained to a full 800dp reading column
-                val detailListState = rememberLazyListState()
+                val detailListState = rememberWdwLazyListState()
                 LaunchedEffect(post.id) {
                     detailListState.scrollToItem(0)
                 }
@@ -505,7 +504,7 @@ fun BlogPage(
                 }
             } else {
                 // List View - Grid or Centered List
-                val blogListState = rememberLazyListState()
+                val blogListState = rememberWdwLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state               = blogListState,

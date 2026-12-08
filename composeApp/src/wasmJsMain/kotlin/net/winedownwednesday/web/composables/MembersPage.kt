@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -49,7 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,17 +102,17 @@ fun MembersPage(
 ) {
     remember { ensureEmojiServiceInitialized() }
     val viewModel: MembersPageViewModel = koinInject()
-    val memberSections by viewModel.allMemberSections.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val lastError by viewModel.lastError.collectAsState()
-    val selectedMember by viewModel.selectedMember.collectAsState()
-    val searchQuery   by viewModel.searchQuery.collectAsState()
+    val memberSections by viewModel.allMemberSections.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val lastError by viewModel.lastError.collectAsStateWithLifecycle()
+    val selectedMember by viewModel.selectedMember.collectAsStateWithLifecycle()
+    val searchQuery   by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     val isTouchDevice = LocalIsTouchDevice.current
     var isRefreshing by remember { mutableStateOf(false) }
 
     // Deep-link: auto-select a member by ID
-    val pendingMemberId by viewModel.pendingMemberId.collectAsState()
+    val pendingMemberId by viewModel.pendingMemberId.collectAsStateWithLifecycle()
     LaunchedEffect(memberSections, pendingMemberId) {
         val id = pendingMemberId ?: return@LaunchedEffect
         val allMembers = memberSections.flatMap { it.members }
@@ -263,7 +262,7 @@ private fun MembersListDetailLayout(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // ── Left: scrollable member grid ─────────────────────────────────
-            val gridState = rememberLazyGridState()
+            val gridState = rememberWdwLazyGridState()
 
             Column(
                 modifier = Modifier
@@ -420,7 +419,7 @@ private fun MembersGridLayout(
     uiState:         LoginUIState,
     userProfileData: UserProfileData?,
 ) {
-    val gridState = rememberLazyGridState()
+    val gridState = rememberWdwLazyGridState()
     val memberInfoFlags = LocalFeatureFlags.current
     val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
         userProfileData?.isMember == true && uiState is LoginUIState.Authenticated

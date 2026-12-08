@@ -39,7 +39,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -84,7 +83,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -271,11 +270,11 @@ fun MessagingScreen(
     if (flags.onboardingEnforcement) {
         val authVm: net.winedownwednesday.web.viewmodels.AuthPageViewModel =
             org.koin.compose.koinInject()
-        val profile by authVm.profileData.collectAsState()
-        val isFetchingProfile by authVm.isFetchingProfile.collectAsState()
-        val profileFetchFailed by authVm.profileFetchFailed.collectAsState()
-        val userEmail by authVm.email.collectAsState()
-        val isOnline by NetworkMonitor.isOnline.collectAsState()
+        val profile by authVm.profileData.collectAsStateWithLifecycle()
+        val isFetchingProfile by authVm.isFetchingProfile.collectAsStateWithLifecycle()
+        val profileFetchFailed by authVm.profileFetchFailed.collectAsStateWithLifecycle()
+        val userEmail by authVm.email.collectAsStateWithLifecycle()
+        val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
         val currentProfile = profile
 
         when {
@@ -346,20 +345,20 @@ fun MessagingScreen(
     }
 
     val viewModel: MessagingViewModel = koinInject()
-    val streamToken by viewModel.streamToken.collectAsState()
-    val effectiveCurrentUserId by viewModel.effectiveCurrentUserId.collectAsState()
+    val streamToken by viewModel.streamToken.collectAsStateWithLifecycle()
+    val effectiveCurrentUserId by viewModel.effectiveCurrentUserId.collectAsStateWithLifecycle()
     val currentUserId = streamToken?.userId ?: effectiveCurrentUserId
-    val channelMembers by viewModel.channelMembers.collectAsState()
-    val todayDateKey by viewModel.todayDateKey.collectAsState()
-    val isConnecting by viewModel.isConnecting.collectAsState()
-    val error by viewModel.error.collectAsState()
-    val channels by viewModel.channels.collectAsState()
-    val isLoadingChannels by viewModel.isLoadingChannels.collectAsState()
-    val selectedChannelId by viewModel.selectedChannelId.collectAsState()
-    val isAdmin by viewModel.isAdmin.collectAsState()
-    val threadParentMessage by viewModel.threadParentMessage.collectAsState()
-    val membersList by viewModel.members.collectAsState()
-    val blockedEmails by viewModel.blockedEmails.collectAsState()
+    val channelMembers by viewModel.channelMembers.collectAsStateWithLifecycle()
+    val todayDateKey by viewModel.todayDateKey.collectAsStateWithLifecycle()
+    val isConnecting by viewModel.isConnecting.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val channels by viewModel.channels.collectAsStateWithLifecycle()
+    val isLoadingChannels by viewModel.isLoadingChannels.collectAsStateWithLifecycle()
+    val selectedChannelId by viewModel.selectedChannelId.collectAsStateWithLifecycle()
+    val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val threadParentMessage by viewModel.threadParentMessage.collectAsStateWithLifecycle()
+    val membersList by viewModel.members.collectAsStateWithLifecycle()
+    val blockedEmails by viewModel.blockedEmails.collectAsStateWithLifecycle()
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
 
@@ -610,11 +609,11 @@ private fun ChatSettingsDialogHost(
     viewModel: MessagingViewModel,
     onDismiss: () -> Unit,
 ) {
-    val blockedUserProfiles by viewModel.blockedUserProfiles.collectAsState()
-    val isLoadingBlockedUsers by viewModel.isLoadingBlockedUsers.collectAsState()
-    val blockedUsersLoaded by viewModel.blockedUsersDialogLoaded.collectAsState()
-    val blockedUsersError by viewModel.blockedUsersError.collectAsState()
-    val moderationLoading by viewModel.moderationLoading.collectAsState()
+    val blockedUserProfiles by viewModel.blockedUserProfiles.collectAsStateWithLifecycle()
+    val isLoadingBlockedUsers by viewModel.isLoadingBlockedUsers.collectAsStateWithLifecycle()
+    val blockedUsersLoaded by viewModel.blockedUsersDialogLoaded.collectAsStateWithLifecycle()
+    val blockedUsersError by viewModel.blockedUsersError.collectAsStateWithLifecycle()
+    val moderationLoading by viewModel.moderationLoading.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.fetchBlockedUserProfiles()
@@ -639,7 +638,7 @@ private fun ChatSettingsDialogHost(
 private fun ModerationLoadingOverlayHost(
     viewModel: MessagingViewModel,
 ) {
-    val moderationLoading by viewModel.moderationLoading.collectAsState()
+    val moderationLoading by viewModel.moderationLoading.collectAsStateWithLifecycle()
     if (moderationLoading) {
         Box(
             modifier = Modifier
@@ -667,9 +666,9 @@ private fun ModerationLoadingOverlayHost(
 private fun ReportUserDialogHost(
     viewModel: MessagingViewModel,
 ) {
-    val reportTarget by viewModel.reportDialogTarget.collectAsState()
+    val reportTarget by viewModel.reportDialogTarget.collectAsStateWithLifecycle()
     reportTarget?.let { target ->
-        val moderationLoading by viewModel.moderationLoading.collectAsState()
+        val moderationLoading by viewModel.moderationLoading.collectAsStateWithLifecycle()
         ReportUserDialog(
             userName = target.userName,
             isLoading = moderationLoading,
@@ -691,9 +690,9 @@ private fun ThreadPanelHost(
     isGroupChannel: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val threadReplies by viewModel.threadReplies.collectAsState()
-    val isLoadingThread by viewModel.isLoadingThread.collectAsState()
-    val threadLoadError by viewModel.threadLoadError.collectAsState()
+    val threadReplies by viewModel.threadReplies.collectAsStateWithLifecycle()
+    val isLoadingThread by viewModel.isLoadingThread.collectAsStateWithLifecycle()
+    val threadLoadError by viewModel.threadLoadError.collectAsStateWithLifecycle()
     ThreadPanel(
         parentMessage = parentMessage,
         replies = threadReplies,
@@ -717,7 +716,7 @@ private fun ModerationFeedbackToastHost(
     viewModel: MessagingViewModel,
     modifier: Modifier = Modifier,
 ) {
-    val moderationMsg by viewModel.moderationMessage.collectAsState()
+    val moderationMsg by viewModel.moderationMessage.collectAsStateWithLifecycle()
     moderationMsg?.let { msg ->
         val isErrorToast = msg.contains("Failed", ignoreCase = true) ||
             msg.contains("Error", ignoreCase = true) ||
@@ -750,9 +749,9 @@ private fun NewChatDialogHost(
     viewModel: MessagingViewModel,
     onDismiss: () -> Unit,
 ) {
-    val searchResults by viewModel.searchResults.collectAsState()
-    val isSearchingUsers by viewModel.isSearchingUsers.collectAsState()
-    val userSearchError by viewModel.userSearchError.collectAsState()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val isSearchingUsers by viewModel.isSearchingUsers.collectAsStateWithLifecycle()
+    val userSearchError by viewModel.userSearchError.collectAsStateWithLifecycle()
     NewChatDialog(
         searchResults = searchResults,
         isLoading = isSearchingUsers,
@@ -942,8 +941,8 @@ private fun ChannelSidebarHost(
     isCompactScreen: Boolean,
     onHideChannel: (String) -> Unit,
 ) {
-    val notificationsEnabled by notificationsEnabledFlow.collectAsState()
-    val searchQuery by channelSearchQueryFlow.collectAsState()
+    val notificationsEnabled by notificationsEnabledFlow.collectAsStateWithLifecycle()
+    val searchQuery by channelSearchQueryFlow.collectAsStateWithLifecycle()
     ChannelSidebar(
         modifier = modifier,
         channels = channels,
@@ -1099,7 +1098,7 @@ fun ChannelSidebar(
                     )
                 }
 
-                val channelListState = rememberLazyListState()
+                val channelListState = rememberWdwLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = channelListState,
@@ -1855,10 +1854,10 @@ private fun ChatMessageFeedHost(
     onForwardMessage: (JsChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
 ) {
-    val searchQuery by messageSearchQueryFlow.collectAsState()
-    val messages by messagesFlow.collectAsState()
-    val isLoadingMessages by isLoadingMessagesFlow.collectAsState()
-    val messagesLoadError by messagesLoadErrorFlow.collectAsState()
+    val searchQuery by messageSearchQueryFlow.collectAsStateWithLifecycle()
+    val messages by messagesFlow.collectAsStateWithLifecycle()
+    val isLoadingMessages by isLoadingMessagesFlow.collectAsStateWithLifecycle()
+    val messagesLoadError by messagesLoadErrorFlow.collectAsStateWithLifecycle()
     val todayDateKey = LocalTodayDateKey.current
 
     val filteredMessages = remember(messages, searchQuery) {
@@ -1866,7 +1865,7 @@ private fun ChatMessageFeedHost(
         else messages.filter { it.text.contains(searchQuery, ignoreCase = true) }
     }
 
-    val listState = rememberLazyListState()
+    val listState = rememberWdwLazyListState()
     val isAtBottom by remember {
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -2073,7 +2072,7 @@ private fun ChatMessageFeedHost(
 @Composable
 private fun CatchUpBannerHost(modifier: Modifier = Modifier) {
     val aiState = LocalAi.current
-    val catchUp by aiState.catchUpStateFlow.collectAsState()
+    val catchUp by aiState.catchUpStateFlow.collectAsStateWithLifecycle()
     val currentCatchUp = catchUp
     if (currentCatchUp !is MessagingViewModel.CatchUpState.Hidden) {
         Box(modifier = modifier) {
@@ -2215,7 +2214,7 @@ private fun CatchUpBannerHost(modifier: Modifier = Modifier) {
 
 @Composable
 private fun TypingIndicatorHost(typingUsersFlow: StateFlow<List<String>>) {
-    val typingUsers by typingUsersFlow.collectAsState()
+    val typingUsers by typingUsersFlow.collectAsStateWithLifecycle()
     AnimatedVisibility(
         visible = typingUsers.isNotEmpty(),
         enter = fadeIn() + expandVertically(),
@@ -2238,7 +2237,7 @@ private fun TypingIndicatorHost(typingUsersFlow: StateFlow<List<String>>) {
 
 @Composable
 private fun VinoThinkingIndicatorHost(vinoRespondingFlow: StateFlow<Boolean>) {
-    val vinoResponding by vinoRespondingFlow.collectAsState()
+    val vinoResponding by vinoRespondingFlow.collectAsStateWithLifecycle()
     AnimatedVisibility(
         visible = vinoResponding,
         enter = fadeIn() + expandVertically(),
@@ -2287,8 +2286,8 @@ private fun ChatComposerHost(
     onSendGif: (String, String) -> Unit,
     isGroupChannel: Boolean,
 ) {
-    val replyingTo by replyingToFlow.collectAsState()
-    val editingMessage by editingMessageFlow.collectAsState()
+    val replyingTo by replyingToFlow.collectAsStateWithLifecycle()
+    val editingMessage by editingMessageFlow.collectAsStateWithLifecycle()
     val currentReplyingTo = replyingTo
 
     AnimatedVisibility(
@@ -2490,7 +2489,7 @@ fun MessageBubble(
                 // Profile popover
                 if (showProfilePopover) {
                     val moderation = LocalModeration.current
-                    val isModerationLoading by moderation.isModerationLoadingFlow.collectAsState()
+                    val isModerationLoading by moderation.isModerationLoadingFlow.collectAsStateWithLifecycle()
                     val messagingViewModel: MessagingViewModel = koinInject()
                     UserProfilePopover(
                         userName = message.userName,
@@ -4428,8 +4427,8 @@ private fun MessageTranslateButtonHost(
     val hasTranslationFlow = remember(messageId, aiLocal.translationsFlow) {
         aiLocal.translationsFlow.map { it.containsKey(messageId) }.distinctUntilChanged()
     }
-    val hasTranslation by hasTranslationFlow.collectAsState(
-        initial = aiLocal.translationsFlow.value.containsKey(messageId)
+    val hasTranslation by hasTranslationFlow.collectAsStateWithLifecycle(
+        initialValue = aiLocal.translationsFlow.value.containsKey(messageId)
     )
     Spacer(Modifier.width(8.dp))
     Text(
@@ -4457,8 +4456,8 @@ private fun MessageTranslationOverlayHost(messageId: String) {
     val translationFlow = remember(messageId, aiTr.translationsFlow) {
         aiTr.translationsFlow.map { it[messageId] }.distinctUntilChanged()
     }
-    val translation by translationFlow.collectAsState(
-        initial = aiTr.translationsFlow.value[messageId]
+    val translation by translationFlow.collectAsStateWithLifecycle(
+        initialValue = aiTr.translationsFlow.value[messageId]
     )
     val currentTranslation = translation
     AnimatedVisibility(
@@ -4505,14 +4504,14 @@ private fun VinoBotCardsHost(messageId: String) {
     val isLoadingFlow = remember(messageId, aiLocal.vinoRsvpLoadingFlow) {
         aiLocal.vinoRsvpLoadingFlow.map { it.contains(messageId) }.distinctUntilChanged()
     }
-    val rsvpAction by rsvpActionFlow.collectAsState(
-        initial = aiLocal.vinoActionsByMessageIdFlow.value[messageId]
+    val rsvpAction by rsvpActionFlow.collectAsStateWithLifecycle(
+        initialValue = aiLocal.vinoActionsByMessageIdFlow.value[messageId]
     )
-    val rawCards by rawCardsFlow.collectAsState(
-        initial = aiLocal.vinoCardsByMessageIdFlow.value[messageId] ?: emptyList()
+    val rawCards by rawCardsFlow.collectAsStateWithLifecycle(
+        initialValue = aiLocal.vinoCardsByMessageIdFlow.value[messageId] ?: emptyList()
     )
-    val isLoading by isLoadingFlow.collectAsState(
-        initial = aiLocal.vinoRsvpLoadingFlow.value.contains(messageId)
+    val isLoading by isLoadingFlow.collectAsStateWithLifecycle(
+        initialValue = aiLocal.vinoRsvpLoadingFlow.value.contains(messageId)
     )
     val currentRsvpAction = rsvpAction
     val hasRsvpPending = currentRsvpAction is MessagingViewModel.VinoAction.RsvpPending
@@ -4581,7 +4580,7 @@ private fun VinoBotCardsHost(messageId: String) {
 @Composable
 private fun SmartRepliesBarHost(isEditing: Boolean) {
     val ai = LocalAi.current
-    val smartReplies by ai.smartRepliesFlow.collectAsState()
+    val smartReplies by ai.smartRepliesFlow.collectAsStateWithLifecycle()
     AnimatedVisibility(
         visible = smartReplies.isNotEmpty() && !isEditing,
         enter = fadeIn() + expandVertically(),
@@ -4641,7 +4640,7 @@ private fun AiRewriteUndoChipHost(
     onRestoreOriginal: (String) -> Unit,
 ) {
     val ai = LocalAi.current
-    val rewriteState by ai.aiRewriteStateFlow.collectAsState()
+    val rewriteState by ai.aiRewriteStateFlow.collectAsStateWithLifecycle()
     AnimatedVisibility(
         visible = rewriteState is MessagingViewModel.AiRewriteState.Done,
         enter = fadeIn() + expandVertically(),
@@ -4681,7 +4680,7 @@ private fun AiRewriteButtonHost(
     onRewriteResult: (String) -> Unit,
 ) {
     val ai = LocalAi.current
-    val rewriteState by ai.aiRewriteStateFlow.collectAsState()
+    val rewriteState by ai.aiRewriteStateFlow.collectAsStateWithLifecycle()
     var showDraftMenu by remember { mutableStateOf(false) }
 
     AnimatedVisibility(
@@ -5297,7 +5296,7 @@ fun NewChatDialog(
                         )
                     }
                 } else {
-                    val userListState = rememberLazyListState()
+                    val userListState = rememberWdwLazyListState()
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(state = userListState) {
                             items(
@@ -5468,7 +5467,7 @@ fun ThreadPanel(
             )
 
             // Replies list
-            val repliesListState = rememberLazyListState()
+            val repliesListState = rememberWdwLazyListState()
 
             // Auto-scroll thread to bottom when new replies arrive
             LaunchedEffect(replies.size) {
@@ -6524,7 +6523,7 @@ fun ForwardMessageDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                val forwardListState = rememberLazyListState()
+                val forwardListState = rememberWdwLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(state = forwardListState) {
                         items(
