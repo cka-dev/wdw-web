@@ -411,7 +411,16 @@ self.addEventListener('fetch', (event) => {
         const cache = await caches.open(IMAGE_CACHE);
         const cached = await cache.match(request);
         if (cached) return cached;
-        const networkResp = await fetch(request);
+        let networkResp;
+        try {
+          networkResp = await fetch(request);
+        } catch (_err) {
+          // Retry once bypassing HTTP disk cache in case a stale pre-CORS
+          // immutable response is cached locally after a bucket CORS update.
+          networkResp = await fetch(
+            new Request(request.url, { mode: 'cors', cache: 'reload' })
+          );
+        }
         // Only cache CORS-readable non-redirected 200 image responses
         if (
           networkResp &&

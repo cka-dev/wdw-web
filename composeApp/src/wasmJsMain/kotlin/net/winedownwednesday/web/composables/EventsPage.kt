@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -877,7 +878,8 @@ fun LargeScreenEventDetailPopup(
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(0.4f)
+                .fillMaxWidth(0.5f)
+                .widthIn(min = 480.dp, max = 640.dp)
                 .fillMaxHeight(0.85f)
                 .padding(16.dp)
                 .clickable(
@@ -1102,8 +1104,7 @@ fun EventDetailContent(
                         visible = isDetailVisible,
                     )
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .heightIn(max = 260.dp)
+                    .height(220.dp)
                     .clip(RoundedCornerShape(16.dp)),
                 fallback = {
                     Image(
@@ -1120,8 +1121,8 @@ fun EventDetailContent(
             // Structured 2-column event logistics grid (Compose 1.13 Grid)
             Grid(
                 config = {
-                    column(1.fr)
-                    column(1.fr)
+                    column(minmax(0.dp, 1.fr))
+                    column(minmax(0.dp, 1.fr))
                     gap(row = 10.dp, column = 12.dp)
                 },
                 modifier = Modifier.fillMaxWidth(),

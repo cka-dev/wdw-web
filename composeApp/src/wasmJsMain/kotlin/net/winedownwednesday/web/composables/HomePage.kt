@@ -259,18 +259,18 @@ fun HomePage(
                         Grid(
                             config = {
                                 if (useThreeColumns) {
-                                    column(1.fr)
-                                    column(1.fr)
-                                    column(1.fr)
+                                    column(minmax(0.dp, 1.fr))
+                                    column(minmax(0.dp, 1.fr))
+                                    column(minmax(0.dp, 1.fr))
                                 } else {
-                                    column(1.fr)
+                                    column(minmax(0.dp, 1.fr))
                                 }
                                 gap(row = 16.dp, column = 16.dp)
                             },
-                            modifier = if (sizeInfo.widthClass == WidthClass.Medium) {
-                                Modifier.widthIn(max = 560.dp).fillMaxWidth()
-                            } else {
-                                Modifier.fillMaxWidth()
+                            modifier = when (sizeInfo.widthClass) {
+                                WidthClass.Medium -> Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                                WidthClass.Compact -> Modifier.fillMaxWidth()
+                                else -> Modifier.widthIn(max = 1280.dp).fillMaxWidth()
                             },
                         ) {
                             SlideInCard(delayMs = 0) {
@@ -791,7 +791,7 @@ fun HomePageEventCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .height(200.dp)
                     .clip(RoundedCornerShape(8.dp))
             ) {
                 WdwAsyncImage(
@@ -858,7 +858,7 @@ fun WineCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .height(200.dp)
                     .clip(RoundedCornerShape(8.dp))
             ) {
                 WdwAsyncImage(
@@ -1042,7 +1042,7 @@ fun WineDetailsDialog(wine: Wine, isCompactScreen: Boolean, onDismiss: () -> Uni
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                wine.whyWeLovedIt?.let { why ->
+                wine.whyWeLovedIt?.takeIf { it.isNotBlank() }?.let { why ->
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = why,
@@ -1121,7 +1121,9 @@ fun MemberSpotlightCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically
@@ -1175,9 +1177,24 @@ fun MemberSpotlightCard(
                 }
             } else {
                 val currentIndex = spotlightIndex.coerceIn(0, members.lastIndex)
-                Crossfade(targetState = currentIndex) { idx ->
+                Crossfade(
+                    targetState = currentIndex,
+                    modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    },
+                ) { idx ->
                     val featuredMember = members[idx.coerceIn(0, members.lastIndex)]
-                    Column {
+                    Column(
+                        modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier.fillMaxSize()
+                        },
+                    ) {
                         // Reason badge
                         val isBirthdayMonth = if (featuredMember.spotlightReason != null) {
                             featuredMember.spotlightReason == "birthday"
@@ -1209,8 +1226,18 @@ fun MemberSpotlightCard(
                             }
                         }
 
+                        val photoCardMod = if (sizeInfo.widthClass == WidthClass.Compact) {
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(bottom = 12.dp)
+                        }
                         Card(
-                            modifier = Modifier.padding(bottom = 16.dp),
+                            modifier = photoCardMod,
                             elevation = cardElevation(defaultElevation = 8.dp)
                         ) {
                             WdwAsyncImage(
@@ -1220,21 +1247,30 @@ fun MemberSpotlightCard(
                                 decodeHeightPx = 450,
                                 cacheTag = "spotlight600",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(4f / 3f),
+                                modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .aspectRatio(4f / 3f)
+                                } else {
+                                    Modifier.fillMaxSize()
+                                },
                             )
                         }
                         Text(
                             text = featuredMember.name,
                             style = MaterialTheme.typography.headlineSmall,
-                            color = Color.Unspecified
+                            color = Color.Unspecified,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = featuredMember.profession,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.Unspecified
+                            color = Color.Unspecified,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         if (isBirthdayMonth) {
                             Spacer(modifier = Modifier.height(4.dp))

@@ -138,9 +138,9 @@ fun AboutPage(
                 item(key = "about_skel_grid", contentType = "about_skel_grid") {
                     Grid(
                         config = {
-                            column(1.fr)
+                            column(minmax(0.dp, 1.fr))
                             if (!sizeInfo.isCompact) {
-                                column(1.fr)
+                                column(minmax(0.dp, 1.fr))
                             }
                             gap(row = 16.dp, column = 16.dp)
                         },
@@ -181,8 +181,8 @@ fun AboutPage(
                 item(key = "about_sections_grid", contentType = "about_grid") {
                     Grid(
                         config = {
-                            column(1.fr)
-                            column(1.fr)
+                            column(minmax(0.dp, 1.fr))
+                            column(minmax(0.dp, 1.fr))
                             gap(row = 16.dp, column = 16.dp)
                         },
                         modifier = Modifier

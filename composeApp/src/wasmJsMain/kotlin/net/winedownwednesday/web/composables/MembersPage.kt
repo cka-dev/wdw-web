@@ -849,8 +849,8 @@ private fun MemberDetailPane(
             if (workFields.isNotEmpty()) {
                 Grid(
                     config = {
-                        column(1.fr)
-                        column(1.fr)
+                        column(minmax(0.dp, 1.fr))
+                        column(minmax(0.dp, 1.fr))
                         gap(row = 10.dp, column = 12.dp)
                     },
                     modifier = Modifier.fillMaxWidth(),

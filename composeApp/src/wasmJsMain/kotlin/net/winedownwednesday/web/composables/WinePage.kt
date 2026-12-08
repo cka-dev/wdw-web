@@ -254,8 +254,8 @@ private fun WineSpecsGrid(wine: Wine) {
     if (specs.isEmpty()) return
     Grid(
         config = {
-            column(1.fr)
-            column(1.fr)
+            column(minmax(0.dp, 1.fr))
+            column(minmax(0.dp, 1.fr))
             gap(row = 10.dp, column = 12.dp)
         },
         modifier = Modifier.fillMaxWidth(),
@@ -409,6 +409,7 @@ fun WineDetail(
                 .fillMaxWidth()
                 .height(300.dp)
                 .clip(RoundedCornerShape(16.dp)),
+            fallback = { WineImageFallback() },
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -420,7 +421,7 @@ fun WineDetail(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
         )
-        if (!wine.whyWeLovedIt.isNullOrEmpty()) {
+        if (!wine.whyWeLovedIt.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "Why We Loved It:",
@@ -522,7 +523,8 @@ fun WineCard(
                     )
                     .fillMaxWidth()
                     .height(260.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp)),
+                fallback = { WineImageFallback() },
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -547,7 +549,7 @@ fun WineCard(
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
             )
 
-            if (isFavorite && wine.whyWeLovedIt != null) {
+            if (isFavorite && !wine.whyWeLovedIt.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Why we loved it:",
@@ -745,6 +747,7 @@ fun WineDetailContent(
                 .height(280.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .align(Alignment.CenterHorizontally),
+            fallback = { WineImageFallback() },
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -757,7 +760,7 @@ fun WineDetailContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        if (wine.whyWeLovedIt != null) {
+        if (!wine.whyWeLovedIt.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "Why we loved it:",
@@ -1298,5 +1301,25 @@ fun WineRecommendationPanel(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WineImageFallback() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                RoundedCornerShape(16.dp),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = WdwIcons.WineBar,
+            contentDescription = null,
+            tint = WdwOrange.copy(alpha = 0.55f),
+            modifier = Modifier.size(48.dp),
+        )
     }
 }
