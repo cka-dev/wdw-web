@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -551,7 +555,7 @@ fun WriteReviewDialog(
     onSubmit: (rating: Int, text: String) -> Unit
 ) {
     var rating by remember { mutableIntStateOf(initialRating) }
-    var reviewText by remember { mutableStateOf(initialReviewText) }
+    val reviewTextState = rememberTextFieldState(initialText = initialReviewText)
     
     Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Surface(
@@ -586,11 +590,11 @@ fun WriteReviewDialog(
                 Spacer(modifier = Modifier.height(24.dp))
                 
                 OutlinedTextField(
-                    value = reviewText,
-                    onValueChange = { reviewText = it },
+                    state = reviewTextState,
                     label = { Text("What did you think? (Optional)") },
+                    inputTransformation = InputTransformation.maxLengthTrim(500),
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                     modifier = Modifier.fillMaxWidth().height(120.dp),
-                    maxLines = 4,
                     colors = OutlinedTextFieldDefaults.colors(
                         cursorColor = Color(0xFFD4AF37),
                         focusedBorderColor = Color(0xFFD4AF37),
@@ -621,7 +625,7 @@ fun WriteReviewDialog(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
-                        onClick = { onSubmit(rating, reviewText) },
+                        onClick = { onSubmit(rating, reviewTextState.text.toString()) },
                         enabled = !isSubmitting && rating > 0,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFFD4AF37)
@@ -655,7 +659,7 @@ fun FlagReviewDialog(
     onDismiss: () -> Unit,
     onSubmit: (reason: String?) -> Unit
 ) {
-    var reason by remember { mutableStateOf("") }
+    val reasonState = rememberTextFieldState()
 
     // Auto-dismiss after a short delay on success
     if (flagSuccess) {
@@ -720,11 +724,10 @@ fun FlagReviewDialog(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     OutlinedTextField(
-                        value = reason,
-                        onValueChange = { reason = it },
+                        state = reasonState,
                         label = { Text("Reason (optional)") },
+                        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                         modifier = Modifier.fillMaxWidth().height(100.dp),
-                        maxLines = 3,
                         colors = OutlinedTextFieldDefaults.colors(
                             cursorColor = Color(0xFFD4AF37),
                             focusedBorderColor = Color(0xFFD4AF37),
@@ -755,7 +758,7 @@ fun FlagReviewDialog(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(
-                            onClick = { onSubmit(reason.trim().ifEmpty { null }) },
+                            onClick = { onSubmit(reasonState.text.toString().trim().ifEmpty { null }) },
                             enabled = !isFlagging,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFFCC7A00)

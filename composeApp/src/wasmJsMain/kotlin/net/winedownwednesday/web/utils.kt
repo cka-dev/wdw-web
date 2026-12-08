@@ -1,9 +1,9 @@
 package net.winedownwednesday.web
 
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.insert
 
 internal val NON_DIGIT_REGEX = Regex("[^0-9]")
 
@@ -21,61 +21,36 @@ fun formatPhoneNumber(phoneNumber: String): String {
     return builder.toString()
 }
 
-class NanpVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        val original = text.text
-        val formatted = formatPhoneNumber(original)
-        val originalLen = original.length
-        val formattedLen = formatted.length
-
-        // Precompute digit count before each original cursor position (capped at 10)
-        // and the original string index of each kept digit.
-        val digitsBefore = IntArray(originalLen + 1)
-        val digitOrigIndices = mutableListOf<Int>()
-        var count = 0
-        for (i in 0 until originalLen) {
-            digitsBefore[i] = count
-            if (original[i].isDigit() && count < 10) {
-                digitOrigIndices.add(i)
-                count++
-            }
+/**
+ * Strips non-digit characters and caps input at 10 NANP digits for
+ * state-based [androidx.compose.foundation.text.input.TextFieldState] fields.
+ */
+object NanpInputTransformation : InputTransformation {
+    override fun TextFieldBuffer.transformInput() {
+        val raw = asCharSequence().toString()
+        val digits = raw.replace(NON_DIGIT_REGEX, "").take(10)
+        if (digits != raw) {
+            replace(0, length, digits)
         }
-        digitsBefore[originalLen] = count
+    }
+}
 
-        val offsetTranslator = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int {
-                val safeOffset = offset.coerceIn(0, originalLen)
-                val d = digitsBefore[safeOffset]
-                val transformed = when {
-                    d <= 0 -> 0
-                    d <= 3 -> d + 1
-                    d <= 6 -> d + 3
-                    d <= 10 -> d + 4
-                    else -> formattedLen
-                }
-                return transformed.coerceIn(0, formattedLen)
-            }
-
-            override fun transformedToOriginal(offset: Int): Int {
-                val safeOffset = offset.coerceIn(0, formattedLen)
-                val digitIndex = when {
-                    safeOffset <= 1 -> 0
-                    safeOffset <= 4 -> safeOffset - 1
-                    safeOffset == 5 -> 3
-                    safeOffset <= 9 -> safeOffset - 3
-                    safeOffset == 10 -> 6
-                    else -> safeOffset - 4
-                }.coerceIn(0, digitOrigIndices.size)
-
-                return when {
-                    digitIndex <= 0 -> 0
-                    digitIndex < digitOrigIndices.size -> digitOrigIndices[digitIndex]
-                    else -> originalLen
-                }.coerceIn(0, originalLen)
-            }
+/**
+ * Formats 1–10 NANP digits in-place as `(XXX) XXX-XXXX` using Compose 1.13's
+ * [OutputTransformation] (automatic cursor and selection mapping, replacing
+ * deprecated `VisualTransformation` / `OffsetMapping`).
+ */
+object NanpOutputTransformation : OutputTransformation {
+    override fun TextFieldBuffer.transformOutput() {
+        val raw = asCharSequence().toString()
+        val digits = raw.replace(NON_DIGIT_REGEX, "").take(10)
+        if (digits != raw) {
+            replace(0, length, digits)
         }
-
-        return TransformedText(AnnotatedString(formatted), offsetTranslator)
+        if (length == 0) return
+        insert(0, "(")
+        if (length > 4) insert(4, ") ")
+        if (length > 9) insert(9, "-")
     }
 }
 

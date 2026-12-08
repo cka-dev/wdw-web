@@ -108,7 +108,6 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import net.winedownwednesday.web.vibrate
-import net.winedownwednesday.web.NanpVisualTransformation
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.MediaItem
 import net.winedownwednesday.web.data.MediaType
@@ -2005,11 +2004,9 @@ fun CompactScreenReservationFields(
         }
 
         item {
-            OutlinedTextField(
-                value = phoneNumber ?: "",
-                onValueChange = {
-                    onPhoneNumberChange(it)
-                },
+            WdwPhoneOutlinedTextField(
+                phone = phoneNumber ?: "",
+                onPhoneChange = { onPhoneNumberChange(it) },
                 label = { Text("Phone number", color = MaterialTheme.colorScheme.onSurface) },
                 isError = phoneError.isNotEmpty(),
                 supportingText = {
@@ -2017,8 +2014,6 @@ fun CompactScreenReservationFields(
                         Text(text = phoneError, color = MaterialTheme.colorScheme.error)
                     }
                 },
-                visualTransformation = NanpVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -2254,9 +2249,9 @@ fun NonCompactReservationFields(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
-                    value = phoneNumber ?: "",
-                    onValueChange = { onPhoneNumberChange(it) },
+                WdwPhoneOutlinedTextField(
+                    phone = phoneNumber ?: "",
+                    onPhoneChange = { onPhoneNumberChange(it) },
                     label = { Text("Phone Number", color = MaterialTheme.colorScheme.onSurface) },
                     isError = phoneError.isNotEmpty(),
                     supportingText = {
@@ -2264,8 +2259,6 @@ fun NonCompactReservationFields(
                             Text(phoneError, color = MaterialTheme.colorScheme.error)
                         }
                     },
-                    visualTransformation = NanpVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -3,18 +3,28 @@ package net.winedownwednesday.web.composables
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun WDWSearchBar(
@@ -23,15 +33,40 @@ fun WDWSearchBar(
     searchText: String,
     modifier: Modifier = Modifier
 ) {
-    val focusRequester = remember { FocusRequester() }
+    val state = rememberTextFieldState(initialText = query)
+
+    LaunchedEffect(query) {
+        if (state.text.toString() != query) {
+            state.setTextAndPlaceCursorAtEnd(query)
+        }
+    }
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }
+            .distinctUntilChanged()
+            .collect { current ->
+                if (current != query) {
+                    onQueryChange(current)
+                }
+            }
+    }
 
     OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = Modifier
+        state = state,
+        modifier = modifier
             .padding(16.dp)
             .fillMaxWidth()
-            .focusRequester(focusRequester),
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown &&
+                    event.key == Key.Escape &&
+                    state.text.isNotEmpty()
+                ) {
+                    state.clearText()
+                    true
+                } else {
+                    false
+                }
+            },
         placeholder = { Text(text = searchText) },
         leadingIcon = {
             Icon(
@@ -39,13 +74,19 @@ fun WDWSearchBar(
                 contentDescription = "Search Icon"
             )
         },
-        singleLine = true,
+        trailingIcon = if (state.text.isNotEmpty()) {
+            {
+                IconButton(onClick = { state.clearText() }) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear search"
+                    )
+                }
+            }
+        } else {
+            null
+        },
+        lineLimits = TextFieldLineLimits.SingleLine,
         shape = RoundedCornerShape(24.dp),
     )
-
-    LaunchedEffect(query) {
-        if (query.isNotEmpty()) {
-            focusRequester.requestFocus()
-        }
-    }
 }

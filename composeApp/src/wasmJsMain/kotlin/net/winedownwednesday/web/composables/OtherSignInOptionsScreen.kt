@@ -10,6 +10,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,7 +37,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
@@ -45,8 +49,8 @@ fun OtherSignInOptionsScreen(
     onLoginSuccess: () -> Unit
 ) {
     var isSignUp by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
+    val confirmPasswordState = rememberTextFieldState()
     var passwordMismatchError by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var resetEmail by remember { mutableStateOf("") }
@@ -55,6 +59,22 @@ fun OtherSignInOptionsScreen(
     var resetError by remember { mutableStateOf<String?>(null) }
 
     val email by viewModel.email.collectAsStateWithLifecycle()
+    val emailState = rememberTextFieldState(initialText = email)
+    LaunchedEffect(email) {
+        if (emailState.text.toString() != email) {
+            emailState.setTextAndPlaceCursorAtEnd(email)
+        }
+    }
+    LaunchedEffect(emailState) {
+        snapshotFlow { emailState.text.toString() }
+            .distinctUntilChanged()
+            .collect { current ->
+                if (current != email) viewModel.setEmail(current)
+            }
+    }
+
+    val password = passwordState.text.toString()
+    val confirmPassword = confirmPasswordState.text.toString()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isLoading = uiState is LoginUIState.Loading
 
@@ -85,64 +105,47 @@ fun OtherSignInOptionsScreen(
             style = MaterialTheme.typography.headlineSmall
         )
 
+        val fieldColors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Color(0xFF800020),
+            unfocusedBorderColor = Color.LightGray,
+            focusedLabelColor = Color(0xFF800020),
+            cursorColor = Color.White,
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            focusedTrailingIconColor = Color.LightGray,
+            unfocusedTrailingIconColor = Color.LightGray,
+        )
+
         OutlinedTextField(
-            value = email,
-            onValueChange = { viewModel.setEmail(it) },
+            state = emailState,
             label = { Text("Email") },
-            singleLine = true,
+            lineLimits = TextFieldLineLimits.SingleLine,
             enabled = !isLoading,
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Next
             ),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFF800020),
-                unfocusedBorderColor = Color.LightGray,
-                focusedLabelColor = Color(0xFF800020),
-                cursorColor = Color.White
-            )
+            colors = fieldColors,
         )
 
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
+        WdwSecurePasswordField(
+            state = passwordState,
             label = { Text("Password") },
-            singleLine = true,
             enabled = !isLoading,
+            imeAction = if (isSignUp) ImeAction.Next else ImeAction.Done,
+            colors = fieldColors,
             modifier = Modifier.fillMaxWidth(),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = if (isSignUp) ImeAction.Next else ImeAction.Done
-            ),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFF800020),
-                unfocusedBorderColor = Color.LightGray,
-                focusedLabelColor = Color(0xFF800020),
-                cursorColor = Color.White
-            )
         )
 
         if (isSignUp) {
-            OutlinedTextField(
-                value = confirmPassword,
-                onValueChange = { confirmPassword = it },
+            WdwSecurePasswordField(
+                state = confirmPasswordState,
                 label = { Text("Confirm Password") },
-                singleLine = true,
                 enabled = !isLoading,
+                imeAction = ImeAction.Done,
+                colors = fieldColors,
                 modifier = Modifier.fillMaxWidth(),
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done
-                ),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF800020),
-                    unfocusedBorderColor = Color.LightGray,
-                    focusedLabelColor = Color(0xFF800020),
-                    cursorColor = Color.White
-                )
             )
         }
 

@@ -13,6 +13,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -55,6 +60,19 @@ fun LoginScreen(
     viewModel: AuthPageViewModel
 ) {
     val email by viewModel.email.collectAsStateWithLifecycle()
+    val emailState = rememberTextFieldState(initialText = email)
+    LaunchedEffect(email) {
+        if (emailState.text.toString() != email) {
+            emailState.setTextAndPlaceCursorAtEnd(email)
+        }
+    }
+    LaunchedEffect(emailState) {
+        snapshotFlow { emailState.text.toString() }
+            .distinctUntilChanged()
+            .collect { current ->
+                if (current != email) viewModel.setEmail(current)
+            }
+    }
     var isRegistering by remember { mutableStateOf(false) }
     var isShowingOtherOptions by remember { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -153,10 +171,9 @@ fun LoginScreen(
                                 val isLoading = uiState is LoginUIState.Loading
 
                                 OutlinedTextField(
-                                    value = email,
-                                    onValueChange = { viewModel.setEmail(it) },
+                                    state = emailState,
                                     label = { Text("Email") },
-                                    singleLine = true,
+                                    lineLimits = TextFieldLineLimits.SingleLine,
                                     enabled = !isLoading,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -165,10 +182,11 @@ fun LoginScreen(
                                                 return@onKeyEvent false
                                             }
                                             return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
+                                                val currentEmail = emailState.text.toString()
                                                 if (isRegistering) {
-                                                    viewModel.registerPasskeyV2(email = email)
+                                                    viewModel.registerPasskeyV2(email = currentEmail)
                                                 } else {
-                                                    viewModel.authenticateWithPasskeyV2(email = email)
+                                                    viewModel.authenticateWithPasskeyV2(email = currentEmail)
                                                 }
                                                 true
                                             } else {

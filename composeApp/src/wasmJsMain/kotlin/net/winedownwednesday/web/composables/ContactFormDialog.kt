@@ -14,6 +14,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -270,14 +276,30 @@ private fun ContactField(
     onValueChange: (String) -> Unit,
     minLines: Int = 1,
 ) {
+    val state = rememberTextFieldState(initialText = value)
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) {
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }
+            .distinctUntilChanged()
+            .collect { current ->
+                if (current != value) onValueChange(current)
+            }
+    }
+
     Column {
         OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
+            state = state,
             label = { Text(label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), fontSize = 12.sp) },
             isError = error.isNotEmpty(),
-            minLines = minLines,
-            maxLines = if (minLines > 1) 8 else 1,
+            lineLimits = if (minLines > 1) {
+                TextFieldLineLimits.MultiLine(minHeightInLines = minLines, maxHeightInLines = 8)
+            } else {
+                TextFieldLineLimits.SingleLine
+            },
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(8.dp),
             colors = OutlinedTextFieldDefaults.colors(

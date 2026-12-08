@@ -1,6 +1,6 @@
 package net.winedownwednesday.web
 
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.text.input.TextFieldState
 import kotlinx.datetime.LocalDate
 import net.winedownwednesday.web.composables.CalendarUtils
 import net.winedownwednesday.web.composables.carouselEffectiveIndex
@@ -15,89 +15,55 @@ import kotlin.test.assertTrue
 
 class UtilsAndMathTest {
 
-    // ── NanpVisualTransformation ─────────────────────────────────────────
+    // ── NANP Input / Output Transformations & formatPhoneNumber ──────────
 
     @Test
-    fun nanpTransformationFormatsAndMapsOffsetsSafelyAcrossInputs() {
-        val transformation = NanpVisualTransformation()
+    fun nanpTransformationsStripNonDigitsCapAt10AndFormatSafely() {
         val cases = listOf(
-            "" to "",
-            "4" to "(4",
-            "404" to "(404",
-            "4045" to "(404) 5",
-            "404555" to "(404) 555",
-            "4045551" to "(404) 555-1",
-            "4045551234" to "(404) 555-1234",
-            "40455512349999" to "(404) 555-1234",
-            "(404) 555-1234" to "(404) 555-1234",
-            "abc---@#%" to "",
-            "a4b0c4d5e5f5g1h2i3j4" to "(404) 555-1234"
+            "" to ("" to ""),
+            "4" to ("4" to "(4"),
+            "404" to ("404" to "(404"),
+            "4045" to ("4045" to "(404) 5"),
+            "404555" to ("404555" to "(404) 555"),
+            "4045551" to ("4045551" to "(404) 555-1"),
+            "4045551234" to ("4045551234" to "(404) 555-1234"),
+            "40455512349999" to ("4045551234" to "(404) 555-1234"),
+            "(404) 555-1234" to ("4045551234" to "(404) 555-1234"),
+            "abc---@#%" to ("" to ""),
+            "a4b0c4d5e5f5g1h2i3j4" to ("4045551234" to "(404) 555-1234")
         )
 
-        for ((raw, expectedFormatted) in cases) {
-            val transformed = transformation.filter(AnnotatedString(raw))
-            assertEquals(expectedFormatted, transformed.text.text, "Formatted mismatch for '$raw'")
+        for ((raw, expected) in cases) {
+            val (expectedDigits, expectedFormatted) = expected
+            assertEquals(expectedFormatted, formatPhoneNumber(raw), "formatPhoneNumber mismatch for '$raw'")
 
-            val mapping = transformed.offsetMapping
-            var prevT = 0
-            for (origOffset in 0..raw.length) {
-                val t = mapping.originalToTransformed(origOffset)
-                assertTrue(
-                    t in 0..expectedFormatted.length,
-                    "originalToTransformed($origOffset)=$t out of 0..${expectedFormatted.length} for '$raw'"
-                )
-                assertTrue(
-                    t >= prevT,
-                    "originalToTransformed not monotonic at $origOffset for '$raw'"
-                )
-                prevT = t
+            val inputState = TextFieldState(raw)
+            inputState.edit {
+                with(NanpInputTransformation) { transformInput() }
             }
+            assertEquals(expectedDigits, inputState.text.toString(), "NanpInputTransformation mismatch for '$raw'")
 
-            var prevO = 0
-            for (transOffset in 0..expectedFormatted.length) {
-                val o = mapping.transformedToOriginal(transOffset)
-                assertTrue(
-                    o in 0..raw.length,
-                    "transformedToOriginal($transOffset)=$o out of 0..${raw.length} for '$raw'"
-                )
-                assertTrue(
-                    o >= prevO,
-                    "transformedToOriginal not monotonic at $transOffset for '$raw'"
-                )
-                prevO = o
+            val outputState = TextFieldState(raw)
+            outputState.edit {
+                with(NanpOutputTransformation) { transformOutput() }
             }
+            assertEquals(expectedFormatted, outputState.text.toString(), "NanpOutputTransformation mismatch for '$raw'")
         }
     }
 
     @Test
-    fun nanpTransformationExactCursorMappingForFullAndPastedNumbers() {
-        val transformation = NanpVisualTransformation()
+    fun nanpOutputTransformationHandlesIdempotentFormattedAndPastedInputs() {
+        val alreadyFormatted = TextFieldState("(404) 555-1234")
+        alreadyFormatted.edit {
+            with(NanpOutputTransformation) { transformOutput() }
+        }
+        assertEquals("(404) 555-1234", alreadyFormatted.text.toString())
 
-        val full = transformation.filter(AnnotatedString("4045551234"))
-        assertEquals("(404) 555-1234", full.text.text)
-        assertEquals(0, full.offsetMapping.originalToTransformed(0))
-        assertEquals(4, full.offsetMapping.originalToTransformed(3))
-        assertEquals(9, full.offsetMapping.originalToTransformed(6))
-        assertEquals(14, full.offsetMapping.originalToTransformed(10))
-        assertEquals(0, full.offsetMapping.transformedToOriginal(0))
-        assertEquals(0, full.offsetMapping.transformedToOriginal(1))
-        assertEquals(3, full.offsetMapping.transformedToOriginal(4))
-        assertEquals(3, full.offsetMapping.transformedToOriginal(5))
-        assertEquals(6, full.offsetMapping.transformedToOriginal(9))
-        assertEquals(6, full.offsetMapping.transformedToOriginal(10))
-        assertEquals(10, full.offsetMapping.transformedToOriginal(14))
-
-        // Out-of-bounds offsets clamp safely instead of throwing
-        assertEquals(0, full.offsetMapping.originalToTransformed(-5))
-        assertEquals(14, full.offsetMapping.originalToTransformed(99))
-        assertEquals(0, full.offsetMapping.transformedToOriginal(-5))
-        assertEquals(10, full.offsetMapping.transformedToOriginal(99))
-
-        // Pasted formatted input maps back into valid original string indices
-        val pasted = transformation.filter(AnnotatedString("(404) 555-1234"))
-        assertEquals("(404) 555-1234", pasted.text.text)
-        assertEquals(14, pasted.offsetMapping.originalToTransformed(14))
-        assertEquals(14, pasted.offsetMapping.transformedToOriginal(14))
+        val partial = TextFieldState("404555")
+        partial.edit {
+            with(NanpOutputTransformation) { transformOutput() }
+        }
+        assertEquals("(404) 555", partial.text.toString())
     }
 
     // ── CalendarUtils & EventDateUtils ───────────────────────────────────

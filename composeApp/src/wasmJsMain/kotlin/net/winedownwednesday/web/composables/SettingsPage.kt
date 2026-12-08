@@ -60,7 +60,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
@@ -1009,9 +1010,12 @@ private fun LinkPasswordDialog(
     onLinkPassword: (String, (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
+    val confirmPasswordState = rememberTextFieldState()
     var isLinking by remember { mutableStateOf(false) }
+
+    val password = passwordState.text.toString()
+    val confirmPassword = confirmPasswordState.text.toString()
 
     AlertDialog(
         onDismissRequest = { if (!isLinking) onDismiss() },
@@ -1019,20 +1023,18 @@ private fun LinkPasswordDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Set a password for your account to use as an alternative login method.")
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
+                WdwSecurePasswordField(
+                    state = passwordState,
                     label = { Text("Password") },
-                    visualTransformation = PasswordVisualTransformation(),
                     enabled = !isLinking,
+                    imeAction = ImeAction.Next,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = confirmPassword,
-                    onValueChange = { confirmPassword = it },
+                WdwSecurePasswordField(
+                    state = confirmPasswordState,
                     label = { Text("Confirm Password") },
-                    visualTransformation = PasswordVisualTransformation(),
                     enabled = !isLinking,
+                    imeAction = ImeAction.Done,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1075,11 +1077,21 @@ private fun ChangePasswordDialog(
     onChangePassword: (String, String, (Boolean, String?) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var currentPassword by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var confirmNewPassword by remember { mutableStateOf("") }
+    val currentPasswordState = rememberTextFieldState()
+    val newPasswordState = rememberTextFieldState()
+    val confirmNewPasswordState = rememberTextFieldState()
     var isChanging by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    val currentPassword = currentPasswordState.text.toString()
+    val newPassword = newPasswordState.text.toString()
+    val confirmNewPassword = confirmNewPasswordState.text.toString()
+
+    LaunchedEffect(currentPassword, newPassword, confirmNewPassword) {
+        if (errorMessage != null) {
+            errorMessage = null
+        }
+    }
 
     val passwordsMismatch = confirmNewPassword.isNotEmpty() && newPassword != confirmNewPassword
     val passwordTooShort = newPassword.isNotEmpty() && newPassword.length < 6
@@ -1107,45 +1119,33 @@ private fun ChangePasswordDialog(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
-                OutlinedTextField(
-                    value = currentPassword,
-                    onValueChange = {
-                        currentPassword = it
-                        errorMessage = null
-                    },
+                WdwSecurePasswordField(
+                    state = currentPasswordState,
                     label = { Text("Current Password") },
-                    visualTransformation = PasswordVisualTransformation(),
                     enabled = !isChanging,
+                    imeAction = ImeAction.Next,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = newPassword,
-                    onValueChange = {
-                        newPassword = it
-                        errorMessage = null
-                    },
+                WdwSecurePasswordField(
+                    state = newPasswordState,
                     label = { Text("New Password") },
-                    visualTransformation = PasswordVisualTransformation(),
                     isError = passwordTooShort,
                     supportingText = if (passwordTooShort) {
                         { Text("Must be at least 6 characters", color = Color(0xFFFF5252)) }
                     } else null,
                     enabled = !isChanging,
+                    imeAction = ImeAction.Next,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = confirmNewPassword,
-                    onValueChange = {
-                        confirmNewPassword = it
-                        errorMessage = null
-                    },
+                WdwSecurePasswordField(
+                    state = confirmNewPasswordState,
                     label = { Text("Confirm New Password") },
-                    visualTransformation = PasswordVisualTransformation(),
                     isError = passwordsMismatch,
                     supportingText = if (passwordsMismatch) {
                         { Text("Passwords do not match", color = Color(0xFFFF5252)) }
                     } else null,
                     enabled = !isChanging,
+                    imeAction = ImeAction.Done,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

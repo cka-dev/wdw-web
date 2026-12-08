@@ -35,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,7 +58,6 @@ import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,7 +69,6 @@ import kotlinx.coroutines.launch
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
-import net.winedownwednesday.web.NanpVisualTransformation
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.formatPhoneNumber
@@ -696,20 +695,15 @@ fun ProfileEditSection(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
-                value = phone,
-                onValueChange = {
-                    val stripped = numericRegex.replace(it, "")
-                    phone = stripped.take(10)
-                },
+            WdwPhoneOutlinedTextField(
+                phone = phone,
+                onPhoneChange = { phone = it },
                 label = { Text("Phone *", color = Color.White) },
                 isError = phone.isBlank(),
-                visualTransformation = NanpVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                colors = TextFieldDefaults.colors(
+                colors = OutlinedTextFieldDefaults.colors(
                     cursorColor = Color(0xFFFF7F33),
                     unfocusedContainerColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent
+                    focusedContainerColor = Color.Transparent,
                 )
             )
 

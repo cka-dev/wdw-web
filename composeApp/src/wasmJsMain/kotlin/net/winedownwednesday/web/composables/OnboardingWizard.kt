@@ -28,6 +28,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
@@ -47,7 +48,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import net.winedownwednesday.web.NanpVisualTransformation
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 
@@ -378,24 +378,18 @@ fun OnboardingWizard(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            OutlinedTextField(
-                                value = phone,
-                                onValueChange = { 
-                                    val stripped = numericRegex.replace(it, "")
-                                    phone = stripped.take(10)
-                                },
+                            WdwPhoneOutlinedTextField(
+                                phone = phone,
+                                onPhoneChange = { phone = it },
                                 label = { Text("Phone Number *", color = Color.White) },
-                                visualTransformation = NanpVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color(0xFFFF7F33),
-                                    unfocusedIndicatorColor = Color(0xFF555555)
+                                    focusedBorderColor = Color(0xFFFF7F33),
+                                    unfocusedBorderColor = Color(0xFF555555),
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
                             )
                         }
                         

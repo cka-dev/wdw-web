@@ -45,6 +45,8 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -150,6 +152,35 @@ import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
 import org.koin.compose.koinInject
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun Modifier.appendVinoRewriteMenu(
+    enabled: Boolean,
+    getText: () -> String,
+    onRewrite: (instruction: String) -> Unit,
+): Modifier = appendTextContextMenuComponents {
+    if (enabled) {
+        separator()
+        item(
+            key = "wdw_vino_improve",
+            label = "✨ Improve with Vino",
+        ) {
+            if (getText().length >= 10) {
+                onRewrite("improve")
+            }
+            close()
+        }
+        item(
+            key = "wdw_vino_wine_flair",
+            label = "🍷 Add Wine Flair",
+        ) {
+            if (getText().length >= 10) {
+                onRewrite("wine_flair")
+            }
+            close()
+        }
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 private fun extractDragDataTransfer(event: DragAndDropEvent): org.w3c.dom.DataTransfer? =
@@ -4241,6 +4272,9 @@ fun MessageInput(
                     )
                 }
 
+                val aiForContextMenu = LocalAi.current
+                val currentComposerText by rememberUpdatedState(textFieldValue.text)
+
                 TextField(
                     value = textFieldValue,
                     onValueChange = { newValue ->
@@ -4257,6 +4291,21 @@ fun MessageInput(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .appendVinoRewriteMenu(
+                            enabled = currentComposerText.length >= 10 && !isEditing,
+                            getText = { currentComposerText },
+                            onRewrite = { instruction ->
+                                aiForContextMenu.onRewriteMessage(
+                                    currentComposerText,
+                                    instruction,
+                                ) { result ->
+                                    textFieldValue = TextFieldValue(
+                                        text = result,
+                                        selection = TextRange(result.length),
+                                    )
+                                }
+                            },
+                        )
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) {
                                 return@onPreviewKeyEvent false
