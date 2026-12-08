@@ -10,7 +10,6 @@ kotlinx-serialization = "1.13.0"
 kotlinx-datetime = "0.8.0"
 kotlinx-browser = "0.5.0"
 markdown = "0.46.0"
-kodein-emoji = "2.5.0"
 filekit = "0.8.8"
 material-icons = "1.7.3"
 
@@ -60,9 +59,6 @@ filekit-compose = { module = "io.github.vinceglb:filekit-compose", version.ref =
 
 # Kotlin Test
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
-
-# Emoji
-kodein-emoji-compose-m3 = { module = "org.kodein.emoji:emoji-compose-m3", version.ref = "kodein-emoji" }
 
 [plugins]
 composeMultiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }

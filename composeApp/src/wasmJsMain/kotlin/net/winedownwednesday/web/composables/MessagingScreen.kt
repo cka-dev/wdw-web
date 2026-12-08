@@ -146,8 +146,6 @@ import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.clearDragDropCallbacksSafe
 import net.winedownwednesday.web.setupDragDropSafe
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
-import net.winedownwednesday.web.ensureEmojiServiceInitialized
-import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
 
 data class ChatAttachment(
@@ -264,7 +262,6 @@ fun MessagingScreen(
     onNavigateToEvents: (eventName: String) -> Unit = {},
     onNavigateToWines: (wineName: String) -> Unit = {}
 ) {
-    remember { ensureEmojiServiceInitialized() }
     // ── Onboarding enforcement gate ──
     val flags = LocalFeatureFlags.current
     if (flags.onboardingEnforcement) {
@@ -1195,7 +1192,7 @@ fun ChannelSidebar(
                                                 onError = { avatarFailed = true }
                                             )
                                         } else {
-                                            TextWithNotoImageEmoji(
+                                            Text(
                                                 "✨",
                                                 fontSize = 20.sp
                                             )
@@ -1216,7 +1213,7 @@ fun ChannelSidebar(
                                             fontSize = 11.sp
                                         )
                                     }
-                                    TextWithNotoImageEmoji(
+                                    Text(
                                         "🤖",
                                         fontSize = 14.sp
                                     )
@@ -1687,7 +1684,7 @@ fun ChatArea(
                             onRefreshChannelMembers()
                         }
                     }) {
-                        TextWithNotoImageEmoji(
+                        Text(
                             "\u2139\uFE0F",
                             fontSize = 18.sp,
                             color = if (isChannelInfoOpen) WdwOrange else MaterialTheme.colorScheme.onSurface
@@ -1812,7 +1809,7 @@ fun ChatArea(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         "\uD83D\uDCCE",
                         fontSize = 40.sp
                     )
@@ -2089,7 +2086,7 @@ private fun CatchUpBannerHost(modifier: Modifier = Modifier) {
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         ) {
-                            TextWithNotoImageEmoji("✨", fontSize = 14.sp)
+                            Text("✨", fontSize = 14.sp)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "What did I miss? (${currentCatchUp.count} new)",
@@ -2140,7 +2137,7 @@ private fun CatchUpBannerHost(modifier: Modifier = Modifier) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                TextWithNotoImageEmoji(
+                                Text(
                                     "✨ Catch-Up Summary",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
@@ -2161,27 +2158,27 @@ private fun CatchUpBannerHost(modifier: Modifier = Modifier) {
                             val s = currentCatchUp.summary
                             if (s.key_topics.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
-                                TextWithNotoImageEmoji("📋 Key Topics", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("📋 Key Topics", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 s.key_topics.forEach { Text("  • $it", fontSize = 13.sp) }
                             }
                             if (s.decisions.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
-                                TextWithNotoImageEmoji("✅ Decisions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("✅ Decisions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 s.decisions.forEach { Text("  • $it", fontSize = 13.sp) }
                             }
                             if (s.mentions_of_you.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
-                                TextWithNotoImageEmoji("📌 Your Mentions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("📌 Your Mentions", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 s.mentions_of_you.forEach { Text("  • $it", fontSize = 13.sp) }
                             }
                             if (s.action_items.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
-                                TextWithNotoImageEmoji("🎯 Action Items", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("🎯 Action Items", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 s.action_items.forEach { Text("  • $it", fontSize = 13.sp) }
                             }
                             if (s.vibe.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
-                                TextWithNotoImageEmoji(
+                                Text(
                                     "🍷 Vibe: ${s.vibe}",
                                     fontSize = 13.sp,
                                     fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
@@ -2563,7 +2560,7 @@ fun MessageBubble(
                         }
                         if (message.pinned) {
                             Spacer(Modifier.width(4.dp))
-                            TextWithNotoImageEmoji(
+                            Text(
                                 "\uD83D\uDCCC",
                                 fontSize = 10.sp
                             )
@@ -2579,7 +2576,7 @@ fun MessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(end = 4.dp, bottom = 2.dp)
                     ) {
-                        TextWithNotoImageEmoji(
+                        Text(
                             "\uD83D\uDCCC",
                             fontSize = 10.sp
                         )
@@ -2866,7 +2863,7 @@ fun MessageBubble(
                                             fontSize = 14.sp
                                         )
                                     } else if (message.text.isNotEmpty() && !isMediaOnlyMessage) {
-                                        TextWithNotoImageEmoji(
+                                        Text(
                                             text = message.text,
                                             color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f, fill = false)
@@ -2932,7 +2929,7 @@ fun MessageBubble(
                                                     horizontalArrangement = Arrangement
                                                         .spacedBy(2.dp)
                                                 ) {
-                                                    TextWithNotoImageEmoji(
+                                                    Text(
                                                         emoji,
                                                         fontSize = 12.sp
                                                     )
@@ -3026,7 +3023,7 @@ fun MessageBubble(
                                 .clickable { onReply() }
                                 .padding(horizontal = 4.dp)
                         )
-                        TextWithNotoImageEmoji(
+                        Text(
                             "\uD83D\uDE00",
                             fontSize = 14.sp,
                             modifier = Modifier
@@ -3044,7 +3041,7 @@ fun MessageBubble(
                     }
                     if (isMe && !message.isDeleted) {
                         Spacer(Modifier.width(8.dp))
-                        TextWithNotoImageEmoji(
+                        Text(
                             "✏️",
                             fontSize = 14.sp,
                             modifier = Modifier
@@ -3080,7 +3077,7 @@ fun MessageBubble(
                     // Pin / Unpin button
                     if (!message.isDeleted) {
                         Spacer(Modifier.width(8.dp))
-                        TextWithNotoImageEmoji(
+                        Text(
                             "\uD83D\uDCCC",
                             color = if (message.pinned) WdwOrange else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontSize = 14.sp,
@@ -3098,7 +3095,7 @@ fun MessageBubble(
                     // Forward button
                     if (!message.isDeleted) {
                         Spacer(Modifier.width(8.dp))
-                        TextWithNotoImageEmoji(
+                        Text(
                             "\u21AA\uFE0F",
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontSize = 14.sp,
@@ -3752,7 +3749,7 @@ private fun ReactionPicker(onSelect: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     shape = RoundedCornerShape(8.dp)
                 ) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         def.emoji,
                         fontSize = 22.sp,
                         modifier = Modifier.padding(6.dp)
@@ -3886,7 +3883,7 @@ fun MessageInput(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextWithNotoImageEmoji(
+                            Text(
                                 "✏️",
                                 fontSize = 12.sp
                             )
@@ -4088,12 +4085,12 @@ fun MessageInput(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (entry.isAll) {
-                                    TextWithNotoImageEmoji(
+                                    Text(
                                         "\uD83D\uDCE2",
                                         fontSize = 20.sp
                                     )
                                 } else if (entry.isBot) {
-                                    TextWithNotoImageEmoji(
+                                    Text(
                                         "\uD83E\uDD16",
                                         fontSize = 20.sp
                                     )
@@ -4281,7 +4278,7 @@ fun MessageInput(
                         role = Role.Button
                     }
                 ) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         "😊",
                         fontSize = 20.sp
                     )
@@ -4337,7 +4334,7 @@ fun MessageInput(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Preview: ", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), fontSize = 11.sp)
-                    TextWithNotoImageEmoji(
+                    Text(
                         textFieldValue.text,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                         fontSize = 13.sp,
@@ -4607,7 +4604,7 @@ private fun SmartRepliesBarHost(isEditing: Boolean) {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        TextWithNotoImageEmoji("✨", fontSize = 12.sp)
+                        Text("✨", fontSize = 12.sp)
                         Spacer(Modifier.width(4.dp))
                         Text(
                             reply,
@@ -4713,7 +4710,7 @@ private fun AiRewriteButtonHost(
                             color = Color(0xFF9C6ADE)
                         )
                     } else {
-                        TextWithNotoImageEmoji("✨", fontSize = 14.sp)
+                        Text("✨", fontSize = 14.sp)
                     }
                     Spacer(Modifier.width(4.dp))
                     Text(
@@ -4895,7 +4892,7 @@ private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
                                     modifier = Modifier.weight(1f).height(36.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        TextWithNotoImageEmoji(displayEmoji, fontSize = 20.sp)
+                                        Text(displayEmoji, fontSize = 20.sp)
                                     }
                                 }
                             }
@@ -5023,7 +5020,7 @@ fun FileAttachmentCard(attachment: ChatAttachment, modifier: Modifier = Modifier
                         .background(accentColor.copy(alpha = 0.1f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         "\u2B07\uFE0F",
                         fontSize = 14.sp
                     )
@@ -5138,7 +5135,7 @@ fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            TextWithNotoImageEmoji(
+                            Text(
                                 "\uD83D\uDD17",
                                 fontSize = 10.sp
                             )
@@ -5630,7 +5627,7 @@ fun ThreadPanel(
                                             fontSize = 13.sp
                                         )
                                     } else if (reply.text.isNotEmpty()) {
-                                        TextWithNotoImageEmoji(
+                                        Text(
                                             text = reply.text,
                                             color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
                                             fontSize = 13.sp
@@ -6107,7 +6104,7 @@ fun UserProfilePopover(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            TextWithNotoImageEmoji("\uD83D\uDCBC", fontSize = 12.sp)
+                            Text("\uD83D\uDCBC", fontSize = 12.sp)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (member.company.isNotEmpty())
@@ -6127,7 +6124,7 @@ fun UserProfilePopover(
                             verticalAlignment = Alignment.Top,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            TextWithNotoImageEmoji("\u2B50", fontSize = 12.sp)
+                            Text("\u2B50", fontSize = 12.sp)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = member.interests.take(3).joinToString(", "),
@@ -6145,7 +6142,7 @@ fun UserProfilePopover(
                             verticalAlignment = Alignment.Top,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            TextWithNotoImageEmoji("\uD83C\uDF77", fontSize = 12.sp)
+                            Text("\uD83C\uDF77", fontSize = 12.sp)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = member.favoriteWines.take(3).joinToString(", "),

@@ -25,12 +25,16 @@ try {
 const APP_VERSION = '__APP_VERSION__';
 const STATIC_CACHE = 'wdw-static-v' + APP_VERSION;
 const IMAGE_CACHE = 'wdw-images-v1';
+const FONT_CACHE = 'wdw-fonts-v1';
 const MAX_IMAGE_ENTRIES = 180;
+const MAX_FONT_ENTRIES = 40;
 const NAV_TIMEOUT_MS = 3000;
 const COMPOSE_APP_URL = '/composeApp.js?v=' + APP_VERSION;
 
 const FIREBASE_SDK_ORIGIN = 'https://www.gstatic.com';
 const FIREBASE_SDK_PREFIX = '/firebasejs/11.2.0/';
+const FONT_FALLBACK_ORIGIN = 'https://fonts.gstatic.com';
+const FONT_FALLBACK_PREFIX = '/s/';
 
 const APP_SHELL_URLS = [
   '/',
@@ -79,6 +83,14 @@ function isPinnedFirebaseSdk(url) {
     url.origin === FIREBASE_SDK_ORIGIN &&
     url.pathname.startsWith(FIREBASE_SDK_PREFIX) &&
     url.pathname.endsWith('.js')
+  );
+}
+
+function isGoogleFallbackFont(url) {
+  return (
+    url.origin === FONT_FALLBACK_ORIGIN &&
+    url.pathname.startsWith(FONT_FALLBACK_PREFIX) &&
+    /\.(ttf|otf|woff|woff2)$/i.test(url.pathname)
   );
 }
 
@@ -364,6 +376,28 @@ self.addEventListener('fetch', (event) => {
         if (isValidStaticResponse(url, networkResp)) {
           const respToCache = networkResp.clone();
           event.waitUntil(cache.put(request, respToCache).catch(() => {}));
+        }
+        return networkResp;
+      })()
+    );
+    return;
+  }
+
+  // 3b. CMP 1.12+ automatic Noto Color Emoji & international fallback fonts: CacheFirst + bounded trim
+  if (isGoogleFallbackFont(url)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(FONT_CACHE);
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const networkResp = await fetch(request);
+        if (isValidStaticResponse(url, networkResp)) {
+          const respToCache = networkResp.clone();
+          event.waitUntil(
+            cache.put(request, respToCache)
+              .then(() => trimCache(FONT_CACHE, MAX_FONT_ENTRIES))
+              .catch(() => {})
+          );
         }
         return networkResp;
       })()

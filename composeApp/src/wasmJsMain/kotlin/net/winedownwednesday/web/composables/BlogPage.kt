@@ -55,8 +55,6 @@ import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ContentBlock
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
-import net.winedownwednesday.web.ensureEmojiServiceInitialized
-import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import org.koin.compose.koinInject
 
 private val MARKDOWN_SUMMARY_STRIP_REGEX = Regex("""[*#_~`]""")
@@ -67,7 +65,6 @@ fun BlogPage(
     isLoggedIn: Boolean = false,
     viewModel: BlogPageViewModel = koinInject()
 ) {
-    remember { ensureEmojiServiceInitialized() }
     val blogPosts by viewModel.blogPosts.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
@@ -375,7 +372,7 @@ fun BlogPage(
                                                      showShimmerWhileLoading = false,
                                                  )
                                              }
-                                             TextWithNotoImageEmoji(
+                                             Text(
                                                  text = if (isSummarizing) "Summarizing…"
                                                         else if (showTldr) "TL;DR ▲"
                                                         else "✨ TL;DR",

@@ -73,9 +73,6 @@ kotlin {
             implementation(libs.filekit.core)
             implementation(libs.filekit.compose)
 
-            // Emoji support (Noto images for Wasm)
-            implementation(libs.kodein.emoji.compose.m3)
-
             // Material Icons Core (non-core icons live in ui/icons/WdwIcons.kt)
             implementation(libs.compose.material.icons.core)
         }

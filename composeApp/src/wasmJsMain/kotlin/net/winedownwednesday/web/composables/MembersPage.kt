@@ -88,8 +88,6 @@ import net.winedownwednesday.web.viewmodels.MembersPageViewModel
 import net.winedownwednesday.web.viewmodels.matchesQuery
 import net.winedownwednesday.web.vibrate
 import org.koin.compose.koinInject
-import net.winedownwednesday.web.ensureEmojiServiceInitialized
-import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 
 // ---------------------------------------------------------------------------
 // MembersPage — adaptive list + detail
@@ -100,7 +98,6 @@ fun MembersPage(
     uiState: LoginUIState,
     userProfileData: UserProfileData?
 ) {
-    remember { ensureEmojiServiceInitialized() }
     val viewModel: MembersPageViewModel = koinInject()
     val memberSections by viewModel.allMemberSections.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
@@ -604,7 +601,7 @@ fun MemberCard(
                     shape = RoundedCornerShape(4.dp),
                     color = Color(0xFFFF7F33).copy(alpha = 0.15f),
                 ) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         text     = "🎖 Emeritus",
                         fontSize = 10.sp,
                         color    = Color(0xFFFF7F33),
@@ -685,7 +682,7 @@ private fun MemberDetailPane(
                         shape = RoundedCornerShape(6.dp),
                         color = Color(0xFFFF7F33).copy(alpha = 0.15f),
                     ) {
-                        TextWithNotoImageEmoji(
+                        Text(
                             text       = "🎖 Emeritus",
                             fontSize   = 12.sp,
                             color      = Color(0xFFFF7F33),

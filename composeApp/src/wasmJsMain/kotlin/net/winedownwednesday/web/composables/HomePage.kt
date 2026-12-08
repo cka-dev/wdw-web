@@ -68,7 +68,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.kodein.emoji.compose.m3.TextWithNotoImageEmoji
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil3.size.Scale
@@ -79,7 +78,6 @@ import kotlinx.datetime.toLocalDateTime
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
-import net.winedownwednesday.web.ensureEmojiServiceInitialized
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.viewmodels.HomePageViewModel
@@ -1257,7 +1255,6 @@ private fun MemberDetailsDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    remember { ensureEmojiServiceInitialized() }
     Dialog(onDismissRequest = onDismiss) {
         Card(
             modifier = Modifier
@@ -1310,21 +1307,21 @@ private fun MemberDetailsDialog(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 if (member.profession.isNotBlank()) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         text = "💼 ${member.profession}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (!member.company.isNullOrBlank()) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         text = "🏢 ${member.company}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (member.birthday.isNotBlank()) {
-                    TextWithNotoImageEmoji(
+                    Text(
                         text = "🎂 ${formatBirthdayDisplay(member.birthday)}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
