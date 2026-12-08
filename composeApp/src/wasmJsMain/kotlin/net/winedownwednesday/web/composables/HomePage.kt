@@ -183,86 +183,62 @@ fun HomePage(
                     viewModel.hasPlayedHeroIntro = true
                 }
                 val playfair = displayFontFamily()
-                val isDark = LocalIsDarkTheme.current
-                val heroShape = RoundedCornerShape(24.dp)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp)
-                        .wdwGlowShadow(
-                            shape = heroShape,
-                            color = if (isDark) WdwBurgundy else ChampagneDark,
-                            radius = 24.dp,
-                            alpha = if (isDark) 0.34f else 0.22f,
-                        )
-                        .clip(heroShape)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    WdwAmbientHeroBackdrop(
-                        isDark = isDark,
-                        modifier = Modifier.matchParentSize(),
+                    Text(
+                        text = displayedTitle,
+                        fontSize = 30.sp,
+                        lineHeight = 1.22.em,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 20.sp,
+                            maxFontSize = 34.sp,
+                        ),
+                        maxLines = if (sizeInfo.widthClass == WidthClass.Compact) 3 else 2,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        fontFamily = playfair,
+                        textAlign = TextAlign.Center,
+                        minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.semantics { heading() }
                     )
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = if (sizeInfo.widthClass == WidthClass.Compact) 20.dp else 36.dp,
-                                vertical = if (sizeInfo.widthClass == WidthClass.Compact) 24.dp else 32.dp,
-                            )
-                    ) {
-                        Text(
-                            text = displayedTitle,
-                            fontSize = 30.sp,
-                            lineHeight = 1.22.em,
-                            autoSize = TextAutoSize.StepBased(
-                                minFontSize = 20.sp,
-                                maxFontSize = 34.sp,
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Connecting wine enthusiasts from around Atlanta and the world.",
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                        modifier = Modifier.graphicsLayer { alpha = subtitleAlpha }
+                    )
+                    if (!isLoggedIn) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = onJoinClick,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFF7F33)
                             ),
-                            maxLines = if (sizeInfo.widthClass == WidthClass.Compact) 3 else 2,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            fontFamily = playfair,
-                            textAlign = TextAlign.Center,
-                            minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.semantics { heading() }
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Connecting wine enthusiasts from around Atlanta and the world.",
-                            fontSize = 16.sp,
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
-                            modifier = Modifier.graphicsLayer { alpha = subtitleAlpha }
-                        )
-                        if (!isLoggedIn) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Button(
-                                onClick = onJoinClick,
-                                shape = RoundedCornerShape(50),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFFF7F33)
-                                ),
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                    horizontal = 20.dp, vertical = 8.dp
-                                )
-                            ) {
-                                Text(
-                                    text = "Become a Member  >>",
-                                    fontSize = 13.sp,
-                                    color = Color.White,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 20.dp, vertical = 8.dp
+                            )
+                        ) {
                             Text(
-                                text = "Already a member? Sign in",
+                                text = "Become a Member  >>",
                                 fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
-                                modifier = Modifier
-                                    .graphicsLayer { alpha = subtitleAlpha }
-                                    .clickable { onJoinClick() }
+                                color = Color.White,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                             )
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Already a member? Sign in",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .graphicsLayer { alpha = subtitleAlpha }
+                                .clickable { onJoinClick() }
+                        )
                     }
                 }
             }
