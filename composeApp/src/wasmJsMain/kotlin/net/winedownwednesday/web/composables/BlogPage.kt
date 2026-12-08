@@ -213,6 +213,7 @@ fun BlogPage(
                             val shareUrl = buildShareUrl(
                                 "blog", post.id
                             )
+                            val shareOrCopy = rememberShareOrCopy()
                             Row(
                                 horizontalArrangement =
                                     Arrangement.spacedBy(4.dp),
@@ -221,9 +222,9 @@ fun BlogPage(
                                 androidx.compose.material3.IconButton(
                                     onClick = {
                                         val usedNative = shareOrCopy(
-                                            url = shareUrl,
-                                            title = post.title,
-                                            text = "Check out: " +
+                                            shareUrl,
+                                            post.title,
+                                            "Check out: " +
                                                 post.title
                                         )
                                         shareConfirmation =

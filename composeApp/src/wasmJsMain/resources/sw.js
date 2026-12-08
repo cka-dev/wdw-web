@@ -46,7 +46,6 @@ const APP_SHELL_URLS = [
   '/firebase-bridge.js?v=' + APP_VERSION,
   '/webauthn-bridge.js?v=' + APP_VERSION,
   '/stream-bridge.js?v=' + APP_VERSION,
-  '/youtube-bridge.js?v=' + APP_VERSION,
   '/ai-bridge.js?v=' + APP_VERSION,
   COMPOSE_APP_URL,
 ];

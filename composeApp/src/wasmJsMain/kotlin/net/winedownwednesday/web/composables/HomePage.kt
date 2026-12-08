@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
@@ -359,8 +360,9 @@ fun AutoScrollingEventDisplay(
         return
     }
     var localIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(events.size, currentIndex) {
-        if (currentIndex != null) return@LaunchedEffect
+    var isCarouselVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(events.size, currentIndex, isCarouselVisible) {
+        if (currentIndex != null || !isCarouselVisible) return@LaunchedEffect
         localIndex = localIndex.coerceIn(0, events.lastIndex)
         while (true) {
             delay(5000L)
@@ -384,6 +386,9 @@ fun AutoScrollingEventDisplay(
         modifier = modifier
             .then(cardWidthMod)
             .then(cardHeightMod)
+            .onVisibilityChanged(minFractionVisible = 0.2f) { visible ->
+                isCarouselVisible = visible
+            }
             .hoverScale()
             .clickable {
                 onEventDetailsClick(events[effectiveIndex])
@@ -459,8 +464,9 @@ fun AutoScrollingWineListHorizontal(
         return
     }
     var localIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(wines.size, currentIndex) {
-        if (currentIndex != null) return@LaunchedEffect
+    var isCarouselVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(wines.size, currentIndex, isCarouselVisible) {
+        if (currentIndex != null || !isCarouselVisible) return@LaunchedEffect
         localIndex = localIndex.coerceIn(0, wines.lastIndex)
         while (true) {
             delay(5000L)
@@ -484,6 +490,9 @@ fun AutoScrollingWineListHorizontal(
         modifier = modifier
             .then(wineCardWidthMod)
             .then(wineCardHeightMod)
+            .onVisibilityChanged(minFractionVisible = 0.2f) { visible ->
+                isCarouselVisible = visible
+            }
             .hoverScale()
             .clickable {
                 onWineDetailsClick(wines[effectiveIndex])
@@ -1052,11 +1061,12 @@ fun MemberSpotlightCard(
 ) {
     var showDetailsMember by remember { mutableStateOf<Member?>(null) }
 
-    // Auto-scroll carousel index for multiple members
+    // Auto-scroll carousel index for multiple members (pauses when scrolled off-screen)
     var spotlightIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(members.size) {
+    var isSpotlightVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(members.size, isSpotlightVisible) {
         spotlightIndex = if (members.isEmpty()) 0 else spotlightIndex.coerceIn(0, members.lastIndex)
-        if (members.size > 1) {
+        if (members.size > 1 && isSpotlightVisible) {
             while (true) {
                 delay(5000L)
                 spotlightIndex = (spotlightIndex + 1) % members.size
@@ -1077,6 +1087,9 @@ fun MemberSpotlightCard(
     Card(
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
+            .onVisibilityChanged(minFractionVisible = 0.2f) { visible ->
+                isSpotlightVisible = visible
+            }
             .hoverScale()
             .then(spotlightWidthMod)
             .then(spotlightHeightMod)

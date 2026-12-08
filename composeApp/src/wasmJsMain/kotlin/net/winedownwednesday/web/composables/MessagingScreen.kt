@@ -12,6 +12,7 @@ import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -93,7 +94,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.domDataTransferOrNull
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -143,10 +148,25 @@ import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
-import net.winedownwednesday.web.clearDragDropCallbacksSafe
-import net.winedownwednesday.web.setupDragDropSafe
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
 import org.koin.compose.koinInject
+
+@OptIn(ExperimentalComposeUiApi::class)
+private fun extractDragDataTransfer(event: DragAndDropEvent): org.w3c.dom.DataTransfer? =
+    event.transferData?.domDataTransferOrNull
+
+@JsFun(
+    """(dt) => {
+    if (!dt) return false;
+    if (dt.files && dt.files.length > 0) return true;
+    if (!dt.types) return false;
+    for (let i = 0; i < dt.types.length; i++) {
+        if (dt.types[i] === 'Files') return true;
+    }
+    return false;
+}"""
+)
+private external fun isFileDragTransfer(dt: org.w3c.dom.DataTransfer): Boolean
 
 data class ChatAttachment(
     val type: String,
@@ -1585,21 +1605,44 @@ fun ChatArea(
 
     val currentOnSendMessage by rememberUpdatedState(onSendMessage)
 
-    // Idempotent, callback-driven drag & drop (no polling loop or listener leak)
-    DisposableEffect(Unit) {
-        setupDragDropSafe(
-            onDragChange = { dragging -> isDragging = dragging },
-            onFileDrop = { droppedFile ->
-                currentOnSendMessage("", droppedFile)
+    // Scoped native CMP 1.13 Web Drag & Drop target (replaces global window listeners)
+    val chatDropTarget = remember {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) {
+                isDragging = true
             }
-        )
-        onDispose {
-            isDragging = false
-            clearDragDropCallbacksSafe()
+
+            override fun onExited(event: DragAndDropEvent) {
+                isDragging = false
+            }
+
+            override fun onEnded(event: DragAndDropEvent) {
+                isDragging = false
+            }
+
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                isDragging = false
+                val dt = extractDragDataTransfer(event) ?: return false
+                val files = dt.files
+                val file = if (files.length > 0) files.item(0) else null
+                if (file != null) {
+                    currentOnSendMessage("", file)
+                    return true
+                }
+                return false
+            }
         }
     }
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.dragAndDropTarget(
+            shouldStartDragAndDrop = { event ->
+                val dt = extractDragDataTransfer(event)
+                dt != null && isFileDragTransfer(dt)
+            },
+            target = chatDropTarget,
+        )
+    ) {
         Column(
             modifier = Modifier.fillMaxSize()
         ) {

@@ -577,15 +577,16 @@ fun WineDetailContent(
         }
 
         // Action buttons row
+        val shareOrCopy = rememberShareOrCopy()
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             IconButton(
                 onClick = {
                     val usedNative = shareOrCopy(
-                        url = shareUrl,
-                        title = wine.name,
-                        text = "Check out this wine: ${wine.name}"
+                        shareUrl,
+                        wine.name,
+                        "Check out this wine: ${wine.name}"
                     )
                     shareConfirmation = if (usedNative) null
                         else "Link copied!"

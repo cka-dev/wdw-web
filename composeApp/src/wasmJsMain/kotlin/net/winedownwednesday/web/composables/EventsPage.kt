@@ -65,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -80,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -1002,6 +1004,7 @@ fun EventDetailContent(
             }
 
             // Action buttons row
+            val shareOrCopy = rememberShareOrCopy()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1010,9 +1013,9 @@ fun EventDetailContent(
                 IconButton(
                     onClick = {
                         val usedNative = shareOrCopy(
-                            url = shareUrl,
-                            title = event.name,
-                            text = "Check out this event: ${event.name}"
+                            shareUrl,
+                            event.name,
+                            "Check out this event: ${event.name}"
                         )
                         shareConfirmation = if (usedNative) {
                             null // Native share sheet handles feedback
@@ -1568,11 +1571,23 @@ fun KmpVideoPlayer(
     url: String,
     isVisible: Boolean = true,
 ) {
+    var isInViewport by remember { mutableStateOf(true) }
+    var videoEl by remember { mutableStateOf<HTMLVideoElement?>(null) }
+
+    LaunchedEffect(isInViewport, isVisible) {
+        if (!isInViewport || !isVisible) {
+            videoEl?.pause()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 56.dp, vertical = 56.dp),
+            .padding(horizontal = 56.dp, vertical = 56.dp)
+            .onVisibilityChanged(minFractionVisible = 0.1f) { visible ->
+                isInViewport = visible
+            },
         contentAlignment = Alignment.Center
     ) {
         if (isVisible) {
@@ -1589,14 +1604,16 @@ fun KmpVideoPlayer(
                         style.objectFit = "contain"
                         style.backgroundColor = "#000000"
                         src = url
-                    }
+                    }.also { videoEl = it }
                 },
                 update = { video ->
+                    videoEl = video
                     if (video.src != url) {
                         video.src = url
                     }
                 },
                 onRelease = { video ->
+                    if (videoEl === video) videoEl = null
                     video.pause()
                     video.removeAttribute("src")
                     video.load()

@@ -703,15 +703,16 @@ private fun MemberDetailPane(
 
         // Share actions (auth-gated)
         if (isAuthenticated) {
+            val shareOrCopy = rememberShareOrCopy()
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 IconButton(
                     onClick = {
                         val usedNative = shareOrCopy(
-                            url = shareUrl,
-                            title = member.name,
-                            text = "Check out ${member.name}'s profile"
+                            shareUrl,
+                            member.name,
+                            "Check out ${member.name}'s profile"
                         )
                         shareConfirmation = if (usedNative) null
                             else "Link copied!"

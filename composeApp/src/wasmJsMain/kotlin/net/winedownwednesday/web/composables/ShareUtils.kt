@@ -1,13 +1,17 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import kotlinx.browser.window
+import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------
-// JS Interop — clipboard + navigator.share
+// JS Interop — native Web Share API (mobile browsers) + .ics download
 // ---------------------------------------------------------------------------
-
-@JsFun("(text) => navigator.clipboard.writeText(text)")
-external fun copyToClipboard(text: JsString)
 
 @JsFun("""
 () => typeof navigator.share === 'function'
@@ -26,22 +30,51 @@ external fun navigatorCanShare(): Boolean
 external fun navigatorShare(url: JsString, title: JsString, text: JsString)
 
 /**
- * Share a URL using the native share sheet on mobile browsers,
- * falling back to clipboard copy on desktop.
- *
- * @return true if native share was used, false if clipboard copy was used.
+ * Remembers a clipboard copy callback backed by Compose Multiplatform's
+ * [LocalClipboard] and [ClipEntry.withPlainText] (async W3C Clipboard API
+ * with built-in browser fallback).
  */
-fun shareOrCopy(url: String, title: String, text: String): Boolean {
-    return if (navigatorCanShare()) {
-        navigatorShare(
-            url.toJsString(),
-            title.toJsString(),
-            text.toJsString()
-        )
-        true
-    } else {
-        copyToClipboard(url.toJsString())
-        false
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun rememberCopyToClipboard(): (String) -> Unit {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    return remember(clipboard, scope) {
+        { text ->
+            scope.launch {
+                try {
+                    clipboard.setClipEntry(ClipEntry.withPlainText(text))
+                } catch (_: Throwable) {
+                    // Clipboard write may fail if document lost focus
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Remembers a share-or-copy callback that uses the native share sheet on
+ * mobile browsers and falls back to [LocalClipboard] copy on desktop.
+ *
+ * @return lambda returning `true` when native share was used, `false` when copied.
+ */
+@Composable
+fun rememberShareOrCopy(): (url: String, title: String, text: String) -> Boolean {
+    val copy = rememberCopyToClipboard()
+    return remember(copy) {
+        { url, title, text ->
+            if (navigatorCanShare()) {
+                navigatorShare(
+                    url.toJsString(),
+                    title.toJsString(),
+                    text.toJsString()
+                )
+                true
+            } else {
+                copy(url)
+                false
+            }
+        }
     }
 }
 
@@ -50,7 +83,7 @@ fun shareOrCopy(url: String, title: String, text: String): Boolean {
  * Uses path-based format (/share/event/123) so the
  * serveOgPreview Cloud Function can serve dynamic OG
  * meta tags to social media crawlers. Real browsers
- * are 302-redirected to the SPA hash deep link.
+ * are redirected to the SPA hash deep link.
  */
 fun buildShareUrl(contentType: String, id: String): String {
     val origin = window.location.origin

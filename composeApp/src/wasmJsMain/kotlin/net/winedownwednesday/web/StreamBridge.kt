@@ -40,56 +40,6 @@ suspend fun awaitStreamBridgeReady(timeoutMs: Int = 5000): Boolean {
     return isStreamBridgeReady()
 }
 
-@JsFun(
-    """(onDragChange, onFileDrop) => {
-    if (typeof window === "undefined") return;
-    if (window.__wdwPendingDragDropListener) {
-        document.removeEventListener("DOMContentLoaded", window.__wdwPendingDragDropListener);
-        window.__wdwPendingDragDropListener = null;
-    }
-    if (typeof window.setupDragDrop === "function") {
-        window.setupDragDrop(onDragChange, onFileDrop);
-    } else if (typeof window.__wdwLoadBridge === "function") {
-        const token = {};
-        window.__wdwPendingDragDropToken = token;
-        window.__wdwLoadBridge("stream").then(() => {
-            if (window.__wdwPendingDragDropToken === token && typeof window.setupDragDrop === "function") {
-                window.__wdwPendingDragDropToken = null;
-                window.setupDragDrop(onDragChange, onFileDrop);
-            }
-        });
-    } else {
-        const listener = () => {
-            window.__wdwPendingDragDropListener = null;
-            if (typeof window.setupDragDrop === "function") {
-                window.setupDragDrop(onDragChange, onFileDrop);
-            }
-        };
-        window.__wdwPendingDragDropListener = listener;
-        document.addEventListener("DOMContentLoaded", listener, { once: true });
-    }
-}"""
-)
-external fun setupDragDropSafe(
-    onDragChange: (Boolean) -> Unit,
-    onFileDrop: (org.w3c.files.File) -> Unit,
-)
-
-@JsFun(
-    """() => {
-    if (typeof window === "undefined") return;
-    window.__wdwPendingDragDropToken = null;
-    if (window.__wdwPendingDragDropListener) {
-        document.removeEventListener("DOMContentLoaded", window.__wdwPendingDragDropListener);
-        window.__wdwPendingDragDropListener = null;
-    }
-    if (typeof window.clearDragDropCallbacks === "function") {
-        window.clearDragDropCallbacks();
-    }
-}"""
-)
-external fun clearDragDropCallbacksSafe()
-
 @JsName("wdwStreamBridge")
 external object StreamBridge {
     fun connectUser(apiKey: String, userToken: String, userId: String): Promise<JsAny?>
@@ -209,19 +159,3 @@ external interface JsChannelMember : JsAny {
     val online: Boolean
     val lastActive: String
 }
-
-// Drag & drop file helpers (idempotent callback-driven API)
-@JsName("setupDragDrop")
-external fun setupDragDrop(
-    onDragChange: (Boolean) -> Unit,
-    onFileDrop: (org.w3c.files.File) -> Unit
-)
-
-@JsName("clearDragDropCallbacks")
-external fun clearDragDropCallbacks()
-
-@JsName("isDraggingOver")
-external fun isDraggingOver(): JsBoolean
-
-@JsName("getDroppedFile")
-external fun getDroppedFile(): org.w3c.files.File?

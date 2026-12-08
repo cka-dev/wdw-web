@@ -7,17 +7,30 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalMediaQueryApi
+import androidx.compose.ui.LocalUiMediaScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.UiMediaScope
 
-// ── JS interop — browser touch-capability detection ───────────────────────
+// ── Browser touch-capability detection (LocalUiMediaScope + hybrid fallback) ──
 
-/** Returns true when the primary pointer is coarse (finger / stylus). */
-@JsFun("() => window.matchMedia('(pointer: coarse)').matches")
-external fun isPrimaryPointerCoarse(): Boolean
-
-/** Returns true when the device advertises touch points. */
+/** Returns true when the device advertises touch points (covers hybrid touchscreens). */
 @JsFun("() => navigator.maxTouchPoints > 0")
 external fun hasTouchPoints(): Boolean
+
+/**
+ * Reactive touch-device check powered by Compose 1.13's [LocalUiMediaScope]
+ * (`PointerPrecision.Coarse` / `Blunt`) combined with [hasTouchPoints] for
+ * hybrid touchscreen laptops.
+ */
+@OptIn(ExperimentalMediaQueryApi::class)
+@Composable
+fun isTouchDeviceCurrent(): Boolean {
+    val pointer = LocalUiMediaScope.current.pointerPrecision
+    return pointer == UiMediaScope.PointerPrecision.Coarse ||
+        pointer == UiMediaScope.PointerPrecision.Blunt ||
+        hasTouchPoints()
+}
 
 /**
  * CompositionLocal that is `true` on touch-capable devices
@@ -27,7 +40,7 @@ external fun hasTouchPoints(): Boolean
  * Provided once at the app root via [CompositionLocalProvider].
  */
 val LocalIsTouchDevice = staticCompositionLocalOf {
-    isPrimaryPointerCoarse() || hasTouchPoints()
+    hasTouchPoints()
 }
 
 // ── Brand-coloured PullToRefreshBox ───────────────────────────────────────

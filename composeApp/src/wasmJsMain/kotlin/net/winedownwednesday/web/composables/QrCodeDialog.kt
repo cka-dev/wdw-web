@@ -323,9 +323,10 @@ fun QrCodeDialog(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Copy link button
+            val copyToClipboard = rememberCopyToClipboard()
             TextButton(
                 onClick = {
-                    copyToClipboard(url.toJsString())
+                    copyToClipboard(url)
                     showCopied = true
                 }
             ) {

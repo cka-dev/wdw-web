@@ -46,30 +46,27 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.HtmlElementView
+import kotlinx.browser.document
+import kotlinx.coroutines.delay
 import net.winedownwednesday.web.data.Episode
-import net.winedownwednesday.web.hideYouTubePlayer
-import net.winedownwednesday.web.showYouTubePlayer
-import net.winedownwednesday.web.updateYouTubePlayerPosition
 import net.winedownwednesday.web.viewmodels.PodcastsPageViewModel
 import net.winedownwednesday.web.viewmodels.matchesQuery
 import org.koin.compose.koinInject
+import org.w3c.dom.HTMLIFrameElement
 
 
 private val YT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
@@ -421,52 +418,30 @@ fun EpisodeVideoDetail(
 }
 
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun KmpYoutubeVideoPlayer(
     url: String,
     isObscured: Boolean = false,
 ) {
-    val videoId  = remember(url) { extractYouTubeVideoId(url) }
-    val density  = LocalDensity.current.density
+    val videoId = remember(url) { extractYouTubeVideoId(url) }
     var isPlaying by remember(videoId) { mutableStateOf(false) }
     var isIframeReady by remember(videoId) { mutableStateOf(false) }
-    // Track which videoId the bridge is currently showing so we can
-    // call updatePosition on layout changes instead of recreating the iframe.
-    val shownId  = remember { mutableStateOf("") }
 
-    // Remember the latest CSS-pixel layout bounds even before Play is tapped so
-    // the click handler can call showYouTubePlayer() synchronously inside the
-    // browser user-gesture event stack (required for Safari/iOS autoplay).
-    var lastLeft by remember { mutableFloatStateOf(0f) }
-    var lastTop by remember { mutableFloatStateOf(0f) }
-    var lastWidth by remember { mutableFloatStateOf(0f) }
-    var lastHeight by remember { mutableFloatStateOf(0f) }
-    var hasBounds by remember { mutableStateOf(false) }
-
-    // Always hide when this composable LEAVES the composition entirely
-    // (e.g. navigating away from Podcasts). Without this, the iframe stays
-    // visible at its last position and overlaps other pages (like the footer).
-    DisposableEffect(Unit) {
-        onDispose { hideYouTubePlayer() }
-    }
-
-    // Also hide+reset when the video ID changes (switching episodes)
-    DisposableEffect(videoId) {
-        onDispose {
-            hideYouTubePlayer()
-            shownId.value = ""
+    // Hide the native DOM iframe whenever a Compose modal/drawer opens above it
+    // so dialogs and drawers never render behind the HTML interop layer.
+    LaunchedEffect(isObscured) {
+        if (isObscured && isPlaying) {
+            isPlaying = false
             isIframeReady = false
         }
     }
 
-    // Hide the native DOM iframe whenever a Compose modal/drawer opens above it
-    // so dialogs and drawers never render behind the iframe.
-    LaunchedEffect(isObscured) {
-        if (isObscured && (isPlaying || shownId.value.isNotEmpty())) {
-            hideYouTubePlayer()
-            shownId.value = ""
-            isPlaying = false
-            isIframeReady = false
+    // 4s safety fallback to dismiss the loading spinner if iframe onload is blocked.
+    LaunchedEffect(videoId, isPlaying) {
+        if (isPlaying && !isIframeReady) {
+            delay(4000L)
+            isIframeReady = true
         }
     }
 
@@ -482,60 +457,17 @@ fun KmpYoutubeVideoPlayer(
         return
     }
 
-    // Unified container: keeps the thumbnail rendered underneath while the
-    // YouTube iframe loads (no black flash) and tracks layout bounds at all
-    // times so Play invokes showYouTubePlayer() inside the click gesture.
+    val embedUrl = remember(videoId) {
+        "https://www.youtube-nocookie.com/embed/$videoId?autoplay=1&rel=0&modestbranding=1"
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .onGloballyPositioned { coordinates ->
-                val loc = coordinates.positionInWindow()
-                val sz  = coordinates.size
-                val bounds = coordinates.boundsInWindow()
-                val l = loc.x             / density
-                val t = loc.y             / density
-                val w = sz.width.toFloat()  / density
-                val h = sz.height.toFloat() / density
-                lastLeft = l
-                lastTop = t
-                lastWidth = w
-                lastHeight = h
-                hasBounds = w > 1f && h > 1f
-
-                val clippedOut = bounds.width <= 1f || bounds.height <= 1f ||
-                    (sz.height > 0 && bounds.height < sz.height * 0.6f) ||
-                    (sz.width > 0 && bounds.width < sz.width * 0.6f)
-
-                if (isPlaying && !isObscured) {
-                    if (clippedOut) {
-                        if (shownId.value == videoId) {
-                            updateYouTubePlayerPosition(0f, 0f, 0f, 0f)
-                        }
-                    } else if (shownId.value != videoId && hasBounds) {
-                        val targetVideoId = videoId
-                        isIframeReady = false
-                        shownId.value = targetVideoId
-                        showYouTubePlayer(
-                            videoId = targetVideoId,
-                            left = l,
-                            top = t,
-                            width = w,
-                            height = h,
-                            onReady = {
-                                if (shownId.value == targetVideoId) {
-                                    isIframeReady = true
-                                }
-                            },
-                        )
-                    } else if (shownId.value == videoId) {
-                        updateYouTubePlayerPosition(l, t, w, h)
-                    }
-                }
-            },
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        // Keep thumbnail rendered behind the loading/playing iframe area
+        // Keep thumbnail rendered behind the facade / loading iframe (no black flash)
         WdwAsyncImage(
             url = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
             contentDescription = when {
@@ -550,9 +482,8 @@ fun KmpYoutubeVideoPlayer(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (!isPlaying) {
-            // Lightweight YouTube Thumbnail Facade — defers iframe + ~800 KB YouTube player JS
-            // until the user explicitly taps Play.
+        if (!isPlaying || isObscured) {
+            // Lightweight YouTube Thumbnail Facade — defers iframe + YouTube JS until click.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -560,22 +491,6 @@ fun KmpYoutubeVideoPlayer(
                     .clickable(enabled = !isObscured) {
                         isPlaying = true
                         isIframeReady = false
-                        if (hasBounds && shownId.value != videoId) {
-                            val targetVideoId = videoId
-                            shownId.value = targetVideoId
-                            showYouTubePlayer(
-                                videoId = targetVideoId,
-                                left = lastLeft,
-                                top = lastTop,
-                                width = lastWidth,
-                                height = lastHeight,
-                                onReady = {
-                                    if (shownId.value == targetVideoId) {
-                                        isIframeReady = true
-                                    }
-                                },
-                            )
-                        }
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -612,22 +527,52 @@ fun KmpYoutubeVideoPlayer(
                 }
             }
         } else {
-            // Subtle dark scrim behind the DOM iframe; only animate the spinner
-            // until the iframe reports ready (load event or 4s fallback) so we
-            // don't drive hidden 60 fps Skiko redraws underneath active playback.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (!isIframeReady) {
+            if (!isIframeReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) {
                     CircularProgressIndicator(
                         color = Color(0xFFFF7F33),
                         modifier = Modifier.size(36.dp),
                     )
                 }
             }
+            HtmlElementView(
+                modifier = Modifier.fillMaxSize(),
+                factory = {
+                    (document.createElement("iframe") as HTMLIFrameElement).apply {
+                        src = embedUrl
+                        setAttribute("frameborder", "0")
+                        setAttribute("allowfullscreen", "true")
+                        setAttribute(
+                            "allow",
+                            "accelerometer; autoplay; clipboard-write; encrypted-media; " +
+                                "gyroscope; picture-in-picture; web-share"
+                        )
+                        style.width = "100%"
+                        style.height = "100%"
+                        style.border = "none"
+                        style.borderRadius = "8px"
+                        style.backgroundColor = "transparent"
+                        onload = {
+                            isIframeReady = true
+                        }
+                    }
+                },
+                update = { iframe ->
+                    if (iframe.src != embedUrl) {
+                        isIframeReady = false
+                        iframe.src = embedUrl
+                    }
+                },
+                onRelease = { iframe ->
+                    iframe.onload = null
+                    iframe.src = "about:blank"
+                },
+            )
         }
     }
 }

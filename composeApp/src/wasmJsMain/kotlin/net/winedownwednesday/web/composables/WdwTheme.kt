@@ -77,7 +77,7 @@ fun WdwTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (isDark) wdwDarkColorScheme() else wdwLightColorScheme()
-    val isTouchDevice = isPrimaryPointerCoarse() || hasTouchPoints()
+    val isTouchDevice = isTouchDeviceCurrent()
     CompositionLocalProvider(
         LocalIsDarkTheme provides isDark,
         LocalIsTouchDevice provides isTouchDevice
