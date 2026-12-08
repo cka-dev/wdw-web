@@ -225,19 +225,19 @@ fun OnboardingWizard(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            OutlinedTextField(
+                            WdwOutlinedTextField(
                                 value = name,
                                 onValueChange = { name = it },
                                 label = { Text("Full Name *", color = Color.White) },
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color(0xFFFF7F33),
-                                    unfocusedIndicatorColor = Color(0xFF555555)
+                                    focusedBorderColor = Color(0xFFFF7F33),
+                                    unfocusedBorderColor = Color(0xFF555555)
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
                         }
                         
@@ -259,18 +259,18 @@ fun OnboardingWizard(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            OutlinedTextField(
+                            WdwOutlinedTextField(
                                 value = email,
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("Email Address *", color = Color.White) },
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color(0xFF333333),
                                     focusedContainerColor = Color(0xFF333333)
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             
@@ -411,34 +411,34 @@ fun OnboardingWizard(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            OutlinedTextField(
+                            WdwOutlinedTextField(
                                 value = profession,
                                 onValueChange = { profession = it },
                                 label = { Text("Profession", color = Color.White) },
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color(0xFFFF7F33),
-                                    unfocusedIndicatorColor = Color(0xFF555555)
+                                    focusedBorderColor = Color(0xFFFF7F33),
+                                    unfocusedBorderColor = Color(0xFF555555)
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
                             Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedTextField(
+                            WdwOutlinedTextField(
                                 value = company,
                                 onValueChange = { company = it },
                                 label = { Text("Company", color = Color.White) },
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color(0xFFFF7F33),
-                                    unfocusedIndicatorColor = Color(0xFF555555)
+                                    focusedBorderColor = Color(0xFFFF7F33),
+                                    unfocusedBorderColor = Color(0xFF555555)
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
                         }
                         
@@ -460,31 +460,31 @@ fun OnboardingWizard(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(16.dp))
-                            OutlinedTextField(
+                            WdwOutlinedTextField(
                                 value = interestsText,
                                 onValueChange = { interestsText = it },
                                 label = { Text("Interests (comma-separated)", color = Color.White) },
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color(0xFFFF7F33),
-                                    unfocusedIndicatorColor = Color(0xFF555555)
+                                    focusedBorderColor = Color(0xFFFF7F33),
+                                    unfocusedBorderColor = Color(0xFF555555)
                                 ),
                                 placeholder = { Text("Wine, Travel, Cooking", color = Color(0xFF666666)) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedTextField(
+                            WdwOutlinedTextField(
                                 value = favoriteWinesText,
                                 onValueChange = { favoriteWinesText = it },
                                 label = { Text("Favorite Wines (comma-separated)", color = Color.White) },
-                                colors = TextFieldDefaults.colors(
+                                colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
                                     unfocusedContainerColor = Color.Transparent,
                                     focusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color(0xFFFF7F33),
-                                    unfocusedIndicatorColor = Color(0xFF555555)
+                                    focusedBorderColor = Color(0xFFFF7F33),
+                                    unfocusedBorderColor = Color(0xFF555555)
                                 ),
                                 placeholder = { Text("Cabernet, Merlot, Pinot Noir", color = Color(0xFF666666)) },
                                 modifier = Modifier.fillMaxWidth()

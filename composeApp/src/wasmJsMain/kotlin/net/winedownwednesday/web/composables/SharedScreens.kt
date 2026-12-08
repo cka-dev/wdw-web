@@ -466,7 +466,7 @@ fun WdwTabletNavigationRail(
     val itemColors = WideNavigationRailItemDefaults.colors(
         selectedIconColor = Color.White,
         selectedTextColorTopIconPosition = WdwOrange,
-        selectedTextColorStartIconPosition = WdwOrange,
+        selectedTextColorStartIconPosition = Color.White,
         selectedIndicatorColor = WdwOrange,
         unselectedIconColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f),
         unselectedTextColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f),

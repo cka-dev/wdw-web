@@ -1,6 +1,8 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -9,6 +11,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -23,6 +26,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -143,5 +147,67 @@ fun WdwPhoneOutlinedTextField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         colors = colors,
         modifier = modifier,
+    )
+}
+
+/**
+ * State-based Material 3 [OutlinedTextField] wrapper synchronized cleanly with
+ * hoisted `value` / `onValueChange` state via [rememberTextFieldState] and
+ * [rememberUpdatedState]. Eliminates legacy value-based `OutlinedTextField`
+ * cursor glitches across forms and dialogs.
+ */
+@Composable
+fun WdwOutlinedTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    textStyle: TextStyle = LocalTextStyle.current,
+    label: (@Composable TextFieldLabelScope.() -> Unit)? = null,
+    placeholder: (@Composable () -> Unit)? = null,
+    isError: Boolean = false,
+    supportingText: (@Composable () -> Unit)? = null,
+    inputTransformation: InputTransformation? = null,
+    lineLimits: TextFieldLineLimits = TextFieldLineLimits.Default,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    interactionSource: MutableInteractionSource? = null,
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+) {
+    val state = rememberTextFieldState(initialText = value)
+    val latestValue by rememberUpdatedState(value)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) {
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }
+            .distinctUntilChanged()
+            .collect { current ->
+                if (current != latestValue) {
+                    latestOnValueChange(current)
+                }
+            }
+    }
+
+    OutlinedTextField(
+        state = state,
+        modifier = modifier,
+        enabled = enabled,
+        readOnly = readOnly,
+        textStyle = textStyle,
+        label = label,
+        placeholder = placeholder,
+        isError = isError,
+        supportingText = supportingText,
+        inputTransformation = inputTransformation,
+        lineLimits = lineLimits,
+        keyboardOptions = keyboardOptions,
+        interactionSource = interactionSource,
+        colors = colors,
     )
 }

@@ -1950,7 +1950,7 @@ fun CompactScreenReservationFields(
         }
 
         item {
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = firstName ?: "",
                 onValueChange = {
                     onFirstNameChange(it)
@@ -1962,12 +1962,13 @@ fun CompactScreenReservationFields(
                         Text(text = firstNameError, color = MaterialTheme.colorScheme.error)
                     }
                 },
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
         item {
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = lastName ?: "",
                 onValueChange = {
                     onLastNameChange(it)
@@ -1979,12 +1980,13 @@ fun CompactScreenReservationFields(
                         Text(text = lastNameError, color = MaterialTheme.colorScheme.error)
                     }
                 },
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth()
             )
         }
 
         item {
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = email ?: "",
                 onValueChange = {
                     onEmailChange(it)
@@ -1996,6 +1998,7 @@ fun CompactScreenReservationFields(
                         Text(text = emailError, color = MaterialTheme.colorScheme.error)
                     }
                 },
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -2041,7 +2044,7 @@ fun CompactScreenReservationFields(
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedTextField(
+                    WdwOutlinedTextField(
                         value = guestsCountText,
                         onValueChange = onGuestsCountChange,
                         label = { Text("Guests") },
@@ -2051,7 +2054,7 @@ fun CompactScreenReservationFields(
                                 Text(guestsError, color = MaterialTheme.colorScheme.error)
                             }
                         },
-                        singleLine = true,
+                        lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.width(80.dp)
                     )
@@ -2202,7 +2205,7 @@ fun NonCompactReservationFields(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                WdwOutlinedTextField(
                     value = firstName ?: "",
                     onValueChange = { onFirstNameChange(it) },
                     label = { Text("First Name", color = MaterialTheme.colorScheme.onSurface) },
@@ -2212,9 +2215,10 @@ fun NonCompactReservationFields(
                             Text(firstNameError, color = MaterialTheme.colorScheme.error)
                         }
                     },
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                WdwOutlinedTextField(
                     value = lastName ?: "",
                     onValueChange = { onLastNameChange(it) },
                     label = { Text("Last Name", color = MaterialTheme.colorScheme.onSurface) },
@@ -2224,6 +2228,7 @@ fun NonCompactReservationFields(
                             Text(lastNameError, color = MaterialTheme.colorScheme.error)
                         }
                     },
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -2234,7 +2239,7 @@ fun NonCompactReservationFields(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                WdwOutlinedTextField(
                     value = email ?: "",
                     onValueChange = { onEmailChange(it) },
                     label = { Text("Email", color = MaterialTheme.colorScheme.onSurface) },
@@ -2244,6 +2249,7 @@ fun NonCompactReservationFields(
                             Text(emailError, color = MaterialTheme.colorScheme.error)
                         }
                     },
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     modifier = Modifier.weight(1f)
                 )
                 WdwPhoneOutlinedTextField(
@@ -2283,7 +2289,7 @@ fun NonCompactReservationFields(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                OutlinedTextField(
+                WdwOutlinedTextField(
                     value = guestsCountText,
                     onValueChange = onGuestsCountChange,
                     label = { Text("Guests") },
@@ -2293,7 +2299,8 @@ fun NonCompactReservationFields(
                             Text(guestsError, color = MaterialTheme.colorScheme.error)
                         }
                     },
-                    singleLine = true,
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.width(80.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))

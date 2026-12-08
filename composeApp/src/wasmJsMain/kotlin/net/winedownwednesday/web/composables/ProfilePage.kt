@@ -678,21 +678,21 @@ fun ProfileEditSection(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Name *", color = Color.White) },
                 isError = name.isBlank(),
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = email,
                 onValueChange = {},
                 readOnly = true,
                 label = { Text("Email *", color = Color.White) },
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -731,45 +731,45 @@ fun ProfileEditSection(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = profession,
                 onValueChange = { profession = it },
                 label = { Text("Profession", color = Color.White) },
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = company,
                 onValueChange = { company = it },
                 label = { Text("Company", color = Color.White) },
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = interestsText,
                 onValueChange = { interestsText = it },
                 label = { Text("Interests (comma-separated)", color = Color.White) },
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
                 placeholder = { Text("Wine, Travel, Cooking", color = Color.Gray) }
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = favoriteWinesText,
                 onValueChange = { favoriteWinesText = it },
                 label = { Text("Favorite Wines (comma-separated)", color = Color.White) },
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
                 placeholder = { Text("Cabernet, Merlot, Pinot Noir", color = Color.Gray) }
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = aboutMe,
                 onValueChange = { aboutMe = it },
                 label = { Text("About Me", color = Color.White) },
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
                 modifier = Modifier.heightIn(min = 80.dp)
             )
 
@@ -912,7 +912,7 @@ fun BirthDateField(
                     showDatePicker.value = true
                 }
         ) {
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = selectedDate.value,
                 onValueChange = {
                     selectedDate.value = it
@@ -922,7 +922,7 @@ fun BirthDateField(
                 placeholder = { Text("MM/DD/YYYY", color = Color.White) },
                 readOnly = true,
                 interactionSource = source,
-                colors = TextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
+                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
             )
         }
 
@@ -1309,18 +1309,18 @@ fun DeleteAccountSection(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                WdwOutlinedTextField(
                     value = confirmText,
                     onValueChange = { confirmText = it },
-                    singleLine = true,
-                    colors = TextFieldDefaults.colors(
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+                    colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = Color(0xFF1A1A1A),
                         unfocusedContainerColor = Color(0xFF1A1A1A),
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
                         cursorColor = Color(0xFFFF6B6B),
-                        focusedIndicatorColor = Color(0xFFFF6B6B),
-                        unfocusedIndicatorColor = Color(0xFF444444)
+                        focusedBorderColor = Color(0xFFFF6B6B),
+                        unfocusedBorderColor = Color(0xFF444444)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )

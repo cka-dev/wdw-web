@@ -229,6 +229,7 @@ fun BlogPage(
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = detailListState,
+                        cacheWindow = WdwListCacheWindow,
                         contentPadding = PaddingValues(
                             start = padding,
                             end = padding,
@@ -606,6 +607,7 @@ fun BlogPage(
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state               = blogListState,
+                        cacheWindow         = WdwListCacheWindow,
                         contentPadding      = PaddingValues(
                             start = padding, end = padding,
                             top = padding, bottom = padding + 100.dp

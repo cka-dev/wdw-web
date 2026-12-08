@@ -345,7 +345,56 @@ fun WineDetail(
             modifier = Modifier.semantics { heading() }
         )
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Expressive SplitButton (Share + QR Code) — parity with mobile detail view
+        var shareConfirmation by remember(wine.id) { mutableStateOf<String?>(null) }
+        var showQrDialog by remember(wine.id) { mutableStateOf(false) }
+        var showShareMenu by remember(wine.id) { mutableStateOf(false) }
+        val shareUrl = buildShareUrl("wine", wine.id.toString())
+        val shareOrCopy = rememberShareOrCopy()
+        WdwSplitActionButton(
+            label = if (shareConfirmation != null) "Copied!" else "Share",
+            leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+            onPrimaryClick = {
+                val usedNative = shareOrCopy(
+                    shareUrl,
+                    wine.name,
+                    "Check out this wine: ${wine.name}"
+                )
+                shareConfirmation = if (usedNative) null else "Link copied!"
+            },
+            menuExpanded = showShareMenu,
+            onMenuExpandedChange = { showShareMenu = it },
+            menuContentDescription = "More share options",
+            containerColor = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
+        ) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Show QR Code") },
+                leadingIcon = {
+                    Icon(WdwIcons.QrCode2, contentDescription = null, tint = WdwOrange)
+                },
+                onClick = {
+                    showShareMenu = false
+                    showQrDialog = true
+                },
+            )
+        }
+        LaunchedEffect(shareConfirmation) {
+            if (shareConfirmation != null) {
+                kotlinx.coroutines.delay(1500)
+                shareConfirmation = null
+            }
+        }
+        if (showQrDialog) {
+            QrCodeDialog(
+                url = shareUrl,
+                title = wine.name,
+                onDismiss = { showQrDialog = false }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         WdwAsyncImage(
             url = wine.imageUrl,
@@ -841,6 +890,7 @@ fun CompactScreenWinePage(
     Box(modifier = modifier.fillMaxSize()) {
     ShimmerHost(active = !isLoaded && favoriteWines.isEmpty()) {
         LazyColumn(
+            cacheWindow = WdwListCacheWindow,
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
@@ -1035,6 +1085,7 @@ fun LargeScreenWinePage(
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             state          = wineListState,
+                            cacheWindow    = WdwListCacheWindow,
                             modifier       = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 120.dp)
                         ) {

@@ -148,6 +148,7 @@ fun HomePage(
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                 state = homeListState,
+                cacheWindow = WdwListCacheWindow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),

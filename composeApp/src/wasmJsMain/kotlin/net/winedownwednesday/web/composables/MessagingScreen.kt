@@ -1151,6 +1151,7 @@ fun ChannelSidebar(
                 Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = channelListState,
+                    cacheWindow = WdwListCacheWindow,
                     modifier = Modifier.padding(horizontal = 8.dp),
                     contentPadding = PaddingValues(bottom = 80.dp)
                 ) {
@@ -2007,6 +2008,7 @@ private fun ChatMessageFeedHost(
             } else {
                 LazyColumn(
                     state = listState,
+                    cacheWindow = WdwListCacheWindow,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp),
@@ -5398,7 +5400,7 @@ fun NewChatDialog(
                 } else {
                     val userListState = rememberWdwLazyListState()
                     Box(modifier = Modifier.fillMaxSize()) {
-                        LazyColumn(state = userListState) {
+                        LazyColumn(state = userListState, cacheWindow = WdwListCacheWindow) {
                             items(
                                 items = searchResults,
                                 key = { it.id },
@@ -5604,6 +5606,7 @@ fun ThreadPanel(
             } else {
             LazyColumn(
                 state = repliesListState,
+                cacheWindow = WdwListCacheWindow,
                 modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
@@ -6437,7 +6440,7 @@ fun ReportUserDialog(
                     fontSize = 12.sp
                 )
                 Spacer(Modifier.height(4.dp))
-                androidx.compose.material3.OutlinedTextField(
+                WdwOutlinedTextField(
                     value = reason,
                     onValueChange = { reason = it },
                     placeholder = {
@@ -6455,7 +6458,7 @@ fun ReportUserDialog(
                         cursorColor = Color(0xFFFF7F33)
                     ),
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                    maxLines = 3
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -6625,7 +6628,7 @@ fun ForwardMessageDialog(
                 Spacer(Modifier.height(8.dp))
                 val forwardListState = rememberWdwLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(state = forwardListState) {
+                    LazyColumn(state = forwardListState, cacheWindow = WdwListCacheWindow) {
                         items(
                             items = filteredChannels,
                             key = { it.id },

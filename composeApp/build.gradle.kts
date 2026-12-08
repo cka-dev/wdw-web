@@ -20,9 +20,8 @@ kotlin {
                 outputFileName = "composeApp.js"
                 devServer = (devServer ?: KotlinWebpackConfig.DevServer()).apply {
                     // Append source paths for debugging — don't replace CMP's automatic paths
-                    static = (static ?: mutableListOf()).also {
-                        it.addAll(listOf(rootDirPath, projectDirPath))
-                    }
+                    static(rootDirPath)
+                    static(projectDirPath)
                 }
             }
             @OptIn(ExperimentalJsTestDsl::class)
@@ -142,6 +141,22 @@ tasks.named<ProcessResources>("wasmJsProcessResources") {
     filesMatching(listOf("index.html", "sw.js")) {
         filter { line -> line.replace("__APP_VERSION__", stampedVersion) }
     }
+}
+
+// ── Guard Binaryen optimize task against stale @JsFun .mjs wrappers ──
+// When only a Kotlin @JsFun body changes, composeApp.wasm bytes can stay identical
+// while composeApp.import-object.mjs updates. Declaring the generated .mjs files as
+// task inputs guarantees compileProductionExecutableKotlinWasmJsOptimize always syncs
+// fresh JS glue into productionExecutable/optimized/.
+tasks.matching { it.name == "compileProductionExecutableKotlinWasmJsOptimize" }.configureEach {
+    val unoptimizedKotlinDir = layout.buildDirectory.dir(
+        "compileSync/wasmJs/main/productionExecutable/kotlin"
+    )
+    inputs.files(
+        unoptimizedKotlinDir.map { dir ->
+            dir.asFileTree.matching { include("*.mjs") }
+        }
+    ).withPropertyName("unoptimizedWasmMjsGlue").optional()
 }
 
 // ── Inject <link rel="preload"> for referenced .wasm bundles & stamp build hash ──

@@ -249,7 +249,7 @@ fun OtherSignInOptionsScreen(
                     if (!resetEmailSent) {
                         Text("Enter your email address to receive a password reset link.")
                         Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
+                        WdwOutlinedTextField(
                             value = resetEmail,
                             onValueChange = {
                                 resetEmail = it
@@ -257,7 +257,7 @@ fun OtherSignInOptionsScreen(
                             },
                             label = { Text("Email") },
                             enabled = !isSendingReset,
-                            singleLine = true,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (resetError != null) {

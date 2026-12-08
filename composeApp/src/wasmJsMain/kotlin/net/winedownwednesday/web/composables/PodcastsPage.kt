@@ -267,6 +267,7 @@ fun LargeScreenPodcastPage(
                         else -> {
                             LazyColumn(
                                 state          = episodeListState,
+                                cacheWindow    = WdwListCacheWindow,
                                 modifier       = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 120.dp)
                             ) {
@@ -677,6 +678,7 @@ fun CompactPodcastsScreen(
                 else -> {
                     LazyColumn(
                         state = compactListState,
+                        cacheWindow = WdwListCacheWindow,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 120.dp)
                     ) {

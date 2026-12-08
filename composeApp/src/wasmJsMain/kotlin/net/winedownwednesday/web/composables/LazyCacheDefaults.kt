@@ -7,51 +7,42 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Remembers a [LazyListState] backed by a Compose 1.13 [LazyLayoutCacheWindow]
- * so off-screen items ahead/behind the viewport are pre-composed and retained
- * across scroll frames, reducing scroll jank on card-heavy lists and chat feeds.
+ * Shared Compose 1.13 [LazyLayoutCacheWindow] passed directly to single-lane
+ * `LazyColumn` composables so off-screen items ahead/behind the viewport are
+ * pre-composed and retained across scroll frames without deprecated state APIs.
+ *
+ * Note: Multi-lane `LazyVerticalGrid` composables intentionally omit
+ * `cacheWindow` in CMP 1.13.0 because upstream `MultiLaneCacheWindow` can
+ * throw `IndexOutOfBoundsException` when adaptive column counts resize
+ * dynamically (e.g., tablet `WideNavigationRail` expand/collapse or window resize).
  */
 @OptIn(ExperimentalFoundationApi::class)
+val WdwListCacheWindow: LazyLayoutCacheWindow =
+    LazyLayoutCacheWindow(ahead = 360.dp, behind = 180.dp)
+
+/**
+ * Remembers a [LazyListState] paired with [WdwListCacheWindow] on `LazyColumn`.
+ */
 @Composable
 fun rememberWdwLazyListState(
     initialFirstVisibleItemIndex: Int = 0,
     initialFirstVisibleItemScrollOffset: Int = 0,
-    ahead: Dp = 360.dp,
-    behind: Dp = 180.dp,
-): LazyListState {
-    val cacheWindow = remember(ahead, behind) {
-        LazyLayoutCacheWindow(ahead = ahead, behind = behind)
-    }
-    return rememberLazyListState(
-        cacheWindow = cacheWindow,
-        initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
-        initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
-    )
-}
+): LazyListState = rememberLazyListState(
+    initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
+    initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
+)
 
 /**
- * Remembers a [LazyGridState] backed by a Compose 1.13 [LazyLayoutCacheWindow]
- * for smooth pre-composition on event and member grids.
+ * Remembers a [LazyGridState] for adaptive `LazyVerticalGrid` feeds.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun rememberWdwLazyGridState(
     initialFirstVisibleItemIndex: Int = 0,
     initialFirstVisibleItemScrollOffset: Int = 0,
-    ahead: Dp = 420.dp,
-    behind: Dp = 200.dp,
-): LazyGridState {
-    val cacheWindow = remember(ahead, behind) {
-        LazyLayoutCacheWindow(ahead = ahead, behind = behind)
-    }
-    return rememberLazyGridState(
-        cacheWindow = cacheWindow,
-        initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
-        initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
-    )
-}
+): LazyGridState = rememberLazyGridState(
+    initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
+    initialFirstVisibleItemScrollOffset = initialFirstVisibleItemScrollOffset,
+)

@@ -60,6 +60,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -185,6 +188,7 @@ fun SettingsPage(
                     Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = settingsListState,
+                        cacheWindow = WdwListCacheWindow,
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(bottom = 120.dp)
@@ -889,11 +893,12 @@ private fun RenamePasskeyDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         title = { Text("Rename Passkey", color = Color.White) },
         text = {
-            OutlinedTextField(
+            WdwOutlinedTextField(
                 value = label,
-                onValueChange = { if (it.length <= 50) label = it },
+                onValueChange = { label = it },
                 label = { Text("Label") },
-                singleLine = true,
+                inputTransformation = InputTransformation.maxLengthTrim(50),
+                lineLimits = TextFieldLineLimits.SingleLine,
                 enabled = !isSubmitting,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Color(0xFFFF7F33),

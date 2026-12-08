@@ -87,6 +87,7 @@ fun AboutPage(
             ShimmerHost(active = isLoading && aboutSections.isEmpty()) {
                 LazyColumn(
                     state          = aboutListState,
+                    cacheWindow    = WdwListCacheWindow,
                     modifier       = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
@@ -120,7 +121,7 @@ fun AboutPage(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Exploring the rich history, mission, and values of our" +
+                                text = "Exploring the rich history, mission, and values of our " +
                                         "community dedicated to the appreciation of fine wines.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Color.LightGray,
@@ -383,6 +384,7 @@ fun AboutText(title: String, body: String, maxLines: Int = Int.MAX_VALUE) {
             text = body,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            minLines = if (maxLines < Int.MAX_VALUE) maxLines else 1,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis
         )
