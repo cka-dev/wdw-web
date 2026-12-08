@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -435,6 +437,7 @@ private fun MembersGridLayout(
             if (filtered.isEmpty()) null else section.title to filtered
         }
     }
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         SearchBar(
             label         = "Search our members directory",
@@ -501,9 +504,13 @@ private fun MembersGridLayout(
                             ) { index, member ->
                                 GridItemReveal(index = index, itemKey = "member_mob_${member.id}") {
                                     MemberCard(
-                                        member    = member,
-                                        isSelected = false,
-                                        onClick   = { onMemberClick(member) },
+                                        member         = member,
+                                        isSelected     = selectedMember?.id == member.id,
+                                        avatarModifier = Modifier.wdwSharedElementManaged(
+                                            key = "member_avatar_${member.id}",
+                                            visible = selectedMember?.id != member.id,
+                                        ),
+                                        onClick        = { onMemberClick(member) },
                                     )
                                 }
                             }
@@ -522,28 +529,52 @@ private fun MembersGridLayout(
         }
     }
 
+    var lastSelectedMember by remember { mutableStateOf<Member?>(null) }
     if (selectedMember != null) {
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties       = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                modifier  = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                shape     = RoundedCornerShape(16.dp),
-                color     = MaterialTheme.colorScheme.surface,
+        lastSelectedMember = selectedMember
+    }
+    AnimatedVisibility(
+        visible = selectedMember != null,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(180)),
+    ) {
+        val member = selectedMember ?: lastSelectedMember
+        if (member != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
             ) {
-                MemberDetailPane(
-                    member          = selectedMember,
-                    onClose         = onDismiss,
-                    uiState         = uiState,
-                    userProfileData = userProfileData,
-                )
+                Surface(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth(0.92f)
+                        .fillMaxHeight(0.88f)
+                        .padding(vertical = 16.dp)
+                        .clickable(
+                            interactionSource = null,
+                            indication = null,
+                        ) { /* consume backdrop click */ },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    MemberDetailPane(
+                        member          = member,
+                        onClose         = onDismiss,
+                        uiState         = uiState,
+                        userProfileData = userProfileData,
+                        avatarModifier  = Modifier.wdwSharedElementManaged(
+                            key = "member_avatar_${member.id}",
+                            visible = selectedMember != null,
+                        ),
+                    )
+                }
             }
         }
     }
+    } // root Box
 }
 
 // ---------------------------------------------------------------------------
@@ -551,10 +582,11 @@ private fun MembersGridLayout(
 // ---------------------------------------------------------------------------
 @Composable
 fun MemberCard(
-    member:     Member,
-    isSelected: Boolean = false,
-    onClick:    () -> Unit,
-    modifier:   Modifier = Modifier,
+    member:         Member,
+    isSelected:     Boolean = false,
+    onClick:        () -> Unit,
+    avatarModifier: Modifier = Modifier,
+    modifier:       Modifier = Modifier,
 ) {
     Card(
         modifier  = modifier
@@ -580,6 +612,7 @@ fun MemberCard(
                 name     = member.name,
                 imageUrl = member.profilePictureUrl,
                 size     = 80.dp,
+                modifier = avatarModifier,
             )
             Spacer(Modifier.height(8.dp))
             Text(
@@ -627,6 +660,7 @@ private fun MemberDetailPane(
     onClose:         () -> Unit,
     uiState:         LoginUIState,
     userProfileData: UserProfileData?,
+    avatarModifier:  Modifier = Modifier,
     modifier:        Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -762,6 +796,7 @@ private fun MemberDetailPane(
                 name     = member.name,
                 imageUrl = member.profilePictureUrl,
                 size     = 160.dp,
+                modifier = avatarModifier,
                 onClick  = { showFullPhoto = true },
             )
             Column(

@@ -1,8 +1,13 @@
 package net.winedownwednesday.web.composables
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -439,10 +444,11 @@ fun WineCard(
     wine: Wine,
     isFavorite: Boolean,
     onClick: () -> Unit,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(16.dp)
             .hoverScale()
@@ -461,6 +467,10 @@ fun WineCard(
                 contentScale = ContentScale.Fit,
                 placeholderColor = Color.Transparent,
                 modifier = Modifier
+                    .wdwSharedElementManaged(
+                        key = "wine_img_${wine.id}",
+                        visible = !isSelected,
+                    )
                     .fillMaxWidth()
                     .height(260.dp)
                     .clip(RoundedCornerShape(16.dp))
@@ -511,16 +521,28 @@ fun WineDetailPopup(
     isLoggedIn: Boolean,
     userName: String?,
     userEmail: String?,
+    isDetailVisible: Boolean = true,
     onDismissRequest: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismissRequest) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(onClick = onDismissRequest),
+        contentAlignment = Alignment.Center,
+    ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
-                .fillMaxHeight(0.9f)
-                .fillMaxWidth()
+                .fillMaxHeight(0.88f)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 560.dp)
                 .padding(vertical = 16.dp)
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                ) { /* consume backdrop click */ }
         ) {
             WineDetailContent(
                 wine = wine,
@@ -528,7 +550,8 @@ fun WineDetailPopup(
                 isLoggedIn = isLoggedIn,
                 userName = userName,
                 userEmail = userEmail,
-                onCloseClick = onDismissRequest
+                isDetailVisible = isDetailVisible,
+                onCloseClick = onDismissRequest,
             )
         }
     }
@@ -541,6 +564,7 @@ fun WineDetailContent(
     isLoggedIn: Boolean,
     userName: String?,
     userEmail: String?,
+    isDetailVisible: Boolean = true,
     onCloseClick: () -> Unit
 ) {
     val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
@@ -664,6 +688,10 @@ fun WineDetailContent(
             contentScale = ContentScale.Fit,
             placeholderColor = Color.Transparent,
             modifier = Modifier
+                .wdwSharedElementManaged(
+                    key = "wine_img_${wine.id}",
+                    visible = isDetailVisible,
+                )
                 .fillMaxWidth()
                 .height(280.dp)
                 .clip(RoundedCornerShape(16.dp))
@@ -810,6 +838,7 @@ fun CompactScreenWinePage(
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
+    Box(modifier = modifier.fillMaxSize()) {
     ShimmerHost(active = !isLoaded && favoriteWines.isEmpty()) {
         LazyColumn(
             modifier = Modifier
@@ -888,6 +917,7 @@ fun CompactScreenWinePage(
                         WineCard(
                             wine = wine,
                             isFavorite = true,
+                            isSelected = selectedWine?.id == wine.id,
                             onClick = {
                                 hapticVibrate(HapticDuration.TICK, HapticCategory.DIALOGS)
                                 viewModel.setSelectedWine(wine)
@@ -899,18 +929,31 @@ fun CompactScreenWinePage(
         }
     }
 
-    selectedWine?.let { wine ->
-        WineDetailPopup(
-            wine = wine,
-            viewModel = viewModel,
-            isLoggedIn = isLoggedIn,
-            userName = userName,
-            userEmail = userEmail,
-            onDismissRequest = {
-                viewModel.clearSelectedWine()
-            }
-        )
+    var lastSelectedWine by remember { mutableStateOf<Wine?>(null) }
+    if (selectedWine != null) {
+        lastSelectedWine = selectedWine
     }
+    AnimatedVisibility(
+        visible = selectedWine != null,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(180)),
+    ) {
+        val wine = selectedWine ?: lastSelectedWine
+        if (wine != null) {
+            WineDetailPopup(
+                wine = wine,
+                viewModel = viewModel,
+                isLoggedIn = isLoggedIn,
+                userName = userName,
+                userEmail = userEmail,
+                isDetailVisible = selectedWine != null,
+                onDismissRequest = {
+                    viewModel.clearSelectedWine()
+                },
+            )
+        }
+    }
+    } // root Box
 }
 
 @Composable
@@ -1049,10 +1092,14 @@ fun LargeScreenWinePage(
                 modifier = Modifier.padding(16.dp),
                 elevation = CardDefaults.cardElevation(4.dp),
             ){
-                Crossfade(
-                    targetState  = selectedWine,
-                    animationSpec = tween(durationMillis = 280),
-                    label        = "wineDetailCrossfade"
+                AnimatedContent(
+                    targetState = selectedWine,
+                    transitionSpec = {
+                        (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 28 }) togetherWith
+                            fadeOut(tween(160))
+                    },
+                    contentKey = { it?.id ?: "empty" },
+                    label = "wineDetailTransition",
                 ) { wine ->
                     if (wine == null) {
                         Box(

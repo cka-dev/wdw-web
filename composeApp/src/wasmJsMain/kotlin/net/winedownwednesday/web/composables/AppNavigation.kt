@@ -687,6 +687,7 @@ fun AppNavigation(
                     Box(modifier = Modifier.weight(1f)) {
                         @OptIn(ExperimentalSharedTransitionApi::class)
                         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+                        CompositionLocalProvider(LocalSharedTransitionScope provides this) {
                         NavDisplay(
                             backStack = backStack,
                             entryDecorators = listOf(
@@ -847,6 +848,7 @@ fun AppNavigation(
                                 }
                             }
                         )
+                        } // CompositionLocalProvider(LocalSharedTransitionScope)
                         } // SharedTransitionLayout
                     // Floating theme toggle — only on wide screens
                     if (!sizeInfo.useCompactNav && currentRoute !is Route.Messaging) {

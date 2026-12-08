@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
@@ -365,6 +367,7 @@ fun EventsPage(
                                 showUpcoming = showUpcoming,
                                 userHasRsvped = userHasRsvped,
                                 userEmail = userProfileData?.email,
+                                isSelected = selectedEvent?.id == event.id,
                                 onRsvpClick = {
                                     attemptOpenRsvp(event)
                                 },
@@ -398,22 +401,35 @@ fun EventsPage(
         eventsContent()
     }
 
-    val event = selectedEvent
-    if (event != null) {
-        if (sizeInfo.useCompactNav) {
-            CompactScreenEventDetailPopup(
-                event = event,
-                onDismissRequest = { viewModel.setSelectedEvent(null) },
-                onRsvpClick = { attemptOpenRsvp(event) },
-                userHasRsvped = authPageViewModel.hasUserRsvped(event.id)
-            )
-        } else {
-            LargeScreenEventDetailPopup(
-                selectedEvent = event,
-                onDismissRequest = { viewModel.setSelectedEvent(null) },
-                onRsvpClick = { attemptOpenRsvp(event) },
-                userHasRsvped = authPageViewModel.hasUserRsvped(event.id)
-            )
+    var lastSelectedEvent by remember { mutableStateOf<Event?>(null) }
+    if (selectedEvent != null) {
+        lastSelectedEvent = selectedEvent
+    }
+    AnimatedVisibility(
+        visible = selectedEvent != null,
+        enter = fadeIn(tween(220)),
+        exit = fadeOut(tween(180)),
+    ) {
+        val event = selectedEvent ?: lastSelectedEvent
+        if (event != null) {
+            val isDetailVisible = selectedEvent != null
+            if (sizeInfo.useCompactNav) {
+                CompactScreenEventDetailPopup(
+                    event = event,
+                    isDetailVisible = isDetailVisible,
+                    onDismissRequest = { viewModel.setSelectedEvent(null) },
+                    onRsvpClick = { attemptOpenRsvp(event) },
+                    userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
+                )
+            } else {
+                LargeScreenEventDetailPopup(
+                    selectedEvent = event,
+                    isDetailVisible = isDetailVisible,
+                    onDismissRequest = { viewModel.setSelectedEvent(null) },
+                    onRsvpClick = { attemptOpenRsvp(event) },
+                    userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
+                )
+            }
         }
     }
 
@@ -497,6 +513,7 @@ fun EventCard(
     userHasRsvped: Boolean,
     userEmail: String?,
     onRsvpClick: () -> Unit,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val buttonLabel = when {
@@ -547,6 +564,10 @@ fun EventCard(
 
             Box(
                 modifier = Modifier
+                    .wdwSharedElementManaged(
+                        key = "event_img_${event.id}",
+                        visible = !isSelected,
+                    )
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp))
@@ -839,6 +860,7 @@ fun LargeScreenEventDetailPopup(
     onDismissRequest: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    isDetailVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -865,6 +887,7 @@ fun LargeScreenEventDetailPopup(
                 onCloseClick = onDismissRequest,
                 onRsvpClick = onRsvpClick,
                 userHasRsvped = userHasRsvped,
+                isDetailVisible = isDetailVisible,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -877,6 +900,7 @@ fun CompactScreenEventDetailPopup(
     onDismissRequest: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    isDetailVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -903,6 +927,7 @@ fun CompactScreenEventDetailPopup(
                 onCloseClick = onDismissRequest,
                 onRsvpClick = onRsvpClick,
                 userHasRsvped = userHasRsvped,
+                isDetailVisible = isDetailVisible,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -915,6 +940,7 @@ fun EventDetailContent(
     onCloseClick: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    isDetailVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
 
@@ -1068,6 +1094,10 @@ fun EventDetailContent(
                 cacheTag = "card800x450",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
+                    .wdwSharedElementManaged(
+                        key = "event_img_${event.id}",
+                        visible = isDetailVisible,
+                    )
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .heightIn(max = 260.dp)

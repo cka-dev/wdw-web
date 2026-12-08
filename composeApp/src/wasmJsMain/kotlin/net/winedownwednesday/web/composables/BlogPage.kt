@@ -1,5 +1,11 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -163,7 +169,14 @@ fun BlogPage(
                 }
             }
         } else {
-            val post = selectedPost
+            AnimatedContent(
+                targetState = selectedPost,
+                transitionSpec = {
+                    fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+                },
+                contentKey = { it?.id ?: "blog_list" },
+                label = "blogListDetailTransition",
+            ) { post ->
             if (post != null) {
                 // Detail View - Centered and constrained to a full 800dp reading column
                 val detailListState = rememberWdwLazyListState()
@@ -284,6 +297,10 @@ fun BlogPage(
                                     cacheTag = "blogHero1200",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
+                                        .wdwSharedElement(
+                                            key = "blog_cover_${post.id}",
+                                            animatedVisibilityScope = this@AnimatedContent,
+                                        )
                                         .fillMaxWidth()
                                         .aspectRatio(16f / 9f)
                                         .clip(RoundedCornerShape(16.dp))
@@ -298,7 +315,12 @@ fun BlogPage(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 lineHeight = 48.sp,
-                                modifier = Modifier.semantics { heading() }
+                                modifier = Modifier
+                                    .wdwSharedBounds(
+                                        key = "blog_title_${post.id}",
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                    )
+                                    .semantics { heading() }
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
@@ -561,7 +583,11 @@ fun BlogPage(
                             ) { post ->
                                 Box(modifier = Modifier.widthIn(max = 800.dp)) {
                                     ScrollReveal(itemKey = "blog_${post.id}") {
-                                        BlogSummaryCard(post = post, onClick = { viewModel.selectPost(post) })
+                                        BlogSummaryCard(
+                                            post = post,
+                                            animatedVisibilityScope = this@AnimatedContent,
+                                            onClick = { viewModel.selectPost(post) },
+                                        )
                                     }
                                 }
                             }
@@ -577,6 +603,7 @@ fun BlogPage(
                     )
                 }
             }
+            } // AnimatedContent
         }
     }
     }
@@ -596,7 +623,11 @@ fun BlogPage(
 }
 
 @Composable
-fun BlogSummaryCard(post: BlogPost, onClick: () -> Unit) {
+fun BlogSummaryCard(
+    post: BlogPost,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    onClick: () -> Unit,
+) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -617,6 +648,10 @@ fun BlogSummaryCard(post: BlogPost, onClick: () -> Unit) {
                     cacheTag = "blogCard800",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
+                        .wdwSharedElement(
+                            key = "blog_cover_${post.id}",
+                            animatedVisibilityScope = animatedVisibilityScope,
+                        )
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
@@ -627,7 +662,11 @@ fun BlogSummaryCard(post: BlogPost, onClick: () -> Unit) {
                     text = post.title,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.wdwSharedBounds(
+                        key = "blog_title_${post.id}",
+                        animatedVisibilityScope = animatedVisibilityScope,
+                    ),
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(

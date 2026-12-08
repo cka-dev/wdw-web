@@ -1,5 +1,8 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -63,6 +67,78 @@ import org.khronos.webgl.WebGLRenderingContext
 
 @JsFun("() => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches")
 private external fun jsPrefersReducedMotion(): Boolean
+
+/**
+ * Returns `true` when the browser reports `prefers-reduced-motion: reduce`.
+ */
+fun isReducedMotionPreferred(): Boolean = jsPrefersReducedMotion()
+
+/**
+ * Provides the root [SharedTransitionScope] from [AppNavigation] so list/grid
+ * cards can morph cleanly into detail views.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
+
+/**
+ * Reduced-motion-safe [SharedTransitionScope.sharedElement] helper for mutually
+ * exclusive views inside `AnimatedContent` / `AnimatedVisibility`.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.wdwSharedElement(
+    key: Any,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+): Modifier {
+    val scope = LocalSharedTransitionScope.current ?: return this
+    if (animatedVisibilityScope == null || jsPrefersReducedMotion()) return this
+    return with(scope) {
+        this@wdwSharedElement.sharedElement(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = animatedVisibilityScope,
+        )
+    }
+}
+
+/**
+ * Reduced-motion-safe [SharedTransitionScope.sharedBounds] helper for text/title
+ * morphs inside `AnimatedContent`.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.wdwSharedBounds(
+    key: Any,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+): Modifier {
+    val scope = LocalSharedTransitionScope.current ?: return this
+    if (animatedVisibilityScope == null || jsPrefersReducedMotion()) return this
+    return with(scope) {
+        this@wdwSharedBounds.sharedBounds(
+            sharedContentState = rememberSharedContentState(key = key),
+            animatedVisibilityScope = animatedVisibilityScope,
+        )
+    }
+}
+
+/**
+ * Reduced-motion-safe [SharedTransitionScope.sharedElementWithCallerManagedVisibility]
+ * helper for in-window detail overlays where the underlying list remains mounted.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.wdwSharedElementManaged(
+    key: Any,
+    visible: Boolean,
+): Modifier {
+    val scope = LocalSharedTransitionScope.current ?: return this
+    if (jsPrefersReducedMotion()) return this
+    return with(scope) {
+        this@wdwSharedElementManaged.sharedElementWithCallerManagedVisibility(
+            sharedContentState = rememberSharedContentState(key = key),
+            visible = visible,
+        )
+    }
+}
 
 @JsFun(
     """(gl, vertexSrc, fragmentSrc) => {
