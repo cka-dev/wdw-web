@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -2939,11 +2940,14 @@ fun MessageBubble(
                                             fontSize = 14.sp
                                         )
                                     } else if (message.text.isNotEmpty() && !isMediaOnlyMessage) {
-                                        Text(
-                                            text = message.text,
-                                            color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        SelectionContainer(
                                             modifier = Modifier.weight(1f, fill = false)
-                                        )
+                                        ) {
+                                            Text(
+                                                text = message.text,
+                                                color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
                                     } else {
                                         Spacer(modifier = Modifier.weight(1f, fill = false))
                                     }

@@ -1,5 +1,7 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
@@ -81,14 +83,24 @@ fun WdwTheme(
 ) {
     val colorScheme = if (isDark) wdwDarkColorScheme() else wdwLightColorScheme()
     val isTouchDevice = isTouchDeviceCurrent()
+    val textSelectionColors = TextSelectionColors(
+        handleColor     = WdwOrange,
+        backgroundColor = WdwOrange.copy(alpha = 0.35f),
+    )
     CompositionLocalProvider(
         LocalIsDarkTheme provides isDark,
-        LocalIsTouchDevice provides isTouchDevice
+        LocalIsTouchDevice provides isTouchDevice,
+        LocalTextSelectionColors provides textSelectionColors,
     ) {
         MaterialExpressiveTheme(
             colorScheme  = colorScheme,
             motionScheme = MotionScheme.expressive(),
-            content      = content
+            content      = {
+                CompositionLocalProvider(
+                    LocalTextSelectionColors provides textSelectionColors,
+                    content = content,
+                )
+            }
         )
     }
 }

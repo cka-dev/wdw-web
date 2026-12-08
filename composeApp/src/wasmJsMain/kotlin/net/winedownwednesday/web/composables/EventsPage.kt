@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -97,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.HtmlElementView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
@@ -392,47 +396,50 @@ fun EventsPage(
     }
     }
 
-    if (isTouchDevice) {
-        WdwPullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                isRefreshing = true
-                viewModel.refresh { isRefreshing = false }
-            },
-            modifier = Modifier.fillMaxSize()
-        ) { eventsContent() }
-    } else {
-        eventsContent()
-    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (isTouchDevice) {
+            WdwPullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    isRefreshing = true
+                    viewModel.refresh { isRefreshing = false }
+                },
+                modifier = Modifier.fillMaxSize()
+            ) { eventsContent() }
+        } else {
+            eventsContent()
+        }
 
-    var lastSelectedEvent by remember { mutableStateOf<Event?>(null) }
-    if (selectedEvent != null) {
-        lastSelectedEvent = selectedEvent
-    }
-    AnimatedVisibility(
-        visible = selectedEvent != null,
-        enter = fadeIn(tween(220)),
-        exit = fadeOut(tween(180)),
-    ) {
-        val event = selectedEvent ?: lastSelectedEvent
-        if (event != null) {
-            val isDetailVisible = selectedEvent != null
-            if (sizeInfo.useCompactNav) {
-                CompactScreenEventDetailPopup(
-                    event = event,
-                    isDetailVisible = isDetailVisible,
-                    onDismissRequest = { viewModel.setSelectedEvent(null) },
-                    onRsvpClick = { attemptOpenRsvp(event) },
-                    userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
-                )
-            } else {
-                LargeScreenEventDetailPopup(
-                    selectedEvent = event,
-                    isDetailVisible = isDetailVisible,
-                    onDismissRequest = { viewModel.setSelectedEvent(null) },
-                    onRsvpClick = { attemptOpenRsvp(event) },
-                    userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
-                )
+        var lastSelectedEvent by remember { mutableStateOf<Event?>(null) }
+        if (selectedEvent != null) {
+            lastSelectedEvent = selectedEvent
+        }
+        AnimatedVisibility(
+            visible = selectedEvent != null,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            val event = selectedEvent ?: lastSelectedEvent
+            if (event != null) {
+                val isDetailVisible = selectedEvent != null
+                if (sizeInfo.useCompactNav) {
+                    CompactScreenEventDetailPopup(
+                        event = event,
+                        isDetailVisible = isDetailVisible,
+                        onDismissRequest = { viewModel.setSelectedEvent(null) },
+                        onRsvpClick = { attemptOpenRsvp(event) },
+                        userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
+                    )
+                } else {
+                    LargeScreenEventDetailPopup(
+                        selectedEvent = event,
+                        isDetailVisible = isDetailVisible,
+                        onDismissRequest = { viewModel.setSelectedEvent(null) },
+                        onRsvpClick = { attemptOpenRsvp(event) },
+                        userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
+                    )
+                }
             }
         }
     }
@@ -871,20 +878,24 @@ fun LargeScreenEventDetailPopup(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f))
-            .clickable(onClick = onDismissRequest)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismissRequest,
+            )
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(0.5f)
-                .widthIn(min = 480.dp, max = 640.dp)
-                .fillMaxHeight(0.85f)
+                .widthIn(min = 480.dp, max = 620.dp)
+                .fillMaxWidth(0.9f)
+                .fillMaxHeight(0.86f)
                 .padding(16.dp)
                 .clickable(
-                    interactionSource = null,
-                    indication = null
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
                 ) { /* consume click so it doesn't reach dismissing background */ }
         ) {
             EventDetailContent(
@@ -912,19 +923,23 @@ fun CompactScreenEventDetailPopup(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f))
-            .clickable(onClick = onDismissRequest)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismissRequest,
+            )
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.85f)
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.86f)
                 .padding(16.dp)
                 .clickable(
-                    interactionSource = null,
-                    indication = null
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
                 ) { /* consume click so it doesn't reach dismissing background */ }
         ) {
             EventDetailContent(
@@ -971,6 +986,7 @@ fun EventDetailContent(
 
     val scrollState = rememberScrollState()
     Box(modifier = modifier) {
+        SelectionContainer {
         Column(
             modifier = Modifier
                 .padding(
@@ -992,16 +1008,19 @@ fun EventDetailContent(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = onCloseClick) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close"
-                    )
+                DisableSelection {
+                    IconButton(onClick = onCloseClick) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close"
+                        )
+                    }
                 }
             }
 
             // Action buttons row — Material 3 Expressive SplitButton for Share + Calendar/QR options
             val shareOrCopy = rememberShareOrCopy()
+            DisableSelection {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1078,6 +1097,7 @@ fun EventDetailContent(
                     )
                 }
             }
+            }
 
             // Animated share confirmation toast
             if (shareConfirmation != null) {
@@ -1091,30 +1111,36 @@ fun EventDetailContent(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            WdwAsyncImage(
-                url = event.imageUrl,
-                contentDescription = "${event.name} Image",
-                decodeWidthPx = 800,
-                decodeHeightPx = 450,
-                cacheTag = "card800x450",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .wdwSharedElementManaged(
-                        key = "event_img_${event.id}",
-                        visible = isDetailVisible,
-                    )
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(RoundedCornerShape(16.dp)),
-                fallback = {
-                    Image(
-                        painter = painterResource(Res.drawable.placeholder),
-                        contentDescription = "${event.name} Image",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                },
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                WdwAsyncImage(
+                    url = event.imageUrl,
+                    contentDescription = "${event.name} Image",
+                    decodeWidthPx = 800,
+                    decodeHeightPx = 450,
+                    cacheTag = "card800x450",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .wdwSharedElementManaged(
+                            key = "event_img_${event.id}",
+                            visible = isDetailVisible,
+                        )
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(16.dp)),
+                    fallback = {
+                        Image(
+                            painter = painterResource(Res.drawable.placeholder),
+                            contentDescription = "${event.name} Image",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    },
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -1171,14 +1197,16 @@ fun EventDetailContent(
                     ).date
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = { onRsvpClick() },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (userHasRsvped) "Modify RSVP"
-                               else "Register"
-                    )
+                DisableSelection {
+                    Button(
+                        onClick = { onRsvpClick() },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (userHasRsvped) "Modify RSVP"
+                                   else "Register"
+                        )
+                    }
                 }
             }
 
@@ -1190,8 +1218,11 @@ fun EventDetailContent(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                MediaGallery(mediaItems = event.gallery)
+                DisableSelection {
+                    MediaGallery(mediaItems = event.gallery)
+                }
             }
+        }
         }
         VerticalScrollbar(
             adapter  = rememberScrollbarAdapter(scrollState),
@@ -1345,8 +1376,16 @@ fun GalleryViewer(
         onDispose { window.removeEventListener("keydown", listener) }
     }
 
-    Dialog(onDismissRequest = onDismissRequest) {
-        Card {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .fillMaxHeight(0.88f),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

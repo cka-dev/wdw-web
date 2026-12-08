@@ -38,6 +38,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -688,6 +690,7 @@ private fun MemberDetailPane(
     val shareUrl = buildShareUrl("member", member.id.toString())
 
     Box(modifier = modifier.fillMaxSize()) {
+        SelectionContainer {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -730,18 +733,21 @@ private fun MemberDetailPane(
                     }
                 }
             }
-            IconButton(onClick = onClose) {
-                Icon(
-                    imageVector        = Icons.Default.Close,
-                    contentDescription = "Close",
-                    tint               = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                )
+            DisableSelection {
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector        = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint               = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    )
+                }
             }
         }
 
         // Share actions (auth-gated)
         if (isAuthenticated) {
             val shareOrCopy = rememberShareOrCopy()
+            DisableSelection {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -776,6 +782,7 @@ private fun MemberDetailPane(
                     )
                 }
             }
+            }
             if (shareConfirmation != null) {
                 LaunchedEffect(shareConfirmation) {
                     kotlinx.coroutines.delay(1500)
@@ -792,13 +799,15 @@ private fun MemberDetailPane(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment     = Alignment.Top,
         ) {
-            MemberAvatar(
-                name     = member.name,
-                imageUrl = member.profilePictureUrl,
-                size     = 160.dp,
-                modifier = avatarModifier,
-                onClick  = { showFullPhoto = true },
-            )
+            DisableSelection {
+                MemberAvatar(
+                    name     = member.name,
+                    imageUrl = member.profilePictureUrl,
+                    size     = 160.dp,
+                    modifier = avatarModifier,
+                    onClick  = { showFullPhoto = true },
+                )
+            }
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier            = Modifier.weight(1f),
@@ -878,6 +887,7 @@ private fun MemberDetailPane(
             )
         }
         }  // end Column
+        }  // end SelectionContainer
         VerticalScrollbar(
             adapter  = rememberScrollbarAdapter(scrollState),
             modifier = Modifier

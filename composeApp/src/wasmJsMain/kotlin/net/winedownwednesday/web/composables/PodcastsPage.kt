@@ -29,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -825,6 +827,7 @@ fun EpisodeVideoContent(
     // Keep the header and 16:9 YouTube player pinned inside the popup while
     // scrolling ONLY the description below so the DOM iframe can never scroll
     // outside the popup over top/bottom navigation bars.
+    SelectionContainer {
     Column(
         modifier = Modifier.padding(16.dp),
         verticalArrangement = Arrangement.Top
@@ -844,31 +847,35 @@ fun EpisodeVideoContent(
                         .weight(1f)
                         .semantics { heading() }
                 )
-                IconButton(onClick = onCloseClick) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
+                DisableSelection {
+                    IconButton(onClick = onCloseClick) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-            ) {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                    modifier = Modifier.fillMaxSize()
+            DisableSelection {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
                 ) {
-                    KmpYoutubeVideoPlayer(
-                        url = episode.videoUrl,
-                        isObscured = isObscured,
-                    )
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        KmpYoutubeVideoPlayer(
+                            url = episode.videoUrl,
+                            isObscured = isObscured,
+                        )
+                    }
                 }
             }
 
@@ -887,4 +894,5 @@ fun EpisodeVideoContent(
                 )
             }
         }
+    }
 }

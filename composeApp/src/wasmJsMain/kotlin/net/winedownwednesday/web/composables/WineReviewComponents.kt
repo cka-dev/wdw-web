@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -267,12 +268,14 @@ fun ReviewCard(
                         }
                     }
                 } else if (onFlagReview != null) {
-                    TextButton(onClick = onFlagReview) {
-                        Text(
-                            text = "Flag",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                    DisableSelection {
+                        TextButton(onClick = onFlagReview) {
+                            Text(
+                                text = "Flag",
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }
@@ -294,15 +297,17 @@ fun ReviewCard(
                     }
                 )
                 if (hasOverflow || isExpanded) {
-                    Text(
-                        text = if (isExpanded) "Show less" else "Read more",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFD4AF37),
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                            .clickable { isExpanded = !isExpanded }
-                    )
+                    DisableSelection {
+                        Text(
+                            text = if (isExpanded) "Show less" else "Read more",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFD4AF37),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .clickable { isExpanded = !isExpanded }
+                        )
+                    }
                 }
             }
         }

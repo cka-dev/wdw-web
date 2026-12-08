@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -328,25 +329,29 @@ fun BlogPage(
                             
                             Spacer(modifier = Modifier.height(32.dp))
                             
-                            Text(
-                                text = post.title,
-                                style = MaterialTheme.typography.displayMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                lineHeight = 48.sp,
-                                modifier = Modifier
-                                    .wdwSharedBounds(
-                                        key = "blog_title_${post.id}",
-                                        animatedVisibilityScope = this@AnimatedContent,
+                            SelectionContainer {
+                                Column {
+                                    Text(
+                                        text = post.title,
+                                        style = MaterialTheme.typography.displayMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        lineHeight = 48.sp,
+                                        modifier = Modifier
+                                            .wdwSharedBounds(
+                                                key = "blog_title_${post.id}",
+                                                animatedVisibilityScope = this@AnimatedContent,
+                                            )
+                                            .semantics { heading() }
                                     )
-                                    .semantics { heading() }
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "By ${post.author} • ${(post.publishedAt ?: post.createdAt).take(10)}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
-                            )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = "By ${post.author} • ${(post.publishedAt ?: post.createdAt).take(10)}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(32.dp))
 
                              // ── On-demand TL;DR pill ─────────────────────────────────
@@ -438,12 +443,14 @@ fun BlogPage(
                                                  .fillMaxHeight()
                                                  .background(WdwOrange)
                                          )
-                                         Text(
-                                             text = summary,
-                                             style = MaterialTheme.typography.bodyMedium,
-                                             color = MaterialTheme.colorScheme.onSurface,
-                                             modifier = Modifier.padding(12.dp)
-                                         )
+                                         SelectionContainer {
+                                             Text(
+                                                 text = summary,
+                                                 style = MaterialTheme.typography.bodyMedium,
+                                                 color = MaterialTheme.colorScheme.onSurface,
+                                                 modifier = Modifier.padding(12.dp)
+                                             )
+                                         }
                                      }
                                  } else if (showTldr && summaryError != null) {
                                      Row(

@@ -36,6 +36,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -330,13 +332,16 @@ fun WineDetail(
         }
     }
 
+    SelectionContainer {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        WineRatingBadge(averageRating = wine.averageRating, reviewCount = wine.reviewCount)
+        DisableSelection {
+            WineRatingBadge(averageRating = wine.averageRating, reviewCount = wine.reviewCount)
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = wine.name,
@@ -353,6 +358,7 @@ fun WineDetail(
         var showShareMenu by remember(wine.id) { mutableStateOf(false) }
         val shareUrl = buildShareUrl("wine", wine.id.toString())
         val shareOrCopy = rememberShareOrCopy()
+        DisableSelection {
         WdwSplitActionButton(
             label = if (shareConfirmation != null) "Copied!" else "Share",
             leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
@@ -379,6 +385,7 @@ fun WineDetail(
                     showQrDialog = true
                 },
             )
+        }
         }
         LaunchedEffect(shareConfirmation) {
             if (shareConfirmation != null) {
@@ -468,6 +475,7 @@ fun WineDetail(
                 }
             }
         )
+    }
     }
 
     if (showWriteReview) {
@@ -660,6 +668,7 @@ fun WineDetailContent(
         }
     }
 
+    SelectionContainer {
     Column(
         modifier = Modifier
             .padding(16.dp)
@@ -677,22 +686,27 @@ fun WineDetailContent(
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                WineRatingBadge(
-                    averageRating = wine.averageRating,
-                    reviewCount = wine.reviewCount
-                )
+                DisableSelection {
+                    WineRatingBadge(
+                        averageRating = wine.averageRating,
+                        reviewCount = wine.reviewCount
+                    )
+                }
             }
-            IconButton(onClick = onCloseClick) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Close"
-                )
+            DisableSelection {
+                IconButton(onClick = onCloseClick) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close"
+                    )
+                }
             }
         }
 
         // Action buttons row — Expressive SplitButton (Share + QR Code)
         val shareOrCopy = rememberShareOrCopy()
         var showShareMenu by remember { mutableStateOf(false) }
+        DisableSelection {
         WdwSplitActionButton(
             label = if (shareConfirmation != null) "Copied!" else "Share",
             leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
@@ -719,6 +733,7 @@ fun WineDetailContent(
                     showQrDialog = true
                 },
             )
+        }
         }
 
         if (shareConfirmation != null) {
@@ -805,6 +820,7 @@ fun WineDetailContent(
                 }
             }
         )
+    }
     }
 
     if (showWriteReview) {

@@ -37,6 +37,8 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
@@ -183,62 +185,68 @@ fun HomePage(
                     viewModel.hasPlayedHeroIntro = true
                 }
                 val playfair = displayFontFamily()
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = displayedTitle,
-                        fontSize = 30.sp,
-                        lineHeight = 1.22.em,
-                        autoSize = TextAutoSize.StepBased(
-                            minFontSize = 20.sp,
-                            maxFontSize = 34.sp,
-                        ),
-                        maxLines = if (sizeInfo.widthClass == WidthClass.Compact) 3 else 2,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                        fontFamily = playfair,
-                        textAlign = TextAlign.Center,
-                        minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.semantics { heading() }
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Connecting wine enthusiasts from around Atlanta and the world.",
-                        fontSize = 16.sp,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
-                        modifier = Modifier.graphicsLayer { alpha = subtitleAlpha }
-                    )
-                    if (!isLoggedIn) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = onJoinClick,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFF7F33)
+                SelectionContainer {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = displayedTitle,
+                            fontSize = 30.sp,
+                            lineHeight = 1.22.em,
+                            autoSize = TextAutoSize.StepBased(
+                                minFontSize = 20.sp,
+                                maxFontSize = 34.sp,
                             ),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                horizontal = 20.dp, vertical = 8.dp
-                            )
-                        ) {
-                            Text(
-                                text = "Become a Member  >>",
-                                fontSize = 13.sp,
-                                color = Color.White,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                            )
-                        }
+                            maxLines = if (sizeInfo.widthClass == WidthClass.Compact) 3 else 2,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            fontFamily = playfair,
+                            textAlign = TextAlign.Center,
+                            minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.semantics { heading() }
+                        )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Already a member? Sign in",
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .graphicsLayer { alpha = subtitleAlpha }
-                                .clickable { onJoinClick() }
+                            text = "Connecting wine enthusiasts from around Atlanta and the world.",
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                            modifier = Modifier.graphicsLayer { alpha = subtitleAlpha }
                         )
+                        if (!isLoggedIn) {
+                            DisableSelection {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Button(
+                                        onClick = onJoinClick,
+                                        shape = RoundedCornerShape(50),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = Color(0xFFFF7F33)
+                                        ),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                            horizontal = 20.dp, vertical = 8.dp
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "Become a Member  >>",
+                                            fontSize = 13.sp,
+                                            color = Color.White,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = "Already a member? Sign in",
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                                        modifier = Modifier
+                                            .graphicsLayer { alpha = subtitleAlpha }
+                                            .clickable { onJoinClick() }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -915,6 +923,7 @@ fun EventDetailsDialog(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
             val scrollState = rememberScrollState()
+            SelectionContainer {
             Column(
                 modifier = Modifier
                     .padding(16.dp)
@@ -965,13 +974,16 @@ fun EventDetailsDialog(
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Close")
+                DisableSelection {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.align(Alignment.End),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Close")
+                    }
                 }
+            }
             }
         }
     }
@@ -991,6 +1003,7 @@ fun WineDetailsDialog(wine: Wine, isCompactScreen: Boolean, onDismiss: () -> Uni
             elevation = cardElevation(defaultElevation = 16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
+            SelectionContainer {
             Column(
                 modifier = Modifier
                     .padding(16.dp)
@@ -1051,13 +1064,16 @@ fun WineDetailsDialog(wine: Wine, isCompactScreen: Boolean, onDismiss: () -> Uni
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Close")
+                DisableSelection {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.align(Alignment.End),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Close")
+                    }
                 }
+            }
             }
         }
     }
@@ -1332,6 +1348,7 @@ private fun MemberDetailsDialog(
             elevation = cardElevation(defaultElevation = 16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
+            SelectionContainer {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
@@ -1419,13 +1436,16 @@ private fun MemberDetailsDialog(
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.End),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text("Close")
+                DisableSelection {
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.align(Alignment.End),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Close")
+                    }
                 }
+            }
             }
         }
     }
