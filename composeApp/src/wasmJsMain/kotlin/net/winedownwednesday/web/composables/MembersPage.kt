@@ -12,6 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexDirection
+import androidx.compose.foundation.layout.FlexWrap
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -800,20 +804,42 @@ private fun MemberDetailPane(
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Spacer(Modifier.height(20.dp))
 
-        // Extended fields
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MemberDetailField("Profession", member.profession)
-            MemberDetailField("Company",   member.company)
-            member.business?.takeIf { it.isNotEmpty() }?.let {
-                MemberDetailField("Business", it)
+        // Extended fields — Compose 1.13 Grid for structured profile specs + FlexBox for wrapping tags
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val workFields = buildList {
+                if (member.profession.isNotBlank()) add("Profession" to member.profession)
+                if (member.company.isNotBlank()) add("Company" to member.company)
+                member.business?.takeIf { it.isNotBlank() }?.let { add("Business" to it) }
             }
-            MemberDetailField(
-                "Interests / Hobbies",
-                member.interests.joinToString(", ")
+            if (workFields.isNotEmpty()) {
+                Grid(
+                    config = {
+                        column(1.fr)
+                        column(1.fr)
+                        gap(row = 10.dp, column = 12.dp)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    workFields.forEach { (label, value) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                MemberDetailField(label, value)
+                            }
+                        }
+                    }
+                }
+            }
+            MemberTagFlexSection(
+                label = "Interests / Hobbies",
+                tags = member.interests,
             )
-            MemberDetailField(
-                "Favourite Wines",
-                member.favoriteWines.joinToString(", ")
+            MemberTagFlexSection(
+                label = "Favourite Wines",
+                tags = member.favoriteWines,
             )
         }
         }  // end Column
@@ -883,6 +909,46 @@ private fun MemberSectionHeader(title: String) {
             .padding(top = 16.dp, bottom = 4.dp)
             .semantics { heading() },
     )
+}
+
+@Composable
+private fun MemberTagFlexSection(
+    label: String,
+    tags: List<String>,
+) {
+    val cleanTags = remember(tags) { tags.map { it.trim() }.filter { it.isNotEmpty() } }
+    if (cleanTags.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = WdwOrange,
+            fontWeight = FontWeight.SemiBold,
+        )
+        FlexBox(
+            config = {
+                direction(FlexDirection.Row)
+                wrap(FlexWrap.Wrap)
+                rowGap(8.dp)
+                columnGap(8.dp)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            cleanTags.forEach { tag ->
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                ) {
+                    Text(
+                        text = tag,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

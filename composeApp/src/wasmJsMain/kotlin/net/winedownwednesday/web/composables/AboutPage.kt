@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -78,7 +79,6 @@ fun AboutPage(
     var isRefreshing by remember { mutableStateOf(false) }
 
     val aboutListState = rememberWdwLazyListState()
-    val chunkedSections = remember(aboutSections) { aboutSections.chunked(2) }
 
     val aboutContent: @Composable () -> Unit = {
     Surface(color = MaterialTheme.colorScheme.background) {
@@ -133,25 +133,22 @@ fun AboutPage(
             item(key = "about_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(32.dp)) }
 
             if (isLoading && aboutSections.isEmpty()) {
-                if (sizeInfo.isCompact) {
-                    items(4, key = { "about_skel_$it" }, contentType = { "about_skel" }) {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            AboutCardSkeleton()
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-                } else {
-                    items(2, key = { "about_skel_row_$it" }, contentType = { "about_skel_row" }) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = sizeInfo.horizontalPadding),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) { AboutCardSkeleton() }
-                            Box(modifier = Modifier.weight(1f)) { AboutCardSkeleton() }
-                        }
-                        Spacer(modifier = Modifier.height(16.dp))
+                item(key = "about_skel_grid", contentType = "about_skel_grid") {
+                    Grid(
+                        config = {
+                            column(1.fr)
+                            if (!sizeInfo.isCompact) {
+                                column(1.fr)
+                            }
+                            gap(row = 16.dp, column = 16.dp)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = if (sizeInfo.isCompact) 16.dp else sizeInfo.horizontalPadding
+                            ),
+                    ) {
+                        repeat(4) { AboutCardSkeleton() }
                     }
                 }
             } else if (aboutSections.isEmpty() && lastError != null) {
@@ -178,31 +175,30 @@ fun AboutPage(
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             } else {
-                // Medium, Expanded, Large, XLarge: 2-column grid
-                items(
-                    count = chunkedSections.size,
-                    key = { chunkIndex -> "about_row_$chunkIndex" },
-                    contentType = { "about_row" },
-                ) { chunkIndex ->
-                    val chunk = chunkedSections[chunkIndex]
-                    GridItemReveal(index = chunkIndex, itemKey = "about_row_$chunkIndex") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = sizeInfo.horizontalPadding),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            chunk.forEach { section ->
-                                Box(modifier = Modifier.weight(1f)) {
-                                    LSAboutCard(
-                                        section = section,
-                                        onClick = { viewModel.selectSection(section) }
-                                    )
-                                }
+                // Medium, Expanded, Large, XLarge: Compose 1.13 2-column Grid
+                item(key = "about_sections_grid", contentType = "about_grid") {
+                    Grid(
+                        config = {
+                            column(1.fr)
+                            column(1.fr)
+                            gap(row = 16.dp, column = 16.dp)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = sizeInfo.horizontalPadding),
+                    ) {
+                        aboutSections.forEachIndexed { index, section ->
+                            GridItemReveal(
+                                index = index,
+                                itemKey = "about_card_${section.title}_$index",
+                            ) {
+                                LSAboutCard(
+                                    section = section,
+                                    onClick = { viewModel.selectSection(section) },
+                                )
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
                 }
             }
             }

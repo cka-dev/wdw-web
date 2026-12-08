@@ -21,8 +21,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexDirection
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -3800,7 +3801,6 @@ private val reactionDefs = listOf(
     ReactionDef("cheers", "\uD83C\uDF7B"),        // 🍻
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReactionPicker(onSelect: (String) -> Unit) {
     Surface(
@@ -3808,10 +3808,14 @@ private fun ReactionPicker(onSelect: (String) -> Unit) {
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.padding(top = 4.dp)
     ) {
-        FlowRow(
+        FlexBox(
+            config = {
+                direction(FlexDirection.Row)
+                wrap(FlexWrap.Wrap)
+                rowGap(6.dp)
+                columnGap(6.dp)
+            },
             modifier = Modifier.padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             reactionDefs.forEach { def ->
                 Surface(

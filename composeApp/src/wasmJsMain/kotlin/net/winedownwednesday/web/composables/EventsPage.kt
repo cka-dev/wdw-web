@@ -11,8 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1085,22 +1084,28 @@ fun EventDetailContent(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            EventDetailRow(
-                label = "Date",
-                value = event.date.toEventDisplayDate()
-            )
-            if (!event.time.isNullOrBlank()) {
-                EventDetailRow(
-                    label = "Time", value = event.time
+            // Structured 2-column event logistics grid (Compose 1.13 Grid)
+            Grid(
+                config = {
+                    column(1.fr)
+                    column(1.fr)
+                    gap(row = 10.dp, column = 12.dp)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                EventMetaCell(label = "Date", value = event.date.toEventDisplayDate())
+                if (!event.time.isNullOrBlank()) {
+                    EventMetaCell(label = "Time", value = event.time)
+                }
+                EventMetaCell(
+                    label = "Event Type",
+                    value = event.eventType.toString().replace('_', ' '),
                 )
+                EventMetaCell(label = "Location", value = event.location)
             }
-            EventDetailRow(
-                label = "Event Type", value = event
-                    .eventType.toString().replace('_', ' ')
-            )
-            EventDetailRow(
-                label = "Location", value = event.location
-            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             EventDetailRow(
                 label = "Description",
                 value = event.description
@@ -1171,6 +1176,32 @@ fun EventDetailContent(
             title = event.name,
             onDismiss = { showQrDialog = false }
         )
+    }
+}
+
+@Composable
+private fun EventMetaCell(
+    label: String,
+    value: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
     }
 }
 

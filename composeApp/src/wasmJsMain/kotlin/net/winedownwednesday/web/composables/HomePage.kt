@@ -17,8 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -109,7 +109,6 @@ private val BIRTHDAY_FULL_MONTH_NAMES = listOf(
     "September", "October", "November", "December",
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomePage(
     sizeInfo: WindowSizeInfo,
@@ -247,42 +246,63 @@ fun HomePage(
             }
             item(key = "home_cards", contentType = "cards") {
                 val anyCardsLoading = !eventsLoaded || !winesLoaded || !spotlightLoaded
+                val useThreeColumns = sizeInfo.widthClass != WidthClass.Compact &&
+                    sizeInfo.widthClass != WidthClass.Medium
                 ShimmerHost(active = anyCardsLoading) {
-                    FlowRow(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        SlideInCard(delayMs = 0) {
-                            AutoScrollingEventDisplay(
-                                events = upcomingEvents,
-                                sizeInfo = sizeInfo,
-                                onEventDetailsClick = { event -> selectedEvent = event },
-                                isLoaded = eventsLoaded,
-                                lastError = lastError,
-                                onRetry = { viewModel.refresh {} },
-                            )
-                        }
-                        SlideInCard(delayMs = 60) {
-                            AutoScrollingWineListHorizontal(
-                                title = campaignName,
-                                description = campaignDescription,
-                                wines = featuredWines,
-                                sizeInfo = sizeInfo,
-                                onWineDetailsClick = { wine -> selectedWine = wine },
-                                isLoaded = winesLoaded,
-                                lastError = lastError,
-                                onRetry = { viewModel.refresh {} },
-                            )
-                        }
-                        SlideInCard(delayMs = 120) {
-                            MemberSpotlightCard(
-                                members = highlightedMembers,
-                                sizeInfo = sizeInfo,
-                                isLoaded = spotlightLoaded,
-                                lastError = lastError,
-                                onRetry = { viewModel.refresh {} },
-                            )
+                        Grid(
+                            config = {
+                                if (useThreeColumns) {
+                                    column(1.fr)
+                                    column(1.fr)
+                                    column(1.fr)
+                                } else {
+                                    column(1.fr)
+                                }
+                                gap(row = 16.dp, column = 16.dp)
+                            },
+                            modifier = if (sizeInfo.widthClass == WidthClass.Medium) {
+                                Modifier.widthIn(max = 560.dp).fillMaxWidth()
+                            } else {
+                                Modifier.fillMaxWidth()
+                            },
+                        ) {
+                            SlideInCard(delayMs = 0) {
+                                AutoScrollingEventDisplay(
+                                    events = upcomingEvents,
+                                    sizeInfo = sizeInfo,
+                                    onEventDetailsClick = { event -> selectedEvent = event },
+                                    isLoaded = eventsLoaded,
+                                    lastError = lastError,
+                                    onRetry = { viewModel.refresh {} },
+                                )
+                            }
+                            SlideInCard(delayMs = 60) {
+                                AutoScrollingWineListHorizontal(
+                                    title = campaignName,
+                                    description = campaignDescription,
+                                    wines = featuredWines,
+                                    sizeInfo = sizeInfo,
+                                    onWineDetailsClick = { wine -> selectedWine = wine },
+                                    isLoaded = winesLoaded,
+                                    lastError = lastError,
+                                    onRetry = { viewModel.refresh {} },
+                                )
+                            }
+                            SlideInCard(delayMs = 120) {
+                                MemberSpotlightCard(
+                                    members = highlightedMembers,
+                                    sizeInfo = sizeInfo,
+                                    isLoaded = spotlightLoaded,
+                                    lastError = lastError,
+                                    onRetry = { viewModel.refresh {} },
+                                )
+                            }
                         }
                     }
                 }
@@ -380,11 +400,7 @@ fun AutoScrollingEventDisplay(
     }
     val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, events.size) }
         ?: localIndex.coerceIn(0, events.lastIndex)
-    val cardWidthMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact  -> Modifier.fillMaxWidth()
-        WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
-        else                -> Modifier.fillMaxWidth(0.3f)
-    }
+    val cardWidthMod = Modifier.fillMaxWidth()
     val cardHeightMod = when (sizeInfo.widthClass) {
         WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
         WidthClass.Medium  -> Modifier.height(420.dp)
@@ -484,11 +500,7 @@ fun AutoScrollingWineListHorizontal(
     }
     val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, wines.size) }
         ?: localIndex.coerceIn(0, wines.lastIndex)
-    val wineCardWidthMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact  -> Modifier.fillMaxWidth()
-        WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
-        else                -> Modifier.fillMaxWidth(0.3f)
-    }
+    val wineCardWidthMod = Modifier.fillMaxWidth()
     val wineCardHeightMod = when (sizeInfo.widthClass) {
         WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
         WidthClass.Medium  -> Modifier.height(420.dp)
@@ -571,11 +583,7 @@ private fun SingleEventOrEmptyHorizontal(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val seWidthMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact  -> Modifier.fillMaxWidth()
-        WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
-        else                -> Modifier.fillMaxWidth(0.3f)
-    }
+    val seWidthMod = Modifier.fillMaxWidth()
     val seHeightMod = when (sizeInfo.widthClass) {
         WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
         WidthClass.Medium  -> Modifier.height(420.dp)
@@ -668,11 +676,7 @@ private fun SingleWineOrEmptyHorizontal(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val swWidthMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact  -> Modifier.fillMaxWidth()
-        WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
-        else                -> Modifier.fillMaxWidth(0.3f)
-    }
+    val swWidthMod = Modifier.fillMaxWidth()
     val swHeightMod = when (sizeInfo.widthClass) {
         WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
         WidthClass.Medium  -> Modifier.height(420.dp)
@@ -1083,11 +1087,7 @@ fun MemberSpotlightCard(
         }
     }
 
-    val spotlightWidthMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact  -> Modifier.fillMaxWidth()
-        WidthClass.Medium   -> Modifier.fillMaxWidth(0.8f)
-        else                -> Modifier.fillMaxWidth(0.3f)
-    }
+    val spotlightWidthMod = Modifier.fillMaxWidth()
     val spotlightHeightMod = when (sizeInfo.widthClass) {
         WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
         WidthClass.Medium  -> Modifier.height(420.dp)

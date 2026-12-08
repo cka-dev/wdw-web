@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -238,6 +239,47 @@ fun WineListItem(
 }
 
 @Composable
+private fun WineSpecsGrid(wine: Wine) {
+    val specs = buildList {
+        if (wine.type.isNotBlank()) add("Varietal / Type" to wine.type)
+        if (wine.year.isNotBlank()) add("Vintage" to wine.year)
+        if (wine.country.isNotBlank()) add("Country" to wine.country)
+        if (wine.region.isNotBlank()) add("Region" to wine.region)
+    }
+    if (specs.isEmpty()) return
+    Grid(
+        config = {
+            column(1.fr)
+            column(1.fr)
+            gap(row = 10.dp, column = 12.dp)
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        specs.forEach { (label, value) ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun WineDetail(
     wine: Wine,
     viewModel: WinePageViewModel,
@@ -317,11 +359,8 @@ fun WineDetail(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "${wine.type} - ${wine.year} (${wine.country}, ${wine.region})",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        WineSpecsGrid(wine = wine)
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = wine.technicalDetails,
             style = MaterialTheme.typography.bodySmall,
@@ -633,10 +672,7 @@ fun WineDetailContent(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Text(
-            text = "${wine.type} - ${wine.country}",
-            style = MaterialTheme.typography.bodyMedium
-        )
+        WineSpecsGrid(wine = wine)
 
         Text(
             text = wine.technicalDetails,
