@@ -8,7 +8,8 @@
     <script>
     (function() {
         var h = location.hostname;
-        if (h !== "winedown.app" && h !== "localhost" && h !== "127.0.0.1") {
+        var isPreviewChannel = /^wdw-app-52a3c--[a-z0-9-]+\.web\.app$/i.test(h);
+        if (h !== "winedown.app" && h !== "localhost" && h !== "127.0.0.1" && !isPreviewChannel) {
             location.replace("https://winedown.app" + location.pathname + location.search + location.hash);
         }
     })();
@@ -108,7 +109,8 @@
                 host === 'winedown.app' ||
                 host === 'www.winedown.app' ||
                 host === 'wdw-app-52a3c.web.app' ||
-                host === 'wdw-app-52a3c.firebaseapp.com'
+                host === 'wdw-app-52a3c.firebaseapp.com' ||
+                /^wdw-app-52a3c--[a-z0-9-]+\.web\.app$/i.test(host)
             );
             // Skip speculative early fetch on non-Hosting localhost/dev origins to
             // avoid CORS-failed duplicate requests against production Cloud Functions.

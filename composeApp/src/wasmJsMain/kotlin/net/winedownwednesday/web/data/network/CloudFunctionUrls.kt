@@ -7,7 +7,8 @@ package net.winedownwednesday.web.data.network
         return h === 'winedown.app'
             || h === 'www.winedown.app'
             || h === 'wdw-app-52a3c.web.app'
-            || h === 'wdw-app-52a3c.firebaseapp.com';
+            || h === 'wdw-app-52a3c.firebaseapp.com'
+            || /^wdw-app-52a3c--[a-z0-9-]+\.web\.app$/i.test(h);
     } catch (_) { return false; }
 }"""
 )
