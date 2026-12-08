@@ -10,7 +10,7 @@ This document provides a detailed overview of the architecture, features, and te
 ### Technology Stack
 - **Build Tool**: Gradle `8.14.2`
 - **Language**: Kotlin `2.5.0`
-- **UI Framework**: Compose Multiplatform `1.13.0` (WasmJs target) — native `HtmlElementView` DOM embedding, `enableBrowserWindowInsets = true` (`ComposeViewport` config in `main.kt`), and `preloadFont()` (`App.kt`)
+- **UI Framework**: Compose Multiplatform `1.13.0` (WasmJs target) — mounted inside `<main id="wdw-app">` (`main.kt`) with native `HtmlElementView` DOM embedding, `enableBrowserWindowInsets = true`, `preloadFont()` (`App.kt`), inlined critical base CSS (`index.html`), and a lightweight microtask-batched Shadow-DOM WAI-ARIA 1.2 normalizer for Compose Web's accessibility tree
 - **Navigation**: Jetpack Navigation 3 (`org.jetbrains.androidx.navigation3:navigation3-ui:1.2.0` Stable) with `rememberSaveableStateHolderNavEntryDecorator()`
 - **Lifecycle**: `androidx.lifecycle` `2.11.1` (ViewModel + Compose runtime)
 - **Icons**: `material-icons-core` + custom vector icons in `ui/icons/WdwIcons.kt` (`material-icons-extended`, Material 2, and KSP are not used)
@@ -54,7 +54,7 @@ Since the project runs on Wasm, it interacts with JavaScript libraries via bridg
 
 #### Gitignored Bridges (Contain Config/Secrets — `.example` Templates Committed)
 To prevent leaking project identifiers and credentials, four JS files are excluded from version control and provisioned locally from `.example` templates:
-- **`firebase-bridge.js`**: Bridges Kotlin to Firebase JS SDK (Auth, App Check, FCM). Template: `firebase-bridge.js.example`.
+- **`firebase-bridge.js`**: Bridges Kotlin to Firebase JS SDK (Auth via `initializeAuth` with `indexedDBLocalPersistence`/`browserLocalPersistence` and no `browserPopupRedirectResolver` so `gapi_iframes` never loads; App Check / reCAPTCHA Enterprise lazy-loaded via `_ensureAppCheck()` only on signed-in sessions or authenticated/mutating calls; FCM lazy-loaded via `_ensureMessaging()`). Template: `firebase-bridge.js.example`.
 - **`firebase-messaging-sw.js`**: Firebase Messaging Service Worker for background web push. Template: `firebase-messaging-sw.js.example`.
 - **`webauthn-bridge.js`**: Utility functions for WebAuthn cryptography. Template: `webauthn-bridge.js.example`.
 - **`stream-bridge.js`**: Bridges Kotlin to Stream JS SDK (channels, messages, presence, `isTestUser` isolation). Template: `stream-bridge.js.example`.
@@ -403,7 +403,7 @@ Top-level `@Composable` that uses `LocalWindowInfo.containerSize` + `LocalDensit
 - **Memory**: Production WASM compilation requires at least 6 GB heap. Set in `gradle.properties`: `kotlin.daemon.jvmargs=-Xmx6G` and `org.gradle.jvmargs=-Xmx6G`.
 - **Headers**: `firebase.json` is configured to serve `.wasm` files with `application/wasm` MIME type and specific caching headers for performance.
 - **Hosting Cache Headers & `/api/*` Rewrites**: `firebase.json` serves `/`, `**/*.html`, SPA routes (`/!(api|share)` and `/!(api|share)/**`), `sw.js`, and `firebase-messaging-sw.js` with `Cache-Control: no-cache, must-revalidate` (without overriding dynamic `/api/*` or `/share/**` Cloud Function cache headers); `.wasm` and fonts with `Cache-Control: public, max-age=31536000, immutable`; unhashed `composeApp.js` and JS/CSS bridges with `Cache-Control: public, max-age=604800, stale-while-revalidate=86400` (version-busted via `?v=<appVersion>-<hash>`); and images with 30-day caching. Twelve public read APIs are rewritten under `/api/*` (including `/api/featureFlags`) before the SPA fallback so Firebase Hosting CDN caches responses edge-side.
-- **Build-Time Preload & Hash Injection**: A Gradle `wasmJsBrowserDistribution` `doLast` hook in `composeApp/build.gradle.kts` computes a deterministic 8-char SHA-256 content hash across boot JS/CSS assets, stamps `<appVersion>-<hash>` consistently across `index.html` `?v=` URLs and `sw.js` `APP_VERSION`, stamps `WASM_URLS` into `sw.js` (`/* __WASM_URLS_START/END__ */`), and idempotently injects `<link rel="preload" href="/<hash>.wasm" as="fetch" type="application/wasm" crossorigin fetchpriority="high">` tags (`<!-- __WASM_PRELOADS_START/END__ -->`, filtered strictly to `.wasm` binaries referenced by `composeApp.js`) plus the `CormorantGaramond_Bold.ttf` preload (`<!-- __FONT_PRELOADS_START/END__ -->`).
+- **Build-Time Preload & Hash Injection**: A Gradle `wasmJsBrowserDistribution` `doLast` hook in `composeApp/build.gradle.kts` computes a deterministic 8-char SHA-256 content hash across boot JS assets (`composeApp.js` and `*-bridge.js`; critical base CSS is inlined directly in `index.html`), stamps `<appVersion>-<hash>` consistently across `index.html` `?v=` URLs and `sw.js` `APP_VERSION`, stamps `WASM_URLS` into `sw.js` (`/* __WASM_URLS_START/END__ */`), and idempotently injects `<link rel="preload" href="/<hash>.wasm" as="fetch" type="application/wasm" crossorigin fetchpriority="high">` tags (`<!-- __WASM_PRELOADS_START/END__ -->`, filtered strictly to `.wasm` binaries referenced by `composeApp.js`) plus the `CormorantGaramond_Bold.ttf` preload (`<!-- __FONT_PRELOADS_START/END__ -->`).
 - **Storage Image Optimisation**: Uploaded images are optimized server-side into cached WebP assets; event gallery uploads provide both thumbnail and full-resolution URLs.
 - **Versioning**: Semantic Versioning (`MAJOR.MINOR.PATCH`).
     - **Web Client**: Source of truth is `gradle.properties` → `appVersion`. A Gradle task (`generateBuildConfig`) auto-generates `BuildConfig.kt` with a `VERSION` constant at compile time. Displayed in the footer (desktop: Legal column, mobile: compact footer).
@@ -469,13 +469,19 @@ Three schemas in the `<head>`:
 - `WebSite` — name, url
 - `WebApplication` — name, url, operatingSystem, app store install URLs (Google Play + App Store)
 
-### Static SEO Assets
+### Static SEO & Agentic Discovery Assets
 | File | Purpose |
 |------|---------|
-| `robots.txt` | Allows all public pages; disallows `#login`, `#profile`, `#settings`, `#messaging` |
+| `robots.txt` | RFC 9309 directives allowing public pages (`Allow: /`), disallowing raw `/api/` endpoints, and linking `sitemap.xml` |
+| `llms.txt` | Machine-readable Markdown site guide (`# Wine Down Wednesday`) with public section and mobile app links for AI agents |
+| `/.well-known/ard.json` | ARD v0.91 discovery manifest (hosted in `wdw-firebase/public/.well-known/ard.json`) referencing `/llms.txt` with representative queries |
 | `sitemap.xml` | Declares public URLs with priorities and change frequencies |
 | `manifest.json` | Web App Manifest for PWA signals (install prompts, theme, icons) |
 | `og-image.png` | 1200×630 social sharing preview image |
+
+### Accessibility & Compose Shadow-DOM ARIA Conformance
+- **Main Landmark & Contrast**: `index.html` wraps `#wdw-splash` and the Compose mount target in `<main id="wdw-app">` (passed to `ComposeViewport` in `main.kt`) and inlines base styles (`background-color: #0B0708; color: #F5EDD8;`) so document contrast and `landmark-one-main` pass both before and after Wasm mount.
+- **Shadow-DOM WAI-ARIA 1.2 Normalizer**: A microtask-batched `MutationObserver` in `index.html` watches `<compose-component>`'s open shadow root to patch four upstream Compose Multiplatform Web `1.13.0` ARIA quirks without touching layout or event handling: strips explicit `role="generic"` on `<canvas>`, removes `aria-orientation` where disallowed by WAI-ARIA 1.2, adds `aria-level` (`1`/`2`) to `[role="heading"]`, and strips `role="list"` from scroll containers whose direct children are not `listitem`/`group`.
 
 ### Noscript Fallback
 A `<noscript>` block in `index.html` provides visible text content for crawlers that cannot run WebAssembly:

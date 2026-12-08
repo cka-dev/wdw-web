@@ -187,8 +187,8 @@ class RemoteDataSource (
 
     /**
      * Returns the cached App Check token for authenticated/mutation endpoints.
-     * Waits via the JS bridge promise (capped at 800 ms, 0 polling) if App Check
-     * is still initializing.
+     * Triggers lazy App Check initialization and waits via the JS bridge promise
+     * (capped at 1500 ms, 0 polling) if App Check has not settled yet.
      */
     private suspend fun appCheckToken(): String? {
         val immediate = cachedAppCheckTokenOrNull()
@@ -196,7 +196,7 @@ class RemoteDataSource (
         if (jsIsAppCheckSettled()) return null
 
         try {
-            FirebaseBridge.whenAppCheckSettled(800).await<JsAny?>()
+            FirebaseBridge.whenAppCheckSettled(1500).await<JsAny?>()
         } catch (_: Exception) {
             // Fall through to cached read
         }

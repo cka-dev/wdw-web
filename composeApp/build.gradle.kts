@@ -162,7 +162,6 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         val hashedAssetFiles = dir.listFiles { f ->
             f.isFile && (
                 f.name == "composeApp.js" ||
-                    f.name == "styles.css" ||
                     f.name.endsWith("-bridge.js")
                 )
         }?.sortedBy { it.name }.orEmpty()

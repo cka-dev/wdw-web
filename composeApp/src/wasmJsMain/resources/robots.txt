@@ -1,8 +1,5 @@
 User-agent: *
 Allow: /
-Disallow: /#login
-Disallow: /#profile
-Disallow: /#settings
-Disallow: /#messaging
+Disallow: /api/
 
 Sitemap: https://winedown.app/sitemap.xml

@@ -15,10 +15,10 @@ fun main() {
         modules(appModule)
     }
     val mountApp = {
-        val body = document.body
-        if (body != null) {
+        val container = document.getElementById("wdw-app") ?: document.body
+        if (container != null) {
             ComposeViewport(
-                viewportContainer = body,
+                viewportContainer = container,
                 configure = {
                     enableBrowserWindowInsets = true
                 }

@@ -1,0 +1,26 @@
+# Wine Down Wednesday
+
+> Your Wine Community, Uncorked. Wine Down Wednesday is a social club and community for wine enthusiasts featuring curated wine tastings, gatherings, a community-reviewed wine cellar, the Uncorked Conversations podcast, and tasting notes.
+
+## Public Pages
+
+- [Home](https://winedown.app/#home): Community highlights, featured wines, upcoming gatherings, and member spotlight.
+- [Our Story](https://winedown.app/#about): About Wine Down Wednesday and our mission.
+- [Gatherings](https://winedown.app/#events): Upcoming and past wine tasting events and community meetups.
+- [The Cellar](https://winedown.app/#wines): Curated wine catalog with community ratings and tasting reviews.
+- [Uncorked Conversations](https://winedown.app/#podcasts): Podcast episodes exploring the stories behind the wines.
+- [Tasting Notes](https://winedown.app/#blog): Articles about wine culture, pairings, and community stories.
+- [Members](https://winedown.app/#members): Community members directory.
+- [Contact Us](https://winedown.app/#contact): Reach the Wine Down Wednesday team.
+- [Privacy Policy](https://winedown.app/#privacy): Privacy practices and data handling.
+
+## Mobile Apps
+
+- [Google Play (Android)](https://play.google.com/store/apps/details?id=net.winedownwednesday.android): Official Wine Down Wednesday Android app.
+- [App Store (iOS)](https://apps.apple.com/us/app/wine-down-wednesday/id6760641629): Official Wine Down Wednesday iOS app.
+
+## Social & Media
+
+- [Instagram — @thewinedownwednesday](https://www.instagram.com/thewinedownwednesday/)
+- [Instagram — @uncorked.conversations](https://www.instagram.com/uncorked.conversations/)
+- [YouTube — Uncorked Conversations](https://www.youtube.com/@uncorked.conversations)

@@ -36,7 +36,6 @@ const APP_SHELL_URLS = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/styles.css?v=' + APP_VERSION,
   '/wdw_splash_logo.webp',
   '/wdw_new_logo.png',
   '/cache-bridge.js?v=' + APP_VERSION,
