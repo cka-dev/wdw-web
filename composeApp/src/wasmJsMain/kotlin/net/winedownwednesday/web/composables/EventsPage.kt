@@ -59,12 +59,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
@@ -1254,35 +1257,38 @@ fun EventDetailRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MediaGallery(
     mediaItems: List<MediaItem>,
     modifier: Modifier = Modifier
 ) {
+    if (mediaItems.isEmpty()) return
     var showGallery by remember { mutableStateOf(false) }
     var selectedIndex by remember { mutableIntStateOf(0) }
+    val carouselState = rememberCarouselState { mediaItems.size }
 
-    LazyRow(
+    HorizontalMultiBrowseCarousel(
+        state = carouselState,
+        preferredItemWidth = 148.dp,
+        itemSpacing = 10.dp,
+        contentPadding = PaddingValues(horizontal = 8.dp),
         modifier = modifier
             .fillMaxWidth()
+            .height(124.dp)
             .padding(vertical = 8.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        lazyRowItemsIndexed(
-            items = mediaItems,
-            key = { index, item -> item.contentUrl ?: "media_$index" },
-            contentType = { _, _ -> "media_thumb" },
-        ) { index, mediaItem ->
-            MediaItemThumbnail(
-                mediaItem = mediaItem,
-                modifier = Modifier.size(100.dp),
-                onClick = {
-                    showGallery = true
-                    selectedIndex = index
-                }
-            )
-        }
+    ) { index ->
+        val mediaItem = mediaItems[index]
+        MediaItemThumbnail(
+            mediaItem = mediaItem,
+            modifier = Modifier
+                .fillMaxSize()
+                .maskClip(RoundedCornerShape(14.dp)),
+            onClick = {
+                showGallery = true
+                selectedIndex = index
+            }
+        )
     }
 
     if (showGallery) {

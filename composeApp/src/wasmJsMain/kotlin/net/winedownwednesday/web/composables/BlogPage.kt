@@ -33,9 +33,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ContentBlock
 import net.winedownwednesday.web.ui.icons.WdwIcons
@@ -180,6 +186,43 @@ fun BlogPage(
             if (post != null) {
                 // Detail View - Centered and constrained to a full 800dp reading column
                 val detailListState = rememberWdwLazyListState()
+                val detailScope = rememberCoroutineScope()
+                var shareConfirmation by remember(post.id) { mutableStateOf<String?>(null) }
+                var showQrDialog by remember(post.id) { mutableStateOf(false) }
+                val shareUrl = buildShareUrl("blog", post.id)
+                val shareOrCopy = rememberShareOrCopy()
+                val bodyText = remember(post.id, post.content) {
+                    post.content.joinToString(" ") { block ->
+                        when (block) {
+                            is ContentBlock.Paragraph -> block.text
+                            is ContentBlock.Heading -> block.text
+                            is ContentBlock.Quote -> block.text
+                            is ContentBlock.ListBlock -> block.items.joinToString(" ")
+                            is ContentBlock.Code -> block.code.ifBlank { block.text }
+                            else -> ""
+                        }
+                    }.trim()
+                }
+                val postId = post.id
+                val summary = summaries[postId]
+                val isSummarizing = summarizing.contains(postId)
+                val summaryError = summaryErrors[postId]
+                val canSummarize = summary != null || isSummarizing ||
+                    (isLoggedIn && bodyText.length >= 50)
+
+                LaunchedEffect(shareConfirmation) {
+                    if (shareConfirmation != null) {
+                        kotlinx.coroutines.delay(1500)
+                        shareConfirmation = null
+                    }
+                }
+                if (showQrDialog) {
+                    QrCodeDialog(
+                        url = shareUrl,
+                        title = post.title,
+                        onDismiss = { showQrDialog = false }
+                    )
+                }
                 LaunchedEffect(post.id) {
                     detailListState.scrollToItem(0)
                 }
@@ -217,16 +260,6 @@ fun BlogPage(
                             }
 
                             // Share actions
-                            var shareConfirmation by remember {
-                                mutableStateOf<String?>(null)
-                            }
-                            var showQrDialog by remember {
-                                mutableStateOf(false)
-                            }
-                            val shareUrl = buildShareUrl(
-                                "blog", post.id
-                            )
-                            val shareOrCopy = rememberShareOrCopy()
                             Row(
                                 horizontalArrangement =
                                     Arrangement.spacedBy(4.dp),
@@ -272,21 +305,6 @@ fun BlogPage(
                                     )
                                 }
                             }
-                            if (shareConfirmation != null) {
-                                LaunchedEffect(shareConfirmation) {
-                                    kotlinx.coroutines.delay(1500)
-                                    shareConfirmation = null
-                                }
-                            }
-                            if (showQrDialog) {
-                                QrCodeDialog(
-                                    url = shareUrl,
-                                    title = post.title,
-                                    onDismiss = {
-                                        showQrDialog = false
-                                    }
-                                )
-                            }
                             
                             if (post.coverImageUrl.isNotBlank()) {
                                 WdwAsyncImage(
@@ -331,25 +349,6 @@ fun BlogPage(
                             Spacer(modifier = Modifier.height(32.dp))
 
                              // ── On-demand TL;DR pill ─────────────────────────────────
-                             val bodyText = remember(post.id, post.content) {
-                                 post.content.joinToString(" ") { block ->
-                                     when (block) {
-                                         is ContentBlock.Paragraph -> block.text
-                                         is ContentBlock.Heading -> block.text
-                                         is ContentBlock.Quote -> block.text
-                                         is ContentBlock.ListBlock -> block.items.joinToString(" ")
-                                         is ContentBlock.Code -> block.code.ifBlank { block.text }
-                                         else -> ""
-                                     }
-                                 }.trim()
-                             }
-                             val postId = post.id
-                             val summary = summaries[postId]
-                             val isSummarizing = summarizing.contains(postId)
-                             val summaryError = summaryErrors[postId]
-                             val canSummarize = summary != null || isSummarizing ||
-                                 (isLoggedIn && bodyText.length >= 50)
-
                              if (canSummarize) {
                                  Row(
                                      verticalAlignment = Alignment.CenterVertically,
@@ -513,6 +512,85 @@ fun BlogPage(
                             )
                         }
                     }
+                    // ── Material 3 Expressive floating reader toolbar ──
+                    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                    HorizontalFloatingToolbar(
+                        expanded = true,
+                        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                            toolbarContainerColor = MaterialTheme.colorScheme.surface,
+                            toolbarContentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 20.dp),
+                    ) {
+                        androidx.compose.material3.IconButton(
+                            onClick = { viewModel.selectPost(null) }
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Posts",
+                                tint = WdwOrange,
+                            )
+                        }
+                        if (canSummarize) {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    val nextShow = !showTldr
+                                    viewModel.setShowTldr(nextShow)
+                                    if (nextShow && summary == null && !isSummarizing) {
+                                        viewModel.summarizePost(post.id, bodyText)
+                                    }
+                                    if (nextShow) {
+                                        detailScope.launch { detailListState.animateScrollToItem(0) }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = if (isSummarizing) "…" else "✨ TL;DR",
+                                    color = if (showTldr) WdwOrange else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = {
+                                val usedNative = shareOrCopy(
+                                    shareUrl,
+                                    post.title,
+                                    "Check out: ${post.title}",
+                                )
+                                shareConfirmation = if (usedNative) null else "Link copied!"
+                            }
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+                                contentDescription = "Share post",
+                                tint = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = { showQrDialog = true }
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = WdwIcons.QrCode2,
+                                contentDescription = "Show QR code",
+                                tint = WdwOrange,
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = {
+                                detailScope.launch { detailListState.animateScrollToItem(0) }
+                            }
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = Icons.Default.KeyboardArrowUp,
+                                contentDescription = "Back to top",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+
                     VerticalScrollbar(
                         adapter  = rememberScrollbarAdapter(detailListState),
                         modifier = Modifier

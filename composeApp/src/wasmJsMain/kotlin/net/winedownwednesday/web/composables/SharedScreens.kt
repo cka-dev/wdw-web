@@ -43,14 +43,20 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailDefaults
+import androidx.compose.material3.WideNavigationRailItem
+import androidx.compose.material3.WideNavigationRailItemDefaults
+import androidx.compose.material3.WideNavigationRailValue
+import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.PlainTooltip
@@ -67,6 +73,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -93,6 +100,7 @@ import coil3.compose.AsyncImage
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import org.jetbrains.compose.resources.painterResource
@@ -214,6 +222,7 @@ fun TopNavBar(
     onLogout: () -> Unit,
     userProfileImageUrl: String? = null,
     isCompactScreen: Boolean = false,
+    showHamburger: Boolean = isCompactScreen,
     isDarkTheme: Boolean = true,
     onThemeToggle: () -> Unit = {},
     onHamburgerClick: () -> Unit = {}
@@ -235,7 +244,7 @@ fun TopNavBar(
                 containerColor = Color.Transparent
             ),
             navigationIcon = {
-                if (isCompactScreen) {
+                if (showHamburger) {
                     IconButton(onClick = onHamburgerClick) {
                         Icon(
                             imageVector = Icons.Default.Menu,
@@ -417,6 +426,123 @@ fun ThemeTogglePill(
                 contentDescription = if (isDarkTheme) "Switch to light mode" else "Switch to dark mode"
             )
         }
+    }
+}
+
+/**
+ * Material 3 Expressive collapsible [WideNavigationRail] shown on tablet
+ * (`WidthClass.Medium`, 600–839dp) viewports in place of the phone bottom bar
+ * and slide-out drawer.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun WdwTabletNavigationRail(
+    currentRoute: Route,
+    uiState: LoginUIState,
+    isDarkTheme: Boolean,
+    onThemeToggle: () -> Unit,
+    onNavigate: (Route) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val railState = rememberWideNavigationRailState(
+        initialValue = WideNavigationRailValue.Collapsed,
+    )
+    val railExpanded = railState.targetValue == WideNavigationRailValue.Expanded
+    val scope = rememberCoroutineScope()
+
+    val destinations = remember {
+        listOf(
+            Triple("Home", Icons.Default.Home, Route.Home),
+            Triple("Gatherings", WdwIcons.Event, Route.Events),
+            Triple("The Cellar", WdwIcons.WineBar, Route.Wines),
+            Triple("Podcasts", WdwIcons.Podcasts, Route.Podcasts),
+            Triple("Tasting Notes", WdwIcons.Article, Route.Blog),
+            Triple("Members", WdwIcons.People, Route.Members),
+            Triple("Our Story", Icons.Default.Info, Route.About),
+            Triple("Bubbly Chat", WdwIcons.Chat, Route.Messaging),
+        )
+    }
+
+    val itemColors = WideNavigationRailItemDefaults.colors(
+        selectedIconColor = Color.White,
+        selectedTextColorTopIconPosition = WdwOrange,
+        selectedTextColorStartIconPosition = WdwOrange,
+        selectedIndicatorColor = WdwOrange,
+        unselectedIconColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f),
+        unselectedTextColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f),
+    )
+
+    WideNavigationRail(
+        state = railState,
+        colors = WideNavigationRailDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+        header = {
+            IconButton(
+                onClick = { scope.launch { railState.toggle() } },
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 8.dp),
+            ) {
+                Icon(
+                    imageVector = if (railExpanded) Icons.Default.Close else Icons.Default.Menu,
+                    contentDescription = if (railExpanded) "Collapse navigation" else "Expand navigation",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+        },
+        modifier = modifier,
+    ) {
+        destinations.forEach { (label, icon, route) ->
+            val selected = currentRoute == route
+            WideNavigationRailItem(
+                railExpanded = railExpanded,
+                selected = selected,
+                onClick = {
+                    hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
+                    if (route == Route.Messaging && uiState !is LoginUIState.Authenticated) {
+                        onNavigate(Route.Login)
+                    } else {
+                        onNavigate(route)
+                    }
+                },
+                icon = {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        modifier = Modifier.size(22.dp),
+                    )
+                },
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = itemColors,
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        WideNavigationRailItem(
+            railExpanded = railExpanded,
+            selected = false,
+            onClick = onThemeToggle,
+            icon = {
+                Icon(
+                    imageVector = if (isDarkTheme) WdwIcons.LightMode else WdwIcons.DarkMode,
+                    contentDescription = if (isDarkTheme) "Light mode" else "Dark mode",
+                    tint = WdwOrange,
+                    modifier = Modifier.size(22.dp),
+                )
+            },
+            label = {
+                Text(
+                    text = if (isDarkTheme) "Light Mode" else "Dark Mode",
+                    maxLines = 1,
+                )
+            },
+            colors = itemColors,
+        )
     }
 }
 
@@ -760,6 +886,8 @@ fun SearchBar(
             }
     }
 
+    val isDark = LocalIsDarkTheme.current
+    val searchShape = RoundedCornerShape(12.dp)
     OutlinedTextField(
         state = state,
         label = {
@@ -790,10 +918,14 @@ fun SearchBar(
         colors = OutlinedTextFieldDefaults.colors(
             cursorColor = Color(0xFFFF7F33)
         ),
-        shape = RoundedCornerShape(12.dp),
+        shape = searchShape,
         modifier = modifier
             .fillMaxWidth()
             .padding(16.dp)
+            .let { m ->
+                if (isDark) m.wdwInnerShadow(shape = searchShape, radius = 5.dp, alpha = 0.22f)
+                else m
+            }
             .onPreviewKeyEvent { event ->
                 if (event.key == Key.Escape && state.text.isNotEmpty()) {
                     if (event.type == KeyEventType.KeyDown) {
@@ -847,9 +979,9 @@ fun LinearProgressBar(
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
-        LinearProgressIndicator(
+        WdwLinearWavyProgress(
             color = Color(0xFFFF7F33),
             modifier = Modifier.fillMaxWidth(),
         )

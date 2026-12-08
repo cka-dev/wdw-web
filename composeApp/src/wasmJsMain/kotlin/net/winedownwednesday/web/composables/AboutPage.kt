@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -416,9 +417,10 @@ fun AutoScrollingImageCarousel(
     content: @Composable BoxScope.() -> Unit = {}
 ) {
     var currentIndex by remember { mutableIntStateOf(0) }
+    var isCarouselVisible by remember { mutableStateOf(true) }
 
-    LaunchedEffect(key1 = imagePaths) {
-        if (imagePaths.isNotEmpty()) {
+    LaunchedEffect(key1 = imagePaths, key2 = isCarouselVisible) {
+        if (imagePaths.isNotEmpty() && isCarouselVisible) {
             while (true) {
                 delay(intervalMillis)
                 currentIndex = (currentIndex + 1) % imagePaths.size
@@ -436,14 +438,18 @@ fun AutoScrollingImageCarousel(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(carouselHeight),
+            .height(carouselHeight)
+            .onVisibilityChanged(minFractionVisible = 0.2f) { visible ->
+                isCarouselVisible = visible
+            },
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
                 .widthIn(max = 1400.dp) // the constrained inner container
                 .fillMaxSize()
-                .clip(RectangleShape),
+                .clip(RectangleShape)
+                .wdwBottomProgressiveBlur(maxRadius = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Crossfade(

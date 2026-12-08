@@ -3936,10 +3936,18 @@ fun MessageInput(
         else -> "Write a message..."
     }
 
+    val isDarkComposer = LocalIsDarkTheme.current
+    val composerShape = RoundedCornerShape(24.dp)
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        shape = RoundedCornerShape(24.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp)
+            .let { m ->
+                if (isDarkComposer) m.wdwInnerShadow(shape = composerShape, radius = 6.dp, alpha = 0.22f)
+                else m
+            },
+        shape = composerShape,
     ) {
         Column {
             // Editing banner

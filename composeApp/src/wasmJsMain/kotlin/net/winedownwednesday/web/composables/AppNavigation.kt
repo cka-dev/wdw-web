@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,7 +33,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -561,13 +561,13 @@ fun AppNavigation(
             showPasskeyPromo,
             isLoggedIn,
             showEventPromo,
-            sizeInfo.useCompactNav,
+            sizeInfo.usePhoneBottomNav,
         ) {
             derivedStateOf {
                 showWhatsNew ||
                     (featureFlags.autoPasskeyPrompt && showPasskeyPromo && isLoggedIn) ||
                     showEventPromo ||
-                    (sizeInfo.useCompactNav && (
+                    (sizeInfo.usePhoneBottomNav && (
                         drawerState.currentValue != DrawerValue.Closed ||
                             drawerState.targetValue != DrawerValue.Closed
                         ))
@@ -584,6 +584,7 @@ fun AppNavigation(
                         onLogout            = performLogout,
                         userProfileImageUrl = userProfileData?.profileImageUrl,
                         isCompactScreen     = sizeInfo.useCompactNav,
+                        showHamburger       = sizeInfo.usePhoneBottomNav,
                         isDarkTheme         = isDarkTheme,
                         onThemeToggle       = ::toggleTheme,
                         onHamburgerClick    = {
@@ -595,12 +596,12 @@ fun AppNavigation(
                         }
                     )
 
-                     // ── Subtle background revalidation hairline indicator ──
+                     // ── Expressive wavy background revalidation indicator ──
                     if (isRefreshingData && hasLoadedInitialData) {
-                        LinearProgressIndicator(
+                        WdwLinearWavyProgress(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(2.dp),
+                                .height(4.dp),
                             color = Color(0xFFFF7F33),
                             trackColor = Color.Transparent,
                         )
@@ -684,7 +685,17 @@ fun AppNavigation(
 
 
 
-                    Box(modifier = Modifier.weight(1f)) {
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        if (sizeInfo.useTabletRail) {
+                            WdwTabletNavigationRail(
+                                currentRoute = currentRoute,
+                                uiState = uiState,
+                                isDarkTheme = isDarkTheme,
+                                onThemeToggle = ::toggleTheme,
+                                onNavigate = { navigateTo(it) },
+                            )
+                        }
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         @OptIn(ExperimentalSharedTransitionApi::class)
                         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
                         CompositionLocalProvider(LocalSharedTransitionScope provides this) {
@@ -864,25 +875,32 @@ fun AppNavigation(
                             )
                         }
                     }
-                    }
+                    } // content Box
+                    } // tablet rail + content Row
 
-                    if (sizeInfo.useCompactNav) {
-                        CompactFooter()
-                        MobileBottomNavBar(
-                            currentRoute = currentRoute,
-                            uiState      = uiState,
-                            onNavigate   = { navigateTo(it) }
-                        )
-                    } else {
-                        Footer(
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    when {
+                        sizeInfo.usePhoneBottomNav -> {
+                            CompactFooter()
+                            MobileBottomNavBar(
+                                currentRoute = currentRoute,
+                                uiState      = uiState,
+                                onNavigate   = { navigateTo(it) }
+                            )
+                        }
+                        sizeInfo.useTabletRail -> {
+                            CompactFooter()
+                        }
+                        else -> {
+                            Footer(
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (sizeInfo.useCompactNav) {
+        if (sizeInfo.usePhoneBottomNav) {
             ModalNavigationDrawer(
                 drawerState   = drawerState,
                 drawerContent = {

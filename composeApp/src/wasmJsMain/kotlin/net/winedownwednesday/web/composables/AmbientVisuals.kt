@@ -19,6 +19,7 @@ import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SplitButtonDefaults
@@ -26,6 +27,7 @@ import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -295,6 +298,46 @@ fun WdwLoadingIndicator(
         )
     }
 }
+
+/**
+ * Material 3 Expressive indeterminate [LinearWavyProgressIndicator] branded in
+ * WDW Orange. Flattens cleanly to `amplitude = 0f` when `prefers-reduced-motion`
+ * is active.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun WdwLinearWavyProgress(
+    modifier: Modifier = Modifier,
+    color: Color = WdwOrange,
+    trackColor: Color = Color.Transparent,
+) {
+    val reducedMotion = remember { isReducedMotionPreferred() }
+    LinearWavyProgressIndicator(
+        modifier = modifier,
+        color = color,
+        trackColor = trackColor,
+        amplitude = if (reducedMotion) 0f else 1f,
+    )
+}
+
+/**
+ * Subtle Compose 1.13 [Modifier.innerShadow] recessed depth for dark search
+ * bars and composer input wells.
+ */
+fun Modifier.wdwInnerShadow(
+    shape: Shape,
+    color: Color = Color.Black,
+    radius: Dp = 6.dp,
+    alpha: Float = 0.24f,
+): Modifier = this.innerShadow(
+    shape = shape,
+    shadow = Shadow(
+        radius = radius,
+        color = color,
+        alpha = alpha,
+        offset = DpOffset(0.dp, 2.dp),
+    ),
+)
 
 /**
  * Rich multi-point [MeshGradientPainter] tailored to WDW's dark burgundy/gold

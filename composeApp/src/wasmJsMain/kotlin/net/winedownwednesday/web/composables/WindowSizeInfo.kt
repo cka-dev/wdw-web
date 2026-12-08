@@ -50,8 +50,14 @@ data class WindowSizeInfo(
 
     // ---- Navigation groupings ----
 
+    /** Compact (< 600dp) → phone bottom nav bar + slide-out hamburger drawer */
+    val usePhoneBottomNav: Boolean get() = widthClass == WidthClass.Compact
+
+    /** Medium (600–839dp) → collapsible Material 3 Expressive WideNavigationRail */
+    val useTabletRail: Boolean get() = widthClass == WidthClass.Medium
+
     /**
-     * Compact + Medium → bottom-bar + hamburger-drawer (phone-style nav)
+     * Compact + Medium → single-column / compact content layouts (non-desktop)
      */
     val useCompactNav: Boolean get() =
         widthClass == WidthClass.Compact || widthClass == WidthClass.Medium
