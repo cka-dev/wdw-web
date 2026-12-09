@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -88,10 +89,202 @@ private data class PodcastPlayerParams(
     val isObscured: Boolean,
     val isPlaying: Boolean,
     val onPlayingChange: (Boolean) -> Unit,
+    val getSavedSeconds: (String) -> Int,
+    val onPlaybackPositionChange: (String, Int) -> Unit,
 )
 
 @JsFun("(iframe, obscured) => { try { if (!iframe) return; if (obscured) { if (iframe.contentWindow) { iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*'); } iframe.style.visibility = 'hidden'; iframe.style.pointerEvents = 'none'; } else { iframe.style.visibility = 'visible'; iframe.style.pointerEvents = 'auto'; } } catch (_) {} }")
 private external fun jsSetYoutubeObscured(iframe: HTMLIFrameElement, obscured: Boolean)
+
+@JsFun("() => { try { const o = window.location && window.location.origin; return (o && (o.startsWith('http://') || o.startsWith('https://'))) ? encodeURIComponent(o) : ''; } catch (_) { return ''; } }")
+private external fun jsEncodedOrigin(): String
+
+@JsFun(
+    """(iframe, initialSec, onReadyLoad, onTimeUpdate, getSavedSec, isObscuredNow) => {
+    try {
+        if (!iframe) return null;
+        let disposed = false;
+        let loadCount = 0;
+        let hasReceivedDelivery = false;
+        let handshakeAcked = false;
+        let lastKnownSec = initialSec > 0 ? initialSec : 0;
+        let lastReportedSec = lastKnownSec;
+        let pendingSeekSec = 0;
+        let seekSent = false;
+        let pendingSeekDeadline = 0;
+        let handshakeTimer = null;
+
+        const stopHandshakeTimer = () => {
+            if (handshakeTimer !== null) {
+                clearInterval(handshakeTimer);
+                handshakeTimer = null;
+            }
+        };
+
+        const sendListening = () => {
+            try {
+                if (disposed || !iframe.contentWindow) return;
+                iframe.contentWindow.postMessage(
+                    JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
+                    '*'
+                );
+            } catch (_) {}
+        };
+
+        const startHandshake = () => {
+            stopHandshakeTimer();
+            let attempts = 0;
+            sendListening();
+            handshakeTimer = setInterval(() => {
+                if (disposed || handshakeAcked || attempts >= 12) {
+                    stopHandshakeTimer();
+                    return;
+                }
+                attempts++;
+                sendListening();
+            }, 350);
+        };
+
+        const sendPause = () => {
+            try {
+                if (disposed || !iframe.contentWindow) return;
+                iframe.contentWindow.postMessage(
+                    JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }),
+                    '*'
+                );
+            } catch (_) {}
+        };
+
+        const sendSeek = (sec) => {
+            try {
+                if (disposed || !iframe.contentWindow || !(sec > 0)) return;
+                iframe.contentWindow.postMessage(
+                    JSON.stringify({ event: 'command', func: 'seekTo', args: [sec, true] }),
+                    '*'
+                );
+                if (isObscuredNow()) {
+                    sendPause();
+                }
+            } catch (_) {}
+        };
+
+        const onLoad = () => {
+            if (disposed) return;
+            loadCount++;
+            try { onReadyLoad(); } catch (_) {}
+            handshakeAcked = false;
+            seekSent = false;
+            if (loadCount > 1 || hasReceivedDelivery) {
+                let saved = lastKnownSec;
+                try {
+                    const latest = getSavedSec();
+                    if (latest > saved) saved = latest;
+                } catch (_) {}
+                if (saved > 0) {
+                    pendingSeekSec = saved;
+                    pendingSeekDeadline = Date.now() + 8000;
+                }
+            }
+            startHandshake();
+        };
+
+        const onMessage = (event) => {
+            if (disposed) return;
+            if (
+                event.origin !== 'https://www.youtube-nocookie.com' &&
+                event.origin !== 'https://www.youtube.com'
+            ) {
+                return;
+            }
+            if (!iframe.contentWindow || event.source !== iframe.contentWindow) {
+                return;
+            }
+            let data = event.data;
+            if (typeof data === 'string') {
+                try { data = JSON.parse(data); } catch (_) { return; }
+            }
+            if (!data || typeof data !== 'object') return;
+
+            handshakeAcked = true;
+            stopHandshakeTimer();
+
+            const ev = data.event;
+            if (pendingSeekSec > 0) {
+                if (ev === 'onReady') {
+                    seekSent = true;
+                    sendSeek(pendingSeekSec);
+                } else if (!seekSent && (ev === 'initialDelivery' || ev === 'infoDelivery')) {
+                    seekSent = true;
+                    sendSeek(pendingSeekSec);
+                }
+            } else if (ev === 'onReady' || (ev === 'initialDelivery' && !hasReceivedDelivery)) {
+                try {
+                    if (isObscuredNow()) sendPause();
+                } catch (_) {}
+            }
+
+            if (ev === 'initialDelivery' || ev === 'infoDelivery') {
+                hasReceivedDelivery = true;
+                const info = data.info;
+                if (info && typeof info === 'object') {
+                    if (info.playerState === 0 && pendingSeekSec === 0) {
+                        lastKnownSec = 0;
+                        if (lastReportedSec !== 0) {
+                            lastReportedSec = 0;
+                            try { onTimeUpdate(0); } catch (_) {}
+                        }
+                        return;
+                    }
+                    if (typeof info.currentTime === 'number' && isFinite(info.currentTime)) {
+                        const sec = Math.floor(info.currentTime);
+                        if (pendingSeekSec > 0) {
+                            if (Math.abs(sec - pendingSeekSec) <= 3 || Date.now() > pendingSeekDeadline) {
+                                pendingSeekSec = 0;
+                            } else {
+                                return;
+                            }
+                        }
+                        if (sec > 0) {
+                            lastKnownSec = sec;
+                            if (sec !== lastReportedSec) {
+                                lastReportedSec = sec;
+                                try { onTimeUpdate(sec); } catch (_) {}
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        iframe.addEventListener('load', onLoad);
+        window.addEventListener('message', onMessage);
+        startHandshake();
+
+        return {
+            dispose: () => {
+                if (disposed) return;
+                disposed = true;
+                stopHandshakeTimer();
+                try { iframe.removeEventListener('load', onLoad); } catch (_) {}
+                try { window.removeEventListener('message', onMessage); } catch (_) {}
+            }
+        };
+    } catch (_) {
+        return null;
+    }
+}"""
+)
+private external fun jsAttachYoutubeTracking(
+    iframe: HTMLIFrameElement,
+    initialSec: Int,
+    onReadyLoad: () -> Unit,
+    onTimeUpdate: (Int) -> Unit,
+    getSavedSec: () -> Int,
+    isObscuredNow: () -> Boolean,
+): JsAny?
+
+@JsFun("(handle) => { try { if (handle && typeof handle.dispose === 'function') handle.dispose(); } catch (_) {} }")
+private external fun jsDisposeYoutubeTracking(handle: JsAny?)
 
 @Composable
 fun PodcastsPage(
@@ -168,6 +361,8 @@ fun PodcastsPage(
                 isObscured = params.isObscured,
                 isPlayingOverride = params.isPlaying,
                 onPlayingChange = params.onPlayingChange,
+                getSavedSeconds = params.getSavedSeconds,
+                onPlaybackPositionChange = params.onPlaybackPositionChange,
             )
         }
     }
@@ -203,6 +398,10 @@ fun PodcastsPage(
                             isPlaying = isCurrentPlaying,
                             onPlayingChange = { playing ->
                                 viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
+                            },
+                            getSavedSeconds = { videoId -> viewModel.getPlaybackPosition(videoId) },
+                            onPlaybackPositionChange = { videoId, sec ->
+                                viewModel.updatePlaybackPosition(videoId, sec)
                             },
                         )
                     )
@@ -245,6 +444,10 @@ fun PodcastsPage(
                             onPlayingChange = { playing ->
                                 viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
                             },
+                            getSavedSeconds = { videoId -> viewModel.getPlaybackPosition(videoId) },
+                            onPlaybackPositionChange = { videoId, sec ->
+                                viewModel.updatePlaybackPosition(videoId, sec)
+                            },
                         )
                     )
                 },
@@ -252,17 +455,14 @@ fun PodcastsPage(
         }
     }
 
-    if (isTouchDevice) {
-        WdwPullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                viewModel.refresh {}
-            },
-            modifier = Modifier.fillMaxSize()
-        ) { podcastContent() }
-    } else {
-        podcastContent()
-    }
+    WdwPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            viewModel.refresh {}
+        },
+        enabled = isTouchDevice,
+        modifier = Modifier.fillMaxSize()
+    ) { podcastContent() }
 
 
 }
@@ -523,12 +723,20 @@ fun KmpYoutubeVideoPlayer(
     isObscured: Boolean = false,
     isPlayingOverride: Boolean? = null,
     onPlayingChange: ((Boolean) -> Unit)? = null,
+    initialStartSeconds: Int = 0,
+    getSavedSeconds: ((String) -> Int)? = null,
+    onPlaybackPositionChange: ((videoId: String, seconds: Int) -> Unit)? = null,
 ) {
     val videoId = remember(url) { extractYouTubeVideoId(url) }
     var localIsPlaying by remember(videoId) { mutableStateOf(false) }
     val isPlaying = isPlayingOverride ?: localIsPlaying
     var isIframeReady by remember(videoId) { mutableStateOf(false) }
     var iframeEl by remember(videoId) { mutableStateOf<HTMLIFrameElement?>(null) }
+    var trackingHandle by remember(videoId) { mutableStateOf<JsAny?>(null) }
+
+    val latestIsObscured by rememberUpdatedState(isObscured)
+    val latestGetSavedSeconds by rememberUpdatedState(getSavedSeconds)
+    val latestOnPlaybackPositionChange by rememberUpdatedState(onPlaybackPositionChange)
 
     // Pause and hide the native DOM iframe via CSS whenever a Compose modal/drawer
     // opens above it so overlays never render behind the HTML interop layer while
@@ -536,6 +744,49 @@ fun KmpYoutubeVideoPlayer(
     LaunchedEffect(isObscured, iframeEl) {
         val iframe = iframeEl ?: return@LaunchedEffect
         jsSetYoutubeObscured(iframe, isObscured)
+    }
+
+    // Snapshot saved playback timestamp ONLY when videoId or isPlaying changes (never on
+    // per-second updates) so embedUrl stays stable and never triggers iframe reload loops.
+    val mountStartSeconds = remember(videoId, isPlaying) {
+        if (isPlaying && videoId.isNotEmpty()) {
+            (latestGetSavedSeconds?.invoke(videoId) ?: initialStartSeconds).coerceAtLeast(0)
+        } else {
+            0
+        }
+    }
+
+    // Track YouTube currentTime via postMessage and resume at the saved second whenever
+    // movableContentOf reparents the iframe across 840dp and causes a browser reload.
+    DisposableEffect(videoId, iframeEl) {
+        val iframe = iframeEl
+        if (iframe == null || videoId.isEmpty()) {
+            return@DisposableEffect onDispose {}
+        }
+        val handle = jsAttachYoutubeTracking(
+            iframe = iframe,
+            initialSec = mountStartSeconds,
+            onReadyLoad = {
+                isIframeReady = true
+                if (latestIsObscured) {
+                    jsSetYoutubeObscured(iframe, true)
+                }
+            },
+            onTimeUpdate = { seconds ->
+                latestOnPlaybackPositionChange?.invoke(videoId, seconds)
+            },
+            getSavedSec = {
+                (latestGetSavedSeconds?.invoke(videoId) ?: initialStartSeconds).coerceAtLeast(0)
+            },
+            isObscuredNow = { latestIsObscured },
+        )
+        trackingHandle = handle
+        onDispose {
+            jsDisposeYoutubeTracking(handle)
+            if (trackingHandle === handle) {
+                trackingHandle = null
+            }
+        }
     }
 
     // 4s safety fallback to dismiss the loading spinner if iframe onload is blocked.
@@ -558,8 +809,21 @@ fun KmpYoutubeVideoPlayer(
         return
     }
 
-    val embedUrl = remember(videoId) {
-        "https://www.youtube-nocookie.com/embed/$videoId?autoplay=1&rel=0&modestbranding=1&enablejsapi=1"
+    val embedUrl = remember(videoId, mountStartSeconds) {
+        buildString {
+            append("https://www.youtube-nocookie.com/embed/")
+            append(videoId)
+            append("?autoplay=1&rel=0&modestbranding=1&enablejsapi=1")
+            val origin = jsEncodedOrigin()
+            if (origin.isNotEmpty()) {
+                append("&origin=")
+                append(origin)
+            }
+            if (mountStartSeconds > 0) {
+                append("&start=")
+                append(mountStartSeconds)
+            }
+        }
     }
 
     Box(
@@ -677,6 +941,8 @@ fun KmpYoutubeVideoPlayer(
                     jsSetYoutubeObscured(iframe, isObscured)
                 },
                 onRelease = { iframe ->
+                    jsDisposeYoutubeTracking(trackingHandle)
+                    trackingHandle = null
                     if (iframeEl === iframe) iframeEl = null
                     iframe.onload = null
                     iframe.src = "about:blank"

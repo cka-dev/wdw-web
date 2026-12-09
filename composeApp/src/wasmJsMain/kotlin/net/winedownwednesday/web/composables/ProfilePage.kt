@@ -1289,6 +1289,7 @@ fun DeleteAccountSection(
     onConfirmTextChange: ((String) -> Unit)? = null,
     deleteError: String? = null,
     onDeleteErrorChange: ((String?) -> Unit)? = null,
+    confirmFieldModifier: Modifier = Modifier,
 ) {
     var localShowConfirm by rememberSaveable { mutableStateOf(false) }
     var localConfirmText by rememberSaveable { mutableStateOf("") }
@@ -1377,7 +1378,7 @@ fun DeleteAccountSection(
                         focusedBorderColor = Color(0xFFFF6B6B),
                         unfocusedBorderColor = Color(0xFF444444)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = confirmFieldModifier.fillMaxWidth()
                 )
                 if (activeDeleteError != null) {
                     Spacer(Modifier.height(8.dp))

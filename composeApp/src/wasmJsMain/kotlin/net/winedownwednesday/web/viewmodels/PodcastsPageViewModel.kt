@@ -9,8 +9,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.winedownwednesday.web.data.Episode
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.repositories.AppRepository
 
 class PodcastsPageViewModel(
@@ -34,6 +36,9 @@ class PodcastsPageViewModel(
 
     private val _playingEpisodeId = MutableStateFlow<Long?>(null)
     val playingEpisodeId: StateFlow<Long?> = _playingEpisodeId.asStateFlow()
+
+    private val _episodePlaybackSeconds = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val episodePlaybackSeconds: StateFlow<Map<String, Int>> = _episodePlaybackSeconds.asStateFlow()
 
     private val _isManualRefreshing = MutableStateFlow(false)
     val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
@@ -88,6 +93,45 @@ class PodcastsPageViewModel(
 
     fun setPlayingEpisodeId(id: Long?) {
         _playingEpisodeId.value = id
+    }
+
+    private fun playbackDraftKey(videoId: String): String = "public:yt_time:$videoId"
+
+    /**
+     * Returns the last known playback position (in whole seconds) for [videoId],
+     * hydrating from [DraftStorage] on first read after an `F5` reload.
+     */
+    fun getPlaybackPosition(videoId: String): Int {
+        if (videoId.isBlank()) return 0
+        _episodePlaybackSeconds.value[videoId]?.let { return it }
+        val persisted = DraftStorage.loadString(playbackDraftKey(videoId))
+            ?.trim()
+            ?.toIntOrNull()
+            ?.coerceAtLeast(0)
+            ?: 0
+        if (persisted > 0) {
+            _episodePlaybackSeconds.update { current ->
+                if (current[videoId] == persisted) current else current + (videoId to persisted)
+            }
+        }
+        return persisted
+    }
+
+    /**
+     * Records the latest playback timestamp for [videoId] (deduped by whole second)
+     * and mirrors it to [DraftStorage] so `F5` reloads and `840dp` DOM reparenting
+     * resume near the exact timestamp instead of `0:00`.
+     */
+    fun updatePlaybackPosition(videoId: String, seconds: Int) {
+        if (videoId.isBlank()) return
+        val clamped = seconds.coerceAtLeast(0)
+        if (_episodePlaybackSeconds.value[videoId] == clamped) return
+        _episodePlaybackSeconds.update { it + (videoId to clamped) }
+        if (clamped > 0) {
+            DraftStorage.saveString(playbackDraftKey(videoId), clamped.toString())
+        } else {
+            DraftStorage.remove(playbackDraftKey(videoId))
+        }
     }
 
     fun refresh(onComplete: () -> Unit = {}) {

@@ -27,6 +27,7 @@ import kotlin.js.Promise
         hasPersistedSession: false,
         authObserver: null,
         fireNullOnObserve: false,
+        fireUserOnObserve: false,
         signInDelayMs: 0,
         fetchCalls: [],
         streamDisconnectCount: 0,
@@ -50,6 +51,11 @@ import kotlin.js.Promise
             if (state.fireNullOnObserve) {
                 Promise.resolve().then(() => {
                     if (state.authObserver) state.authObserver(null);
+                });
+            } else if (state.fireUserOnObserve && state.currentUser) {
+                const persistedUser = state.currentUser;
+                Promise.resolve().then(() => {
+                    if (state.authObserver) state.authObserver(persistedUser);
                 });
             }
             return () => { state.authObserver = null; };
@@ -132,6 +138,7 @@ internal external fun installTestBridgeHarness()
         st.hasPersistedSession = false;
         st.authObserver = null;
         st.fireNullOnObserve = false;
+        st.fireUserOnObserve = false;
         st.signInDelayMs = 0;
         st.routes = Object.create(null);
     }
@@ -185,6 +192,22 @@ internal external fun configureMockSignIn(
     email: String,
     fireNullOnObserve: Boolean,
     signInDelayMs: Int,
+)
+
+@JsFun(
+    """(uid, email) => {
+    const st = window.__wdwTestState;
+    if (st) {
+        st.hasPersistedSession = true;
+        st.fireNullOnObserve = false;
+        st.fireUserOnObserve = true;
+        st.currentUser = { uid: uid, email: email };
+    }
+}"""
+)
+internal external fun configurePersistedSessionBoot(
+    uid: String,
+    email: String,
 )
 
 @JsFun(

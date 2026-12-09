@@ -224,17 +224,14 @@ fun AboutPage(
     }
     }
 
-    if (isTouchDevice) {
-        WdwPullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                viewModel.refresh {}
-            },
-            modifier = Modifier.fillMaxSize()
-        ) { aboutContent() }
-    } else {
-        aboutContent()
-    }
+    WdwPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            viewModel.refresh {}
+        },
+        enabled = isTouchDevice,
+        modifier = Modifier.fillMaxSize()
+    ) { aboutContent() }
 
     selectedSection?.let { section ->
         AboutSectionDialog(

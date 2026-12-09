@@ -701,17 +701,14 @@ fun BlogPage(
     }
     }
 
-    if (isTouchDevice) {
-        WdwPullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                viewModel.refresh {}
-            },
-            modifier = Modifier.fillMaxSize()
-        ) { blogContent() }
-    } else {
-        blogContent()
-    }
+    WdwPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            viewModel.refresh {}
+        },
+        enabled = isTouchDevice,
+        modifier = Modifier.fillMaxSize()
+    ) { blogContent() }
 }
 
 @Composable

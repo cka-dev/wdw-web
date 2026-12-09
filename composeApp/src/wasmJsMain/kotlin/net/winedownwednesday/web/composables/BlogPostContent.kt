@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,8 +80,10 @@ fun BlogPostContent(
             .background(MaterialTheme.colorScheme.background),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        blocks.forEach { block ->
-            BlogBlockItem(block = block)
+        blocks.forEachIndexed { index, block ->
+            key("block_${index}_${block::class.simpleName}") {
+                BlogBlockItem(block = block)
+            }
         }
     }
 }
@@ -204,6 +207,9 @@ fun BlogBlockItem(block: ContentBlock) {
         is ContentBlock.Code -> {
             val codeBody = block.code.ifBlank { block.text }
             if (codeBody.isNotBlank()) {
+                // rememberScrollState() is backed by rememberSaveable, so horizontal code
+                // scroll survives LazyColumn recycling inside keyed blogContentBlocks items.
+                val codeScrollState = rememberScrollState()
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -225,7 +231,7 @@ fun BlogBlockItem(block: ContentBlock) {
                                 fontFamily = FontFamily.Monospace
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                            modifier = Modifier.horizontalScroll(codeScrollState)
                         )
                     }
                 }

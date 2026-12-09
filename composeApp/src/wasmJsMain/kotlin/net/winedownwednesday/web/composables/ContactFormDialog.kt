@@ -45,10 +45,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.vibrate
 
 import net.winedownwednesday.web.data.network.CloudFunctionUrls
@@ -116,14 +119,50 @@ private suspend fun postContactForm(url: String, body: String) =
     }
 
 private val CONTACT_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+private const val CONTACT_FORM_DRAFT_KEY = "public:contact_form"
+private val contactDraftJson = Json { ignoreUnknownKeys = true }
+
+@Serializable
+private data class ContactFormDraft(
+    val name: String = "",
+    val email: String = "",
+    val message: String = "",
+)
+
+private fun loadContactFormDraft(): ContactFormDraft? {
+    val raw = DraftStorage.loadString(CONTACT_FORM_DRAFT_KEY) ?: return null
+    return try {
+        contactDraftJson.decodeFromString(ContactFormDraft.serializer(), raw)
+    } catch (_: Exception) {
+        DraftStorage.remove(CONTACT_FORM_DRAFT_KEY)
+        null
+    }
+}
+
+private fun saveContactFormDraft(name: String, email: String, message: String) {
+    if (name.isEmpty() && email.isEmpty() && message.isEmpty()) {
+        DraftStorage.remove(CONTACT_FORM_DRAFT_KEY)
+        return
+    }
+    try {
+        val encoded = contactDraftJson.encodeToString(
+            ContactFormDraft.serializer(),
+            ContactFormDraft(name = name, email = email, message = message),
+        )
+        DraftStorage.saveString(CONTACT_FORM_DRAFT_KEY, encoded)
+    } catch (_: Exception) {
+        // Ignore storage/serialization errors so typing is never interrupted
+    }
+}
 
 // ── Dialog ────────────────────────────────────────────────────────────────────
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactFormDialog(onDismiss: () -> Unit) {
-    var name      by rememberSaveable { mutableStateOf("") }
-    var email     by rememberSaveable { mutableStateOf("") }
-    var message   by rememberSaveable { mutableStateOf("") }
+    val initialDraft = remember { loadContactFormDraft() }
+    var name      by rememberSaveable { mutableStateOf(initialDraft?.name.orEmpty()) }
+    var email     by rememberSaveable { mutableStateOf(initialDraft?.email.orEmpty()) }
+    var message   by rememberSaveable { mutableStateOf(initialDraft?.message.orEmpty()) }
     var nameErr   by rememberSaveable { mutableStateOf("") }
     var emailErr  by rememberSaveable { mutableStateOf("") }
     var msgErr    by rememberSaveable { mutableStateOf("") }
@@ -159,6 +198,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                     put("message", message)
                 }.toString()
                 postContactForm(CloudFunctionUrls.SEND_CONTACT_EMAIL, json)
+                DraftStorage.remove(CONTACT_FORM_DRAFT_KEY)
                 success = true
                 hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
             } catch (e: CancellationException) {
@@ -228,21 +268,33 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                         label = "Name",
                         value = name,
                         error = nameErr,
-                        onValueChange = { name = it; nameErr = "" }
+                        onValueChange = {
+                            name = it
+                            nameErr = ""
+                            saveContactFormDraft(it, email, message)
+                        }
                     )
                     Spacer(Modifier.height(12.dp))
                     ContactField(
                         label = "Your email",
                         value = email,
                         error = emailErr,
-                        onValueChange = { email = it; emailErr = "" }
+                        onValueChange = {
+                            email = it
+                            emailErr = ""
+                            saveContactFormDraft(name, it, message)
+                        }
                     )
                     Spacer(Modifier.height(12.dp))
                     ContactField(
                         label = "Message",
                         value = message,
                         error = msgErr,
-                        onValueChange = { message = it; msgErr = "" },
+                        onValueChange = {
+                            message = it
+                            msgErr = ""
+                            saveContactFormDraft(name, email, it)
+                        },
                         minLines = 4
                     )
                     AnimatedVisibility(submitErr.isNotEmpty()) {

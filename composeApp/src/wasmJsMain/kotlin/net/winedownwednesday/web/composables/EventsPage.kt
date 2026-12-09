@@ -116,6 +116,7 @@ import coil3.size.Size
 import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
@@ -125,6 +126,7 @@ import net.winedownwednesday.web.vibrate
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.MediaItem
 import net.winedownwednesday.web.data.MediaType
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.ApiResult
@@ -136,6 +138,10 @@ import net.winedownwednesday.web.utils.toEventLocalDate
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
+import net.winedownwednesday.web.viewmodels.RsvpFormDraft
+import net.winedownwednesday.web.viewmodels.loadRsvpFormDraft
+import net.winedownwednesday.web.viewmodels.rsvpDraftKey
+import net.winedownwednesday.web.viewmodels.saveRsvpFormDraft
 import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
 import org.w3c.dom.HTMLVideoElement
@@ -185,6 +191,7 @@ fun EventsPage(
     val selectedEvent by viewModel.selectedEvent.collectAsStateWithLifecycle()
     val galleryOpen by viewModel.galleryOpen.collectAsStateWithLifecycle()
     val galleryPageIndex by viewModel.galleryPageIndex.collectAsStateWithLifecycle()
+    val galleryCarouselIndex by viewModel.galleryCarouselIndex.collectAsStateWithLifecycle()
     val showDetailQrDialog by viewModel.showDetailQrDialog.collectAsStateWithLifecycle()
     val eventForRsvp by viewModel.eventForRsvp.collectAsStateWithLifecycle()
     val isSubmittingRsvp by viewModel.isSubmittingRsvp.collectAsStateWithLifecycle()
@@ -194,6 +201,7 @@ fun EventsPage(
     val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
     val userProfileData by authPageViewModel.profileData.collectAsStateWithLifecycle()
+    val authEmail by authPageViewModel.email.collectAsStateWithLifecycle()
     val isFetchingProfile by authPageViewModel.isFetchingProfile.collectAsStateWithLifecycle()
     val profileFetchFailed by authPageViewModel.profileFetchFailed.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
@@ -440,17 +448,14 @@ fun EventsPage(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isTouchDevice) {
-            WdwPullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = {
-                    viewModel.refresh {}
-                },
-                modifier = Modifier.fillMaxSize()
-            ) { eventsContent() }
-        } else {
-            eventsContent()
-        }
+        WdwPullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                viewModel.refresh {}
+            },
+            enabled = isTouchDevice,
+            modifier = Modifier.fillMaxSize()
+        ) { eventsContent() }
 
         var lastSelectedEvent by remember { mutableStateOf<Event?>(null) }
         SideEffect {
@@ -477,8 +482,10 @@ fun EventsPage(
                     userHasRsvped = detailHasRsvped,
                     galleryOpen = galleryOpen,
                     galleryPageIndex = galleryPageIndex,
+                    galleryCarouselIndex = galleryCarouselIndex,
                     onOpenGallery = { idx -> viewModel.openGallery(idx) },
                     onGalleryPageChange = { idx -> viewModel.setGalleryPageIndex(idx) },
+                    onGalleryCarouselIndexChange = { idx -> viewModel.setGalleryCarouselIndex(idx) },
                     onCloseGallery = { viewModel.closeGallery() },
                     showQrDialog = showDetailQrDialog,
                     onShowQrDialogChange = { viewModel.setShowDetailQrDialog(it) },
@@ -608,6 +615,7 @@ fun EventsPage(
     val rsvpTarget = eventForRsvp
     if (rsvpTarget != null) {
         val targetHasRsvped = userProfileData?.eventRsvps?.containsKey(rsvpTarget.id) == true
+        val activeRsvpUserEmail = userProfileData?.email ?: authEmail
         RSVPComponent(
             onDismissRequest = {
                 if (!isSubmittingRsvp) viewModel.setEventForRsvp(null)
@@ -620,6 +628,7 @@ fun EventsPage(
             uiState = uiState,
             userProfileData = userProfileData,
             showProgressBar = isSubmittingRsvp,
+            draftUserEmail = activeRsvpUserEmail,
             onSubmit = { rsvpRequest ->
                 if (isSubmittingRsvp) return@RSVPComponent
                 if (!NetworkMonitor.isOnline.value) {
@@ -637,6 +646,8 @@ fun EventsPage(
                 viewModel.addRsvpToEvent(rsvpRequest) { result ->
                     when (result) {
                         is ApiResult.Success -> {
+                            viewModel.clearRsvpDraft(rsvpRequest.eventId, activeRsvpUserEmail)
+                            viewModel.clearRsvpDraft(rsvpRequest.eventId, rsvpRequest.email)
                             authPageViewModel.saveRsvpInProfile(rsvpRequest) { profileOk ->
                                 viewModel.setSubmittingRsvp(false)
                                 if (!profileOk) {
@@ -867,8 +878,10 @@ fun EventDetailPopup(
     isDetailVisible: Boolean = true,
     galleryOpen: Boolean? = null,
     galleryPageIndex: Int = 0,
+    galleryCarouselIndex: Int = 0,
     onOpenGallery: ((Int) -> Unit)? = null,
     onGalleryPageChange: ((Int) -> Unit)? = null,
+    onGalleryCarouselIndexChange: ((Int) -> Unit)? = null,
     onCloseGallery: (() -> Unit)? = null,
     showQrDialog: Boolean? = null,
     onShowQrDialogChange: ((Boolean) -> Unit)? = null,
@@ -912,8 +925,10 @@ fun EventDetailPopup(
                 isDetailVisible = isDetailVisible,
                 galleryOpen = galleryOpen,
                 galleryPageIndex = galleryPageIndex,
+                galleryCarouselIndex = galleryCarouselIndex,
                 onOpenGallery = onOpenGallery,
                 onGalleryPageChange = onGalleryPageChange,
+                onGalleryCarouselIndexChange = onGalleryCarouselIndexChange,
                 onCloseGallery = onCloseGallery,
                 showQrDialogOverride = showQrDialog,
                 onShowQrDialogChange = onShowQrDialogChange,
@@ -972,8 +987,10 @@ fun EventDetailContent(
     isDetailVisible: Boolean = true,
     galleryOpen: Boolean? = null,
     galleryPageIndex: Int = 0,
+    galleryCarouselIndex: Int = 0,
     onOpenGallery: ((Int) -> Unit)? = null,
     onGalleryPageChange: ((Int) -> Unit)? = null,
+    onGalleryCarouselIndexChange: ((Int) -> Unit)? = null,
     onCloseGallery: (() -> Unit)? = null,
     showQrDialogOverride: Boolean? = null,
     onShowQrDialogChange: ((Boolean) -> Unit)? = null,
@@ -987,7 +1004,7 @@ fun EventDetailContent(
         if (onShowQrDialogChange != null) onShowQrDialogChange(value)
         else localShowQrDialog = value
     }
-    var showCalendarMenu by remember(event.id) { mutableStateOf(false) }
+    var showCalendarMenu by rememberSaveable(event.id) { mutableStateOf(false) }
 
     // URL sync: update hash while popup is open without clobbering newly navigated routes
     DisposableEffect(event.id) {
@@ -1240,14 +1257,18 @@ fun EventDetailContent(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 DisableSelection {
-                    MediaGallery(
-                        mediaItems = event.gallery,
-                        galleryOpenOverride = galleryOpen,
-                        galleryPageIndexOverride = galleryPageIndex,
-                        onOpenGallery = onOpenGallery,
-                        onGalleryPageChange = onGalleryPageChange,
-                        onCloseGallery = onCloseGallery,
-                    )
+                    key(event.id) {
+                        MediaGallery(
+                            mediaItems = event.gallery,
+                            galleryOpenOverride = galleryOpen,
+                            galleryPageIndexOverride = galleryPageIndex,
+                            savedCarouselIndex = galleryCarouselIndex,
+                            onOpenGallery = onOpenGallery,
+                            onGalleryPageChange = onGalleryPageChange,
+                            onCarouselIndexChange = onGalleryCarouselIndexChange,
+                            onCloseGallery = onCloseGallery,
+                        )
+                    }
                 }
             }
         }
@@ -1323,8 +1344,10 @@ fun MediaGallery(
     mediaItems: List<MediaItem>,
     galleryOpenOverride: Boolean? = null,
     galleryPageIndexOverride: Int? = null,
+    savedCarouselIndex: Int = 0,
     onOpenGallery: ((Int) -> Unit)? = null,
     onGalleryPageChange: ((Int) -> Unit)? = null,
+    onCarouselIndexChange: ((Int) -> Unit)? = null,
     onCloseGallery: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -1334,7 +1357,19 @@ fun MediaGallery(
     val showGallery = galleryOpenOverride ?: localShowGallery
     val selectedIndex = (galleryPageIndexOverride ?: localSelectedIndex)
         .coerceIn(0, mediaItems.lastIndex)
-    val carouselState = rememberCarouselState { mediaItems.size }
+    val clampedCarouselIndex = savedCarouselIndex.coerceIn(0, mediaItems.lastIndex)
+    val carouselState = rememberCarouselState(initialItem = clampedCarouselIndex) {
+        mediaItems.size
+    }
+    val latestOnCarouselIndexChange by rememberUpdatedState(onCarouselIndexChange)
+
+    LaunchedEffect(carouselState) {
+        snapshotFlow { carouselState.currentItem }
+            .distinctUntilChanged()
+            .collect { itemIndex ->
+                latestOnCarouselIndexChange?.invoke(itemIndex)
+            }
+    }
 
     HorizontalMultiBrowseCarousel(
         state = carouselState,
@@ -1745,7 +1780,8 @@ fun RSVPComponent(
     userProfileData: UserProfileData?,
     existingRsvp: RSVPRequest?,
     showProgressBar: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    draftUserEmail: String? = null,
 ) {
     val safeName = (userProfileData?.name ?: "").trim()
     val parts = safeName.split(EVENTS_WHITESPACE_REGEX)
@@ -1756,35 +1792,85 @@ fun RSVPComponent(
     }
 
     val numericRegex = EVENTS_NON_DIGIT_REGEX
-    val formKey = "${event.id}_${userProfileData?.email.orEmpty()}"
+    val effectiveDraftUserEmail = draftUserEmail ?: userProfileData?.email
+    val draftKey = remember(event.id, effectiveDraftUserEmail) {
+        rsvpDraftKey(event.id, effectiveDraftUserEmail)
+    }
+    val restoredDraft = remember(draftKey) {
+        loadRsvpFormDraft(draftKey)
+    }
+    val formKey = "${event.id}_${effectiveDraftUserEmail.orEmpty()}"
+
+    val defaultFirstName = existingRsvp?.firstName ?: profileDataFirstName
+    val defaultLastName = existingRsvp?.lastName ?: profileDataLastName
+    val defaultEmail = existingRsvp?.email ?: userProfileData?.email.orEmpty()
+    val defaultPhone = existingRsvp?.phoneNumber?.replace(numericRegex, "")?.take(10)
+        ?: userProfileData?.phone?.replace(numericRegex, "")?.take(10)
+        ?: ""
+    val defaultGuestsCount = (existingRsvp?.guestsCount ?: 0).coerceIn(0, 10)
+    val defaultAllowUpdates = existingRsvp?.allowUpdates ?: true
+    val defaultGuestsCountText = defaultGuestsCount.toString()
 
     var firstName by rememberSaveable(formKey) {
-        mutableStateOf(existingRsvp?.firstName ?: profileDataFirstName)
+        mutableStateOf(restoredDraft?.firstName ?: defaultFirstName)
     }
     var lastName by rememberSaveable(formKey) {
-        mutableStateOf(existingRsvp?.lastName ?: profileDataLastName)
+        mutableStateOf(restoredDraft?.lastName ?: defaultLastName)
     }
     var email by rememberSaveable(formKey) {
-        mutableStateOf(existingRsvp?.email ?: userProfileData?.email)
+        mutableStateOf(
+            restoredDraft?.email ?: (existingRsvp?.email ?: userProfileData?.email)
+        )
     }
     var phoneNumber by rememberSaveable(formKey) {
         mutableStateOf(
-            existingRsvp?.phoneNumber?.replace(
-                numericRegex, ""
-            )?.take(10)
-                ?: userProfileData?.phone?.replace(
-                    numericRegex, ""
-                )?.take(10) ?: ""
+            restoredDraft?.phoneNumber?.replace(numericRegex, "")?.take(10) ?: defaultPhone
         )
     }
     var guestsCount by rememberSaveable(formKey) {
-        mutableStateOf(existingRsvp?.guestsCount ?: 0)
+        mutableStateOf((restoredDraft?.guestsCount ?: defaultGuestsCount).coerceIn(0, 10))
     }
     var allowUpdates by rememberSaveable(formKey) {
-        mutableStateOf(existingRsvp?.allowUpdates ?: true)
+        mutableStateOf(restoredDraft?.allowUpdates ?: defaultAllowUpdates)
     }
     var guestsCountText by rememberSaveable(formKey) {
-        mutableStateOf(existingRsvp?.guestsCount?.toString() ?: "0")
+        mutableStateOf(restoredDraft?.guestsCountText ?: defaultGuestsCountText)
+    }
+
+    LaunchedEffect(
+        draftKey,
+        firstName,
+        lastName,
+        email,
+        phoneNumber,
+        guestsCount,
+        guestsCountText,
+        allowUpdates,
+    ) {
+        val currentEmail = email ?: ""
+        val isModified = firstName != defaultFirstName ||
+            lastName != defaultLastName ||
+            currentEmail != defaultEmail ||
+            phoneNumber != defaultPhone ||
+            guestsCount != defaultGuestsCount ||
+            guestsCountText != defaultGuestsCountText ||
+            allowUpdates != defaultAllowUpdates
+        if (isModified) {
+            saveRsvpFormDraft(
+                draftKey,
+                RsvpFormDraft(
+                    firstName = firstName,
+                    lastName = lastName,
+                    email = currentEmail,
+                    phoneNumber = phoneNumber,
+                    guestsCount = guestsCount,
+                    guestsCountText = guestsCountText,
+                    allowUpdates = allowUpdates,
+                ),
+            )
+        } else {
+            DraftStorage.remove(draftKey)
+        }
     }
 
     var firstNameError by rememberSaveable(formKey) { mutableStateOf("") }

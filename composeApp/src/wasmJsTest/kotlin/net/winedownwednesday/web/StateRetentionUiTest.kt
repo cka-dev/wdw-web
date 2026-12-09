@@ -6,14 +6,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,25 +29,32 @@ import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import net.winedownwednesday.web.composables.BirthDateField
 import net.winedownwednesday.web.composables.ContactFormDialog
+import net.winedownwednesday.web.composables.HeightClass
 import net.winedownwednesday.web.composables.LocalFeatureFlags
+import net.winedownwednesday.web.composables.LocalIsTouchDevice
 import net.winedownwednesday.web.composables.LocalShimmerProgress
+import net.winedownwednesday.web.composables.MembersPage
 import net.winedownwednesday.web.composables.RSVPComponent
 import net.winedownwednesday.web.composables.SearchBar
 import net.winedownwednesday.web.composables.SettingsPage
@@ -53,16 +63,22 @@ import net.winedownwednesday.web.composables.SkeletonBox
 import net.winedownwednesday.web.composables.Toast
 import net.winedownwednesday.web.composables.WdwOutlinedTextField
 import net.winedownwednesday.web.composables.WdwPhoneOutlinedTextField
+import net.winedownwednesday.web.composables.WdwPullToRefreshBox
 import net.winedownwednesday.web.composables.WdwTheme
 import net.winedownwednesday.web.composables.WidthClass
+import net.winedownwednesday.web.composables.WindowSizeInfo
 import net.winedownwednesday.web.composables.WriteReviewDialog
 import net.winedownwednesday.web.composables.rememberWindowSizeInfo
 import net.winedownwednesday.web.data.Event
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.models.FeatureFlags
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
+import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
+import net.winedownwednesday.web.viewmodels.MembersPageViewModel
 import org.koin.compose.KoinApplication
+import org.koin.core.context.stopKoin
 import org.koin.dsl.koinConfiguration
 import org.koin.dsl.module
 import kotlin.test.Test
@@ -73,6 +89,14 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
 class StateRetentionUiTest {
+
+    private fun resetKoinSafely() {
+        try {
+            stopKoin()
+        } catch (_: Throwable) {
+            // No active Koin context to stop
+        }
+    }
 
     // ── SHELL-06: WindowSizeInfo recomputes on LocalDensity change ───────
 
@@ -536,47 +560,52 @@ class StateRetentionUiTest {
     @Test
     fun settingsPagePreservesOpenDialogAndDangerZoneDraftAcross840dpResize() = runComposeUiTest {
         withTestBridgeHarness {
-            var isCompact by mutableStateOf(false)
-            val repo = createTestAppRepository()
-            val authVm = AuthPageViewModel(repo)
+            resetKoinSafely()
+            try {
+                var isCompact by mutableStateOf(false)
+                val repo = createTestAppRepository()
+                val authVm = AuthPageViewModel(repo)
 
-            setContent {
-                KoinApplication(configuration = koinConfiguration {
-                    modules(module { single { repo } })
-                }) {
-                    CompositionLocalProvider(LocalFeatureFlags provides FeatureFlags()) {
-                        WdwTheme {
-                            SettingsPage(
-                                isCompactScreen = isCompact,
-                                viewModel = authVm,
-                                onLogout = {},
-                                onNavigateBack = {},
-                            )
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(module { single { repo } })
+                    }) {
+                        CompositionLocalProvider(LocalFeatureFlags provides FeatureFlags()) {
+                            WdwTheme {
+                                SettingsPage(
+                                    isCompactScreen = isCompact,
+                                    viewModel = authVm,
+                                    onLogout = {},
+                                    onNavigateBack = {},
+                                )
+                            }
                         }
                     }
                 }
+
+                waitForIdle()
+                // Tap Security sidebar item (index 0) and open Link Password dialog
+                onAllNodesWithText("Security")[0].performClick()
+                waitForIdle()
+                onNodeWithText("Link Password").performClick()
+                waitForIdle()
+                onNodeWithText("Set a password for your account to use as an alternative login method.")
+                    .assertIsDisplayed()
+
+                // Resize Expanded -> Compact (crossing 840dp) — hoisted dialog must remain open!
+                isCompact = true
+                waitForIdle()
+                onNodeWithText("Set a password for your account to use as an alternative login method.")
+                    .assertIsDisplayed()
+
+                // Resize Compact -> Expanded — dialog still open!
+                isCompact = false
+                waitForIdle()
+                onNodeWithText("Set a password for your account to use as an alternative login method.")
+                    .assertIsDisplayed()
+            } finally {
+                resetKoinSafely()
             }
-
-            waitForIdle()
-            // Tap Security sidebar item (index 0) and open Link Password dialog
-            onAllNodesWithText("Security")[0].performClick()
-            waitForIdle()
-            onNodeWithText("Link Password").performClick()
-            waitForIdle()
-            onNodeWithText("Set a password for your account to use as an alternative login method.")
-                .assertIsDisplayed()
-
-            // Resize Expanded -> Compact (crossing 840dp) — hoisted dialog must remain open!
-            isCompact = true
-            waitForIdle()
-            onNodeWithText("Set a password for your account to use as an alternative login method.")
-                .assertIsDisplayed()
-
-            // Resize Compact -> Expanded — dialog still open!
-            isCompact = false
-            waitForIdle()
-            onNodeWithText("Set a password for your account to use as an alternative login method.")
-                .assertIsDisplayed()
         }
     }
 
@@ -637,5 +666,364 @@ class StateRetentionUiTest {
         waitForIdle()
         assertEquals(false, showPicker)
         assertEquals("07/04/1995", birthDate)
+    }
+
+    // ── Pass 2: WdwPullToRefreshBox(enabled) invariant slot ──────────────
+
+    @Test
+    fun wdwPullToRefreshBoxPreservesInnerCounterAndTextFieldStateWhenTogglingEnabled() = runComposeUiTest {
+        var ptrEnabled by mutableStateOf(true)
+        var mountCount = 0
+
+        setContent {
+            WdwTheme {
+                WdwPullToRefreshBox(
+                    isRefreshing = false,
+                    onRefresh = {},
+                    enabled = ptrEnabled,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    var counter by remember { mutableIntStateOf(0) }
+                    val textFieldState = rememberTextFieldState(initialText = "")
+                    LaunchedEffect(Unit) { mountCount++ }
+                    Column {
+                        Text("ptr_counter=$counter")
+                        androidx.compose.material3.Button(
+                            onClick = { counter++ },
+                            modifier = Modifier.testTag("ptr_inc_btn"),
+                        ) {
+                            Text("Inc PTR")
+                        }
+                        OutlinedTextField(
+                            state = textFieldState,
+                            label = { Text("Draft input") },
+                            modifier = Modifier.testTag("ptr_text_field"),
+                        )
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        assertEquals(1, mountCount)
+        onNodeWithTag("ptr_inc_btn").performClick()
+        onNodeWithTag("ptr_text_field").requestFocus()
+        onNodeWithTag("ptr_text_field").performTextInput("Survives toggle")
+        waitForIdle()
+        onNodeWithText("ptr_counter=1").assertIsDisplayed()
+        onNodeWithTag("ptr_text_field").assertTextContains("Survives toggle")
+        onNodeWithTag("ptr_text_field").assertIsFocused()
+
+        // Toggle enabled = true -> false (desktop/hybrid switch)
+        ptrEnabled = false
+        waitForIdle()
+        assertEquals(1, mountCount)
+        onNodeWithText("ptr_counter=1").assertIsDisplayed()
+        onNodeWithTag("ptr_text_field").assertTextContains("Survives toggle")
+        onNodeWithTag("ptr_text_field").assertIsFocused()
+
+        // Toggle enabled = false -> true
+        ptrEnabled = true
+        waitForIdle()
+        assertEquals(1, mountCount)
+        onNodeWithText("ptr_counter=1").assertIsDisplayed()
+        onNodeWithTag("ptr_text_field").assertTextContains("Survives toggle")
+        onNodeWithTag("ptr_text_field").assertIsFocused()
+    }
+
+    // ── Pass 2: MembersPage movableContentOf SearchBar focus across 840dp
+
+    @Test
+    fun membersPageSearchBarPreservesTypedQueryAndFocusAcross840dpResize() = runComposeUiTest {
+        withTestBridgeHarness {
+            resetKoinSafely()
+            try {
+                setMockFetchRoute(
+                    pattern = "getInitialData",
+                    body = """
+                        {
+                          "members": [
+                            {"id": 1, "name": "Maya Lin", "memberType": "LEADER", "isEmeritus": false, "bio": "Wine enthusiast"},
+                            {"id": 2, "name": "Marcus Cole", "memberType": "MEMBER", "isEmeritus": false, "bio": "Cabernet fan"}
+                          ]
+                        }
+                    """.trimIndent(),
+                )
+                var sizeInfo by mutableStateOf(WindowSizeInfo(WidthClass.Expanded, HeightClass.Medium))
+                val repo = createTestAppRepository()
+                val membersVm = MembersPageViewModel(repo)
+
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(
+                            module {
+                                single { repo }
+                                single { membersVm }
+                            },
+                        )
+                    }) {
+                        CompositionLocalProvider(LocalIsTouchDevice provides false) {
+                            WdwTheme {
+                                MembersPage(
+                                    sizeInfo = sizeInfo,
+                                    uiState = LoginUIState.Idle,
+                                    userProfileData = null,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                val searchField = onNode(hasSetTextAction())
+                searchField.requestFocus()
+                searchField.performTextInput("Maya")
+                waitForIdle()
+                searchField.assertTextContains("Maya")
+                searchField.assertIsFocused()
+                assertEquals("Maya", membersVm.searchQuery.value)
+
+                // Resize Expanded (>=840dp) -> Medium (<840dp): movableContentOf preserves query AND focus!
+                sizeInfo = WindowSizeInfo(WidthClass.Medium, HeightClass.Medium)
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("Maya")
+                onNode(hasSetTextAction()).assertIsFocused()
+
+                // Resize Medium (<840dp) -> Expanded (>=840dp): query AND focus still preserved!
+                sizeInfo = WindowSizeInfo(WidthClass.Expanded, HeightClass.Medium)
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("Maya")
+                onNode(hasSetTextAction()).assertIsFocused()
+            } finally {
+                resetKoinSafely()
+            }
+        }
+    }
+
+    // ── Pass 2: SettingsPage movableContentOf DeleteAccountSection focus ─
+
+    @Test
+    fun settingsPageDeleteAccountSectionPreservesTypedTextAndFocusAcross840dpResize() = runComposeUiTest {
+        withTestBridgeHarness {
+            resetKoinSafely()
+            try {
+                var isCompact by mutableStateOf(true)
+                val repo = createTestAppRepository()
+                val authVm = AuthPageViewModel(repo)
+
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(module { single { repo } })
+                    }) {
+                        CompositionLocalProvider(
+                            LocalFeatureFlags provides FeatureFlags(notificationPreferences = false),
+                        ) {
+                            WdwTheme {
+                                SettingsPage(
+                                    isCompactScreen = isCompact,
+                                    viewModel = authVm,
+                                    onLogout = {},
+                                    onNavigateBack = {},
+                                )
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                // In Compact mode, scroll to Delete My Account, expand & focus confirmation input
+                onNodeWithText("Delete My Account").performScrollTo().performClick()
+                waitForIdle()
+                val confirmField = onNode(hasSetTextAction())
+                confirmField.performScrollTo()
+                confirmField.requestFocus()
+                confirmField.performTextInput("DELETE MY")
+                waitForIdle()
+                confirmField.assertTextContains("DELETE MY")
+                confirmField.assertIsFocused()
+
+                // Resize Compact (<840dp) -> Expanded (>=840dp): Danger Zone selected + focus preserved!
+                isCompact = false
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("DELETE MY")
+                onNode(hasSetTextAction()).assertIsFocused()
+
+                // Continue typing in Expanded, then resize back Expanded -> Compact: focus STILL preserved!
+                onNode(hasSetTextAction()).performTextInput(" ACC")
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("DELETE MY ACC")
+                onNode(hasSetTextAction()).assertIsFocused()
+
+                isCompact = true
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("DELETE MY ACC")
+                onNode(hasSetTextAction()).assertIsFocused()
+            } finally {
+                resetKoinSafely()
+            }
+        }
+    }
+
+    // ── Pass 2: ContactFormDialog F5 persistence & submit wipe ──────────
+
+    @Test
+    fun contactFormDialogRestoresDraftAcrossRemountAndWipesOnSubmit() = runComposeUiTest {
+        withTestBridgeHarness {
+            try {
+                DraftStorage.clearPrefix("")
+                setMockFetchRoute(
+                    pattern = "sendcontactemail",
+                    body = """{"success":true}""",
+                    status = 200,
+                )
+                var showDialog by mutableStateOf(true)
+                var mountGeneration by mutableIntStateOf(0)
+
+                setContent {
+                    WdwTheme {
+                        if (showDialog) {
+                            key(mountGeneration) {
+                                ContactFormDialog(onDismiss = { showDialog = false })
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                onNodeWithText("Name").performTextInput("Jordan F5 Reload")
+                onNodeWithText("Your email").performTextInput("jordan@winedown.app")
+                onNodeWithText("Message").performTextInput("Testing F5 draft persistence")
+                waitForIdle()
+
+                assertTrue(
+                    DraftStorage.loadString("public:contact_form")?.contains("Jordan F5 Reload") == true,
+                )
+
+                // Simulate F5 reload: unmount dialog completely and mount fresh instance
+                showDialog = false
+                waitForIdle()
+                mountGeneration++
+                showDialog = true
+                waitForIdle()
+
+                onNodeWithText("Name").assertTextContains("Jordan F5 Reload")
+                onNodeWithText("Your email").assertTextContains("jordan@winedown.app")
+                onNodeWithText("Message").assertTextContains("Testing F5 draft persistence")
+
+                // Submit succeeds -> DraftStorage entry is removed deterministically
+                onNodeWithText("Send Message").performClick()
+                waitForIdle()
+                var elapsed = 0
+                while (elapsed < 3000 && DraftStorage.loadString("public:contact_form") != null) {
+                    realDelay(25)
+                    waitForIdle()
+                    elapsed += 25
+                }
+                assertNull(DraftStorage.loadString("public:contact_form"))
+                onNodeWithText("Message sent!").assertIsDisplayed()
+
+                // Remounting after successful submit starts with blank fields
+                showDialog = false
+                waitForIdle()
+                mountGeneration++
+                showDialog = true
+                waitForIdle()
+                onNodeWithText("Jordan F5 Reload").assertDoesNotExist()
+            } finally {
+                DraftStorage.clearPrefix("")
+            }
+        }
+    }
+
+    // ── Pass 2: RSVPComponent DraftStorage hydration over profile prefill
+
+    @Test
+    fun rsvpComponentRestoresDraftOverProfilePrefillAcrossRemountAndClearsOnClearRsvpDraft() = runComposeUiTest {
+        withTestBridgeHarness {
+            try {
+                DraftStorage.clearPrefix("")
+                val repo = createTestAppRepository()
+                val eventsVm = EventsPageViewModel(repo)
+                val event = Event(
+                    id = 88L,
+                    name = "Reserve Pour",
+                    date = "2099-11-20",
+                    time = "7:00 PM",
+                    location = "Atlanta, GA",
+                    description = "Fall tasting",
+                )
+                val profile = UserProfileData(
+                    name = "Jordan Blake",
+                    email = "jordan@winedown.app",
+                    phone = "4045551234",
+                    isVerified = true,
+                )
+                var showModal by mutableStateOf(true)
+                var generation by mutableIntStateOf(0)
+
+                setContent {
+                    WdwTheme {
+                        if (showModal) {
+                            key(generation) {
+                                RSVPComponent(
+                                    event = event,
+                                    onDismissRequest = { showModal = false },
+                                    onSubmit = {},
+                                    isCompactScreen = false,
+                                    uiState = LoginUIState.Authenticated,
+                                    userProfileData = profile,
+                                    existingRsvp = null,
+                                    showProgressBar = false,
+                                    draftUserEmail = profile.email,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                val list = onNode(hasScrollToKeyAction())
+                list.performScrollToKey("rsvp_names")
+                onNodeWithText("First Name").performTextReplacement("Alex F5")
+                list.performScrollToKey("rsvp_guests")
+                onNodeWithContentDescription("Increase guests count").performClick()
+                waitForIdle()
+
+                assertTrue(
+                    DraftStorage.loadString("user:jordan@winedown.app:event_rsvp:88")
+                        ?.contains("Alex F5") == true,
+                )
+
+                // Simulate F5 reload: unmount & remount fresh RSVPComponent
+                showModal = false
+                waitForIdle()
+                generation++
+                showModal = true
+                waitForIdle()
+
+                // Restored draft MUST take precedence over userProfileData ("Jordan")
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_names")
+                onNodeWithText("First Name").assertTextContains("Alex F5")
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_guests")
+                onNodeWithText("Guests").assertTextContains("1")
+
+                // Clear draft (as on submit success) -> remount falls back to profile prefill ("Jordan")
+                eventsVm.clearRsvpDraft(event.id, profile.email)
+                assertNull(DraftStorage.loadString("user:jordan@winedown.app:event_rsvp:88"))
+
+                showModal = false
+                waitForIdle()
+                generation++
+                showModal = true
+                waitForIdle()
+
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_names")
+                onNodeWithText("First Name").assertTextContains("Jordan")
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_guests")
+                onNodeWithText("Guests").assertTextContains("0")
+            } finally {
+                DraftStorage.clearPrefix("")
+            }
+        }
     }
 }

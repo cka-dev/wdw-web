@@ -81,6 +81,7 @@ import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import kotlinx.serialization.modules.subclass
 import net.winedownwednesday.web.AiBridge
@@ -393,6 +394,7 @@ fun AppNavigation(
         eventsViewModel.clearUserState()
         blogViewModel.clearUserState()
         membersViewModel.clearUserState()
+        DraftStorage.clearAllUserDrafts()
         if (isAiBridgeReady()) {
             try {
                 AiBridge.destroy()

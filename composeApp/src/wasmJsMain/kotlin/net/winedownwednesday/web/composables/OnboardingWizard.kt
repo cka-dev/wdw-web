@@ -71,7 +71,7 @@ fun OnboardingWizard(
     val draft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
 
-    LaunchedEffect(userEmail, profile?.isVerified) {
+    LaunchedEffect(userEmail, profile?.email, profile?.isVerified, profile?.profileImageUrl) {
         viewModel.startOnboardingIfNeeded(profile, userEmail)
     }
 

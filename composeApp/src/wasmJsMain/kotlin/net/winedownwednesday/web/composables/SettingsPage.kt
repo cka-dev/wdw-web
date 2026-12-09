@@ -14,10 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -48,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +54,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -86,6 +88,18 @@ enum class SettingsCategory(val label: String, val icon: ImageVector) {
     PRIVACY("Privacy & Moderation", WdwIcons.Shield),
     DANGER_ZONE("Danger Zone", WdwIcons.DeleteForever)
 }
+
+private data class DeleteAccountParams(
+    val viewModel: AuthPageViewModel,
+    val onLogout: () -> Unit,
+    val isCompactLayout: Boolean,
+    val showConfirm: Boolean,
+    val onShowConfirmChange: (Boolean) -> Unit,
+    val confirmText: String,
+    val onConfirmTextChange: (String) -> Unit,
+    val deleteError: String?,
+    val onDeleteErrorChange: (String?) -> Unit,
+)
 
 @Composable
 fun SettingsPage(
@@ -130,7 +144,7 @@ fun SettingsPage(
         }
     }
 
-    val settingsListState = rememberWdwLazyListState()
+    val compactScrollState = rememberScrollState()
     val detailScrollState = rememberScrollState()
     var lastScrolledCategoryName by rememberSaveable { mutableStateOf(selectedCategory.name) }
     LaunchedEffect(selectedCategory.name) {
@@ -150,6 +164,77 @@ fun SettingsPage(
     var showDeleteAccountConfirm by rememberSaveable { mutableStateOf(false) }
     var deleteAccountConfirmText by rememberSaveable { mutableStateOf("") }
     var deleteAccountError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Movable Danger Zone slot preserves live TextFieldState, typing focus, cursor,
+    // and IME composition across the 840dp Compact <-> Expanded layout switch.
+    // Both Compact (verticalScroll Column) and Wide (SettingsCategory.DANGER_ZONE)
+    // live in the same parent composition and are mutually exclusive under
+    // `if (isCompactScreen) ... else ...`, so FocusTargetNode transfers cleanly
+    // in both directions and this slot is never invoked twice on the same frame.
+    val sharedDeleteAccountSection = remember {
+        movableContentOf<DeleteAccountParams> { params ->
+            val focusRequester = remember { FocusRequester() }
+            var isFocusedNow by remember { mutableStateOf(false) }
+            var lastLayoutKey by remember { mutableStateOf(params.isCompactLayout) }
+            var shouldRestoreFocus by remember { mutableStateOf(false) }
+
+            if (!params.showConfirm) {
+                isFocusedNow = false
+                shouldRestoreFocus = false
+            }
+            if (params.isCompactLayout != lastLayoutKey) {
+                if (isFocusedNow && params.showConfirm) {
+                    shouldRestoreFocus = true
+                }
+                lastLayoutKey = params.isCompactLayout
+            }
+
+            LaunchedEffect(params.isCompactLayout, shouldRestoreFocus) {
+                if (shouldRestoreFocus) {
+                    shouldRestoreFocus = false
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            DeleteAccountSection(
+                viewModel = params.viewModel,
+                onLogout = params.onLogout,
+                showConfirm = params.showConfirm,
+                onShowConfirmChange = params.onShowConfirmChange,
+                confirmText = params.confirmText,
+                onConfirmTextChange = params.onConfirmTextChange,
+                deleteError = params.deleteError,
+                onDeleteErrorChange = params.onDeleteErrorChange,
+                confirmFieldModifier = Modifier
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { isFocusedNow = it.hasFocus },
+            )
+        }
+    }
+    val deleteAccountParams = DeleteAccountParams(
+        viewModel = viewModel,
+        onLogout = onLogout,
+        isCompactLayout = isCompactScreen,
+        showConfirm = showDeleteAccountConfirm,
+        onShowConfirmChange = { show ->
+            showDeleteAccountConfirm = show
+            if (show && isCompactScreen) {
+                selectedCategoryName = SettingsCategory.DANGER_ZONE.name
+            }
+        },
+        confirmText = deleteAccountConfirmText,
+        onConfirmTextChange = { text ->
+            deleteAccountConfirmText = text
+            if (isCompactScreen && text.isNotEmpty()) {
+                selectedCategoryName = SettingsCategory.DANGER_ZONE.name
+            }
+        },
+        deleteError = deleteAccountError,
+        onDeleteErrorChange = { deleteAccountError = it },
+    )
 
     // Run retry inside viewModelScope so navigation/resize never cancels shared
     // singleflight inFlightBlockedUsers in AppRepository (AUTH-16).
@@ -217,82 +302,74 @@ fun SettingsPage(
                 Spacer(Modifier.height(16.dp))
 
                 if (isCompactScreen) {
-                    // Compact: stacked cards with stable keys so async feature-flag
-                    // changes never shift item slots or reset section state (AUTH-13).
+                    // Compact: stacked cards in the parent composition with stable keys
+                    // so async feature-flag changes never shift slots (AUTH-13) and
+                    // movableContentOf transfers live FocusTargetNode across 840dp.
                     Box(modifier = Modifier.fillMaxSize()) {
-                    LazyColumn(
-                        state = settingsListState,
-                        cacheWindow = WdwListCacheWindow,
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(bottom = 120.dp)
-                    ) {
-                        if (flags.notificationPreferences) {
-                            item(key = "notifications") {
-                                NotificationsSection(
-                                    preferences = userProfile?.notificationPreferences,
-                                    isSaving = isSavingProfile,
-                                    onTogglePreference = { key, value ->
-                                        viewModel.updateNotificationPreference(key, value)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(compactScrollState)
+                                .padding(bottom = 120.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            if (flags.notificationPreferences) {
+                                key("notifications") {
+                                    NotificationsSection(
+                                        preferences = userProfile?.notificationPreferences,
+                                        isSaving = isSavingProfile,
+                                        onTogglePreference = { key, value ->
+                                            viewModel.updateNotificationPreference(key, value)
+                                        }
+                                    )
+                                }
+                            }
+                            key("security") {
+                                SecuritySection(
+                                    hasPassword = userProfile?.hasPassword ?: false,
+                                    hasPasskey = hasPasskey,
+                                    passkeyCount = passkeyCount,
+                                    passkeys = passkeys,
+                                    isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
+                                    isLoadingPasskeys = isLoadingPasskeys,
+                                    isAddingPasskey = isAddingPasskey,
+                                    passkeyError = passkeyError,
+                                    onOpenLinkPassword = { showLinkPasswordDialog = true },
+                                    onOpenChangePassword = { showChangePasswordDialog = true },
+                                    onRequestRenamePasskey = { renamePasskeyId = it },
+                                    onRequestDeletePasskey = { deletePasskeyId = it },
+                                    onAddPasskey = { viewModel.addAdditionalPasskey() },
+                                    onClearPasskeyError = { viewModel.clearPasskeyError() },
+                                )
+                            }
+                            key("privacy") {
+                                PrivacySection(
+                                    blockedUsers = blockedUsers,
+                                    isLoading = isBlockedUsersLoading,
+                                    isLoaded = blockedUsersLoaded,
+                                    errorMessage = blockedUsersError,
+                                    unblockError = unblockError,
+                                    isUnblocking = isUnblocking,
+                                    onRetry = retryBlockedUsers,
+                                    onDismissUnblockError = { unblockError = null },
+                                    onRequestUnblock = { userId ->
+                                        unblockError = null
+                                        confirmUnblockUserId = userId
                                     }
                                 )
                             }
+                            key("danger_zone") {
+                                sharedDeleteAccountSection(deleteAccountParams)
+                            }
                         }
-                        item(key = "security") {
-                            SecuritySection(
-                                hasPassword = userProfile?.hasPassword ?: false,
-                                hasPasskey = hasPasskey,
-                                passkeyCount = passkeyCount,
-                                passkeys = passkeys,
-                                isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
-                                isLoadingPasskeys = isLoadingPasskeys,
-                                isAddingPasskey = isAddingPasskey,
-                                passkeyError = passkeyError,
-                                onOpenLinkPassword = { showLinkPasswordDialog = true },
-                                onOpenChangePassword = { showChangePasswordDialog = true },
-                                onRequestRenamePasskey = { renamePasskeyId = it },
-                                onRequestDeletePasskey = { deletePasskeyId = it },
-                                onAddPasskey = { viewModel.addAdditionalPasskey() },
-                                onClearPasskeyError = { viewModel.clearPasskeyError() },
-                            )
-                        }
-                        item(key = "privacy") {
-                            PrivacySection(
-                                blockedUsers = blockedUsers,
-                                isLoading = isBlockedUsersLoading,
-                                isLoaded = blockedUsersLoaded,
-                                errorMessage = blockedUsersError,
-                                unblockError = unblockError,
-                                isUnblocking = isUnblocking,
-                                onRetry = retryBlockedUsers,
-                                onDismissUnblockError = { unblockError = null },
-                                onRequestUnblock = { userId ->
-                                    unblockError = null
-                                    confirmUnblockUserId = userId
-                                }
-                            )
-                        }
-                        item(key = "danger_zone") {
-                            DeleteAccountSection(
-                                viewModel = viewModel,
-                                onLogout = onLogout,
-                                showConfirm = showDeleteAccountConfirm,
-                                onShowConfirmChange = { showDeleteAccountConfirm = it },
-                                confirmText = deleteAccountConfirmText,
-                                onConfirmTextChange = { deleteAccountConfirmText = it },
-                                deleteError = deleteAccountError,
-                                onDeleteErrorChange = { deleteAccountError = it },
-                            )
-                        }
-                    }
-                    VerticalScrollbar(
-                        adapter  = rememberScrollbarAdapter(settingsListState),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(end = 2.dp),
-                        style    = wdwScrollbarStyle()
-                    )
+                        VerticalScrollbar(
+                            adapter  = rememberScrollbarAdapter(compactScrollState),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(end = 2.dp),
+                            style    = wdwScrollbarStyle()
+                        )
                     }
                 } else {
                     // Wide: sidebar + detail pane
@@ -418,16 +495,8 @@ fun SettingsPage(
                                                     confirmUnblockUserId = userId
                                                 }
                                             )
-                                            SettingsCategory.DANGER_ZONE -> DeleteAccountSection(
-                                                viewModel = viewModel,
-                                                onLogout = onLogout,
-                                                showConfirm = showDeleteAccountConfirm,
-                                                onShowConfirmChange = { showDeleteAccountConfirm = it },
-                                                confirmText = deleteAccountConfirmText,
-                                                onConfirmTextChange = { deleteAccountConfirmText = it },
-                                                deleteError = deleteAccountError,
-                                                onDeleteErrorChange = { deleteAccountError = it },
-                                            )
+                                            SettingsCategory.DANGER_ZONE ->
+                                                sharedDeleteAccountSection(deleteAccountParams)
                                         }
                                     }
                                 }

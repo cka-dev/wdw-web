@@ -19,6 +19,8 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.AiBridgeExt
 import net.winedownwednesday.web.FirebaseBridge
@@ -77,6 +79,9 @@ class EventsPageViewModel(
     private val _galleryPageIndex = MutableStateFlow(0)
     val galleryPageIndex: StateFlow<Int> = _galleryPageIndex.asStateFlow()
 
+    private val _galleryCarouselIndex = MutableStateFlow(0)
+    val galleryCarouselIndex: StateFlow<Int> = _galleryCarouselIndex.asStateFlow()
+
     private val _showDetailQrDialog = MutableStateFlow(false)
     val showDetailQrDialog: StateFlow<Boolean> = _showDetailQrDialog.asStateFlow()
 
@@ -109,6 +114,10 @@ class EventsPageViewModel(
 
     fun setGalleryPageIndex(index: Int) {
         _galleryPageIndex.value = index.coerceAtLeast(0)
+    }
+
+    fun setGalleryCarouselIndex(index: Int) {
+        _galleryCarouselIndex.value = index.coerceAtLeast(0)
     }
 
     fun closeGallery() {
@@ -211,6 +220,7 @@ class EventsPageViewModel(
         if (event == null || event.id != previousId) {
             _galleryOpen.value = false
             _galleryPageIndex.value = 0
+            _galleryCarouselIndex.value = 0
             _showDetailQrDialog.value = false
         }
     }
@@ -304,16 +314,23 @@ class EventsPageViewModel(
         }
     }
 
+    fun clearRsvpDraft(eventId: Long, userEmail: String?) {
+        DraftStorage.remove(rsvpDraftKey(eventId, userEmail))
+        DraftStorage.remove(rsvpDraftKey(eventId, null))
+    }
+
     fun clearUserState() {
         userSessionEpoch++
         fetchEventRecsJob?.cancel()
         fetchEventRecsJob = null
         _vinoEventSuggestions.value = emptyList()
         _isFetchingEventRecs.value = false
+        _galleryCarouselIndex.value = 0
         _eventForRsvp.value = null
         _isSubmittingRsvp.value = false
         _eventForCancelRsvp.value = null
         _cancellingEventIds.value = emptySet()
+        DraftStorage.clearAllUserDrafts()
     }
 
     fun refresh(onComplete: () -> Unit = {}) {
@@ -341,3 +358,41 @@ data class EventSuggestion(
     val name: String = "",
     val reason: String = ""
 )
+
+@Serializable
+internal data class RsvpFormDraft(
+    val firstName: String = "",
+    val lastName: String = "",
+    val email: String = "",
+    val phoneNumber: String = "",
+    val guestsCount: Int = 0,
+    val guestsCountText: String = "0",
+    val allowUpdates: Boolean = true,
+)
+
+internal fun rsvpDraftKey(eventId: Long, userEmail: String?): String {
+    val userKey = DraftStorage.normalizeUserKey(userEmail)
+    return if (userKey != null) {
+        "user:${userKey}:event_rsvp:$eventId"
+    } else {
+        "anon:event_rsvp:$eventId"
+    }
+}
+
+internal fun loadRsvpFormDraft(key: String): RsvpFormDraft? {
+    val raw = DraftStorage.loadString(key) ?: return null
+    if (raw.isBlank()) return null
+    return try {
+        JsonInstanceProvider.json.decodeFromString<RsvpFormDraft>(raw)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal fun saveRsvpFormDraft(key: String, draft: RsvpFormDraft) {
+    try {
+        DraftStorage.saveString(key, JsonInstanceProvider.json.encodeToString(draft))
+    } catch (_: Exception) {
+        // Ignore serialization or storage errors
+    }
+}

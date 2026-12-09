@@ -93,6 +93,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +111,9 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.domDataTransferOrNull
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -278,6 +282,33 @@ data class AiCallbacks(
 )
 
 val LocalAi = androidx.compose.runtime.compositionLocalOf { AiCallbacks() }
+
+private class ThreadPanelParams(
+    val viewModel: MessagingViewModel,
+    val parentMessage: JsChatMessage,
+    val currentUserId: String?,
+    val isGroupChannel: Boolean,
+    val isCompactLayout: Boolean,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is ThreadPanelParams) return false
+        return viewModel === other.viewModel &&
+            parentMessage === other.parentMessage &&
+            currentUserId == other.currentUserId &&
+            isGroupChannel == other.isGroupChannel &&
+            isCompactLayout == other.isCompactLayout
+    }
+
+    override fun hashCode(): Int {
+        var result = viewModel.hashCode()
+        result = 31 * result + parentMessage.id.hashCode()
+        result = 31 * result + (currentUserId?.hashCode() ?: 0)
+        result = 31 * result + isGroupChannel.hashCode()
+        result = 31 * result + isCompactLayout.hashCode()
+        return result
+    }
+}
 
 @Composable
 private fun ChatLoadingSkeleton(
@@ -528,6 +559,43 @@ fun MessagingScreen(
                     val isVinoDm = remember(selectedChannelId, channels) {
                         viewModel.isVinoDmChannel()
                     }
+                    val isGroupChannel = remember(selectedChannelId, channels) {
+                        channels.find { it.id == selectedChannelId }?.isDirectMessage == false
+                    }
+                    val sharedThreadPanel = remember {
+                        movableContentOf<ThreadPanelParams> { params ->
+                            val composerFocusRequester = remember { FocusRequester() }
+                            var isComposerFocused by remember { mutableStateOf(false) }
+                            var lastLayoutKey by remember { mutableStateOf(params.isCompactLayout) }
+                            var shouldRestoreFocus by remember { mutableStateOf(false) }
+                            if (params.isCompactLayout != lastLayoutKey) {
+                                if (isComposerFocused) {
+                                    shouldRestoreFocus = true
+                                }
+                                lastLayoutKey = params.isCompactLayout
+                            }
+                            LaunchedEffect(params.isCompactLayout, shouldRestoreFocus) {
+                                if (shouldRestoreFocus) {
+                                    shouldRestoreFocus = false
+                                    try {
+                                        composerFocusRequester.requestFocus()
+                                    } catch (_: Throwable) {
+                                        // Ignore if detached before focus restoration
+                                    }
+                                }
+                            }
+                            ThreadPanelHost(
+                                viewModel = params.viewModel,
+                                parentMessage = params.parentMessage,
+                                currentUserId = params.currentUserId,
+                                isGroupChannel = params.isGroupChannel,
+                                composerFieldModifier = Modifier
+                                    .focusRequester(composerFocusRequester)
+                                    .onFocusChanged { isComposerFocused = it.hasFocus },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
                     Row(modifier = Modifier.fillMaxSize()) {
                         ChatLayout(
                             isCompactScreen = isCompactScreen,
@@ -622,33 +690,46 @@ fun MessagingScreen(
                                     .fillMaxHeight()
                                     .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
                             )
-                            ThreadPanelHost(
-                                viewModel = viewModel,
-                                parentMessage = parentMsg,
-                                currentUserId = currentUserId,
-                                isGroupChannel = channels.find { it.id == selectedChannelId }?.isDirectMessage == false,
+                            Box(
                                 modifier = Modifier
                                     .weight(0.35f)
                                     .fillMaxHeight(),
-                            )
+                            ) {
+                                sharedThreadPanel(
+                                    ThreadPanelParams(
+                                        viewModel = viewModel,
+                                        parentMessage = parentMsg,
+                                        currentUserId = currentUserId,
+                                        isGroupChannel = isGroupChannel,
+                                        isCompactLayout = false,
+                                    )
+                                )
+                            }
                         }
                     }
 
-                    // Thread panel overlay on compact screens
+                    // Thread panel overlay on compact screens.
+                    // Keep `if (isCompactScreen)` outside AnimatedVisibility so crossing 840dp
+                    // never leaves `sharedThreadPanel` alive in an exiting compact branch while
+                    // the desktop branch mounts it in the same composition frame.
                     val parentMsgCompact = threadParentMessage
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isCompactScreen && parentMsgCompact != null,
-                        enter = androidx.compose.animation.slideInHorizontally { it },
-                        exit = androidx.compose.animation.slideOutHorizontally { it }
-                    ) {
-                        if (parentMsgCompact != null) {
-                            ThreadPanelHost(
-                                viewModel = viewModel,
-                                parentMessage = parentMsgCompact,
-                                currentUserId = currentUserId,
-                                isGroupChannel = channels.find { it.id == selectedChannelId }?.isDirectMessage == false,
-                                modifier = Modifier.fillMaxSize(),
-                            )
+                    if (isCompactScreen) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = parentMsgCompact != null,
+                            enter = androidx.compose.animation.slideInHorizontally { it },
+                            exit = androidx.compose.animation.slideOutHorizontally { it }
+                        ) {
+                            if (parentMsgCompact != null) {
+                                sharedThreadPanel(
+                                    ThreadPanelParams(
+                                        viewModel = viewModel,
+                                        parentMessage = parentMsgCompact,
+                                        currentUserId = currentUserId,
+                                        isGroupChannel = isGroupChannel,
+                                        isCompactLayout = true,
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -769,6 +850,7 @@ private fun ThreadPanelHost(
     parentMessage: JsChatMessage,
     currentUserId: String?,
     isGroupChannel: Boolean,
+    composerFieldModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val threadReplies by viewModel.threadReplies.collectAsStateWithLifecycle()
@@ -813,6 +895,7 @@ private fun ThreadPanelHost(
         onSendSmartReply = { viewModel.sendThreadSmartReply(it) },
         onClearSmartReplies = { viewModel.clearThreadSmartReplies() },
         isGroupChannel = isGroupChannel,
+        composerFieldModifier = composerFieldModifier,
         modifier = modifier,
     )
 }
@@ -4189,6 +4272,7 @@ fun MessageInput(
     selectedFile: org.w3c.files.File? = null,
     onSelectedFileChange: ((org.w3c.files.File?) -> Unit)? = null,
     isUploadingFile: Boolean = false,
+    composerFieldModifier: Modifier = Modifier,
 ) {
     var localSelectedFile by remember(composerKey) { mutableStateOf<org.w3c.files.File?>(null) }
     val activeSelectedFile = if (onSelectedFileChange != null) selectedFile else localSelectedFile
@@ -4669,6 +4753,7 @@ fun MessageInput(
                     ),
                     modifier = Modifier
                         .weight(1f)
+                        .then(composerFieldModifier)
                         .appendVinoRewriteMenu(
                             enabled = currentComposerText.length >= 10 && !isEditing,
                             getText = { currentComposerText },
@@ -5896,6 +5981,7 @@ fun ThreadPanel(
     onSaveScrollPosition: (Int, Int, Boolean) -> Unit = { _, _, _ -> },
     onRewriteThreadMessage: ((String, String, (String) -> Unit) -> Unit)? = null,
     onUndoThreadRewrite: (() -> String?)? = null,
+    composerFieldModifier: Modifier = Modifier,
 ) {
     var localEmojiOpen by remember(parentMessage.id) { mutableStateOf(false) }
     var localGifOpen by remember(parentMessage.id) { mutableStateOf(false) }
@@ -6331,7 +6417,8 @@ fun ThreadPanel(
                         onToggleGifPanel = {
                             setThreadGifPanelOpen(!isThreadGifPanelOpen)
                         },
-                        isGroupChannel = isGroupChannel
+                        isGroupChannel = isGroupChannel,
+                        composerFieldModifier = composerFieldModifier,
                     )
                 }
             }

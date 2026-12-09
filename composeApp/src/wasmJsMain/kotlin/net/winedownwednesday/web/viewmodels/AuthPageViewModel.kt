@@ -28,6 +28,7 @@ import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.PasskeyInfo
 import net.winedownwednesday.web.data.network.ApiResult
@@ -38,6 +39,9 @@ import net.winedownwednesday.web.awaitWebAuthnBridgeReady
 import net.winedownwednesday.web.myWebAuthnBridge
 import net.winedownwednesday.web.toBase64Url
 import kotlinx.browser.localStorage
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.jetbrains.skia.Bitmap
 
 data class BlockedUserInfo(
@@ -81,7 +85,47 @@ data class ProfileEditDraftState(
     val bitmapToCrop: Bitmap? = null,
 )
 
+@Serializable
+private data class ProfileEditDraftSnapshot(
+    val isEditing: Boolean = false,
+    val name: String = "",
+    val phone: String = "",
+    val aboutMe: String = "",
+    val removeProfileImage: Boolean = false,
+    val birthDate: String? = null,
+    val profession: String = "",
+    val company: String = "",
+    val interestsText: String = "",
+    val favoriteWinesText: String = "",
+)
+
+@Serializable
+private data class OnboardingDraftSnapshot(
+    val currentStep: String = "WELCOME",
+    val name: String = "",
+    val phone: String = "",
+    val profession: String = "",
+    val company: String = "",
+    val interestsText: String = "",
+    val favoriteWinesText: String = "",
+    val removeProfileImage: Boolean = false,
+)
+
 private val AUTH_VM_NON_DIGIT_REGEX = Regex("[^0-9]")
+private val AUTH_DRAFT_JSON = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+private const val SEEDED_FALLBACK_EMAIL = "__seeded__"
+private val RESTORABLE_ONBOARDING_STEPS = setOf(
+    "WELCOME",
+    "NAME",
+    "EMAIL_VERIFY",
+    "PHONE",
+    "ABOUT_YOU",
+    "INTERESTS",
+    "PHOTO",
+)
 
 class AuthPageViewModel(
     private val repository: AppRepository
@@ -120,6 +164,7 @@ class AuthPageViewModel(
     private var isSigningIn: Boolean = false
     private var wasAuthenticated: Boolean = false
     private var autoOpenedEditForNewUser: Boolean = false
+    private var activeProfileEditEmailKey: String? = null
 
     private fun advanceSessionEpoch(): Long {
         sessionEpoch++
@@ -164,6 +209,252 @@ class AuthPageViewModel(
         _passwordResetError.value = null
     }
 
+    private fun profileEditDraftKey(emailKey: String): String =
+        "user:$emailKey:profile_edit"
+
+    private fun onboardingDraftKey(emailKey: String): String =
+        "user:$emailKey:onboarding"
+
+    private fun resolveProfileEditEmailKey(explicitEmail: String? = null): String? {
+        val raw = explicitEmail?.takeIf { it.isNotBlank() }
+            ?: activeProfileEditEmailKey
+            ?: _profileData.value?.email?.takeIf { it.isNotBlank() }
+            ?: _email.value.takeIf { it.isNotBlank() }
+        return DraftStorage.normalizeUserKey(raw)
+    }
+
+    private fun resolveOnboardingEmailKey(explicitEmail: String? = null): String? {
+        val seeded = _onboardingDraft.value.seededForEmail
+            ?.takeIf { it.isNotBlank() && it != SEEDED_FALLBACK_EMAIL }
+        val raw = explicitEmail?.takeIf { it.isNotBlank() }
+            ?: seeded
+            ?: _profileData.value?.email?.takeIf { it.isNotBlank() }
+            ?: _email.value.takeIf { it.isNotBlank() }
+        return DraftStorage.normalizeUserKey(raw)
+    }
+
+    private fun loadProfileEditDraftSnapshot(emailKey: String): ProfileEditDraftSnapshot? {
+        val key = profileEditDraftKey(emailKey)
+        val raw = DraftStorage.loadString(key) ?: return null
+        return try {
+            AUTH_DRAFT_JSON.decodeFromString<ProfileEditDraftSnapshot>(raw)
+        } catch (_: Throwable) {
+            DraftStorage.remove(key)
+            null
+        }
+    }
+
+    private fun loadOnboardingDraftSnapshot(emailKey: String): OnboardingDraftSnapshot? {
+        val key = onboardingDraftKey(emailKey)
+        val raw = DraftStorage.loadString(key) ?: return null
+        return try {
+            AUTH_DRAFT_JSON.decodeFromString<OnboardingDraftSnapshot>(raw)
+        } catch (_: Throwable) {
+            DraftStorage.remove(key)
+            null
+        }
+    }
+
+    private fun persistOrClearProfileEditDraft(
+        draft: ProfileEditDraftState,
+        explicitEmail: String? = null,
+    ) {
+        val emailKey = resolveProfileEditEmailKey(explicitEmail) ?: return
+        val key = profileEditDraftKey(emailKey)
+        if (!draft.isEditing) {
+            DraftStorage.remove(key)
+            return
+        }
+        activeProfileEditEmailKey = emailKey
+        // Persist ONLY non-sensitive text/boolean fields (never Bitmap or passwords).
+        val snapshot = ProfileEditDraftSnapshot(
+            isEditing = draft.isEditing,
+            name = draft.name,
+            phone = draft.phone,
+            aboutMe = draft.aboutMe,
+            removeProfileImage = draft.removeProfileImage,
+            birthDate = draft.birthDate,
+            profession = draft.profession,
+            company = draft.company,
+            interestsText = draft.interestsText,
+            favoriteWinesText = draft.favoriteWinesText,
+        )
+        try {
+            DraftStorage.saveString(key, AUTH_DRAFT_JSON.encodeToString(snapshot))
+        } catch (_: Throwable) {
+            // Non-critical sessionStorage write failure
+        }
+    }
+
+    private fun persistOrClearOnboardingDraft(
+        draft: OnboardingDraftState,
+        explicitEmail: String? = null,
+    ) {
+        val emailKey = resolveOnboardingEmailKey(explicitEmail) ?: return
+        val key = onboardingDraftKey(emailKey)
+        if (draft.currentStep !in RESTORABLE_ONBOARDING_STEPS) {
+            DraftStorage.remove(key)
+            return
+        }
+        // Persist ONLY non-sensitive text/boolean fields (never Bitmap or passwords).
+        val snapshot = OnboardingDraftSnapshot(
+            currentStep = draft.currentStep,
+            name = draft.name,
+            phone = draft.phone,
+            profession = draft.profession,
+            company = draft.company,
+            interestsText = draft.interestsText,
+            favoriteWinesText = draft.favoriteWinesText,
+            removeProfileImage = draft.removeProfileImage,
+        )
+        try {
+            DraftStorage.saveString(key, AUTH_DRAFT_JSON.encodeToString(snapshot))
+        } catch (_: Throwable) {
+            // Non-critical sessionStorage write failure
+        }
+    }
+
+    private fun clearProfileEditDraftStorage(explicitEmail: String? = null) {
+        val explicitKey = DraftStorage.normalizeUserKey(explicitEmail)
+        if (explicitKey != null) {
+            DraftStorage.remove(profileEditDraftKey(explicitKey))
+        }
+        val activeKey = resolveProfileEditEmailKey()
+        if (activeKey != null && activeKey != explicitKey) {
+            DraftStorage.remove(profileEditDraftKey(activeKey))
+        }
+    }
+
+    private fun clearOnboardingDraftStorage(explicitEmail: String? = null) {
+        val explicitKey = DraftStorage.normalizeUserKey(explicitEmail)
+        if (explicitKey != null) {
+            DraftStorage.remove(onboardingDraftKey(explicitKey))
+        }
+        val activeKey = resolveOnboardingEmailKey()
+        if (activeKey != null && activeKey != explicitKey) {
+            DraftStorage.remove(onboardingDraftKey(activeKey))
+        }
+    }
+
+    private fun hydrateProfileEditDraftIfPresent(
+        userEmail: String?,
+        profile: UserProfileData?,
+    ): Boolean {
+        val emailKey = DraftStorage.normalizeUserKey(
+            profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
+        ) ?: return false
+
+        val current = _profileEditDraft.value
+        if (current.isEditing) {
+            // Preserve unsaved edits; only backfill server avatar URL if none is set
+            // and the user has not picked a new bitmap or removed their photo.
+            val serverAvatarUrl = profile?.profileImageUrl?.takeIf { it.isNotBlank() }
+            if (serverAvatarUrl != null &&
+                !current.removeProfileImage &&
+                current.profileImageBitmap == null &&
+                current.profileImageUrl.isNullOrBlank()
+            ) {
+                _profileEditDraft.update { it.copy(profileImageUrl = serverAvatarUrl) }
+            }
+            return true
+        }
+
+        val snapshot = loadProfileEditDraftSnapshot(emailKey) ?: return false
+        if (!snapshot.isEditing) {
+            DraftStorage.remove(profileEditDraftKey(emailKey))
+            return false
+        }
+
+        activeProfileEditEmailKey = emailKey
+        _profileEditDraft.value = ProfileEditDraftState(
+            isEditing = true,
+            name = snapshot.name,
+            phone = snapshot.phone.replace(AUTH_VM_NON_DIGIT_REGEX, "").take(10),
+            aboutMe = snapshot.aboutMe,
+            profileImageBitmap = null,
+            profileImageUrl = if (snapshot.removeProfileImage) null else profile?.profileImageUrl,
+            removeProfileImage = snapshot.removeProfileImage,
+            birthDate = snapshot.birthDate,
+            profession = snapshot.profession,
+            company = snapshot.company,
+            interestsText = snapshot.interestsText,
+            favoriteWinesText = snapshot.favoriteWinesText,
+            showDatePicker = false,
+            bitmapToCrop = null,
+        )
+        return true
+    }
+
+    private fun loadHydratedOnboardingDraft(
+        emailKey: String,
+        effectiveEmail: String,
+        profile: UserProfileData?,
+    ): OnboardingDraftState? {
+        val snapshot = loadOnboardingDraftSnapshot(emailKey) ?: return null
+        if (snapshot.currentStep !in RESTORABLE_ONBOARDING_STEPS) {
+            DraftStorage.remove(onboardingDraftKey(emailKey))
+            return null
+        }
+        return OnboardingDraftState(
+            currentStep = snapshot.currentStep,
+            name = snapshot.name,
+            phone = snapshot.phone.replace(AUTH_VM_NON_DIGIT_REGEX, "").take(10),
+            profession = snapshot.profession,
+            company = snapshot.company,
+            interestsText = snapshot.interestsText,
+            favoriteWinesText = snapshot.favoriteWinesText,
+            profileImageBitmap = null,
+            profileImageUrl = if (snapshot.removeProfileImage) null else profile?.profileImageUrl,
+            removeProfileImage = snapshot.removeProfileImage,
+            isVerified = profile?.isVerified == true,
+            isPollingVerification = false,
+            saveError = null,
+            bitmapToCrop = null,
+            seededForEmail = effectiveEmail.ifBlank { SEEDED_FALLBACK_EMAIL },
+        )
+    }
+
+    private fun syncSeededOnboardingServerFields(profile: UserProfileData?) {
+        val current = _onboardingDraft.value
+        val serverVerified = profile?.isVerified == true
+        val serverAvatarUrl = profile?.profileImageUrl?.takeIf { it.isNotBlank() }
+        val needsVerifiedSync = serverVerified && !current.isVerified
+        val needsAvatarBackfill = serverAvatarUrl != null &&
+            !current.removeProfileImage &&
+            current.profileImageBitmap == null &&
+            current.profileImageUrl.isNullOrBlank()
+        if (needsVerifiedSync || needsAvatarBackfill) {
+            _onboardingDraft.update { draft ->
+                draft.copy(
+                    isVerified = draft.isVerified || serverVerified,
+                    isPollingVerification = if (serverVerified) false else draft.isPollingVerification,
+                    profileImageUrl = if (needsAvatarBackfill) serverAvatarUrl else draft.profileImageUrl,
+                )
+            }
+        }
+    }
+
+    private fun hydrateOnboardingDraftIfPresent(
+        userEmail: String?,
+        profile: UserProfileData?,
+    ) {
+        val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() }
+            ?: userEmail?.takeIf { it.isNotBlank() }
+            ?: return
+        val emailKey = DraftStorage.normalizeUserKey(effectiveEmail) ?: return
+        val current = _onboardingDraft.value
+        if (current.seededForEmail != null &&
+            current.seededForEmail.equals(effectiveEmail, ignoreCase = true)
+        ) {
+            syncSeededOnboardingServerFields(profile)
+            return
+        }
+        val hydrated = loadHydratedOnboardingDraft(emailKey, effectiveEmail, profile)
+        if (hydrated != null) {
+            _onboardingDraft.value = hydrated
+        }
+    }
+
     fun startOnboardingIfNeeded(profile: UserProfileData?, userEmail: String) {
         _isOnboardingInProgress.value = true
         val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
@@ -171,12 +462,20 @@ class AuthPageViewModel(
         if (current.seededForEmail != null &&
             (effectiveEmail.isBlank() || current.seededForEmail.equals(effectiveEmail, ignoreCase = true))
         ) {
-            if (profile?.isVerified == true && !current.isVerified) {
-                _onboardingDraft.update { it.copy(isVerified = true, isPollingVerification = false) }
-            }
+            syncSeededOnboardingServerFields(profile)
             return
         }
-        _onboardingDraft.value = OnboardingDraftState(
+        val emailKey = DraftStorage.normalizeUserKey(effectiveEmail)
+        val hydrated = if (emailKey != null) {
+            loadHydratedOnboardingDraft(emailKey, effectiveEmail, profile)
+        } else {
+            null
+        }
+        if (hydrated != null) {
+            _onboardingDraft.value = hydrated
+            return
+        }
+        val freshDraft = OnboardingDraftState(
             currentStep = "WELCOME",
             name = profile?.name ?: "",
             phone = profile?.phone?.replace(AUTH_VM_NON_DIGIT_REGEX, "")?.take(10) ?: "",
@@ -191,22 +490,31 @@ class AuthPageViewModel(
             isPollingVerification = false,
             saveError = null,
             bitmapToCrop = null,
-            seededForEmail = effectiveEmail.ifBlank { "__seeded__" },
+            seededForEmail = effectiveEmail.ifBlank { SEEDED_FALLBACK_EMAIL },
         )
+        _onboardingDraft.value = freshDraft
+        persistOrClearOnboardingDraft(freshDraft, explicitEmail = effectiveEmail)
     }
 
     fun updateOnboardingDraft(transform: (OnboardingDraftState) -> OnboardingDraftState) {
         _onboardingDraft.update(transform)
+        persistOrClearOnboardingDraft(_onboardingDraft.value)
     }
 
     fun finishOnboarding() {
+        clearOnboardingDraftStorage()
         _isOnboardingInProgress.value = false
         _onboardingDraft.value = OnboardingDraftState()
     }
 
     fun beginProfileEdit(profile: UserProfileData?) {
         if (_profileEditDraft.value.isEditing) return
-        _profileEditDraft.value = ProfileEditDraftState(
+        val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() } ?: _email.value
+        if (hydrateProfileEditDraftIfPresent(effectiveEmail, profile)) {
+            return
+        }
+        activeProfileEditEmailKey = resolveProfileEditEmailKey(effectiveEmail)
+        val freshDraft = ProfileEditDraftState(
             isEditing = true,
             name = profile?.name ?: "",
             phone = profile?.phone?.replace(AUTH_VM_NON_DIGIT_REGEX, "")?.take(10) ?: "",
@@ -222,6 +530,8 @@ class AuthPageViewModel(
             showDatePicker = false,
             bitmapToCrop = null,
         )
+        _profileEditDraft.value = freshDraft
+        persistOrClearProfileEditDraft(freshDraft, explicitEmail = effectiveEmail)
     }
 
     fun maybeAutoBeginNewUserEdit(profile: UserProfileData?) {
@@ -232,9 +542,12 @@ class AuthPageViewModel(
 
     fun updateProfileEditDraft(transform: (ProfileEditDraftState) -> ProfileEditDraftState) {
         _profileEditDraft.update(transform)
+        persistOrClearProfileEditDraft(_profileEditDraft.value)
     }
 
     fun discardProfileEdit() {
+        clearProfileEditDraftStorage()
+        activeProfileEditEmailKey = null
         _profileEditDraft.value = ProfileEditDraftState()
     }
 
@@ -356,6 +669,7 @@ class AuthPageViewModel(
                 // until user actually opens login/sign-up, while still clearing any orphaned caches.
                 advanceSessionEpoch()
                 repository.clearUserSessionCaches()
+                DraftStorage.clearAllUserDrafts()
                 LocalCacheStore.clearAllUserCaches()
                 _isAuthReady.value = true
             }
@@ -440,6 +754,7 @@ class AuthPageViewModel(
                         // without wiping an email the user already started typing on LoginScreen
                         // or aborting an in-flight auth attempt (AUTH-11).
                         repository.clearUserSessionCaches()
+                        DraftStorage.clearAllUserDrafts()
                         LocalCacheStore.clearAllUserCaches()
                     }
                 }
@@ -471,11 +786,22 @@ class AuthPageViewModel(
                     if (epoch != sessionEpoch) return@launch
                     if (cached != null && _profileData.value == null) {
                         _profileData.value = cached.data
+                        hydrateProfileEditDraftIfPresent(userEmail, cached.data)
+                        if (!cached.data.isOnboardingComplete) {
+                            hydrateOnboardingDraftIfPresent(userEmail, cached.data)
+                        }
                     }
                 }
                 if (!NetworkMonitor.isOnline.value) {
                     if (epoch == sessionEpoch) {
-                        _profileFetchFailed.value = (_profileData.value == null)
+                        val currentProfile = _profileData.value
+                        _profileFetchFailed.value = (currentProfile == null)
+                        if (currentProfile != null) {
+                            hydrateProfileEditDraftIfPresent(userEmail, currentProfile)
+                            if (!currentProfile.isOnboardingComplete) {
+                                hydrateOnboardingDraftIfPresent(userEmail, currentProfile)
+                            }
+                        }
                     }
                     return@launch
                 }
@@ -485,15 +811,32 @@ class AuthPageViewModel(
                         _profileData.value = result.profile
                         _profileFetchFailed.value = false
                         LocalCacheStore.saveUserProfile(userEmail, result.profile)
+                        hydrateProfileEditDraftIfPresent(userEmail, result.profile)
+                        if (result.profile.isOnboardingComplete) {
+                            if (!_isOnboardingInProgress.value) {
+                                clearOnboardingDraftStorage(userEmail)
+                            }
+                        } else {
+                            hydrateOnboardingDraftIfPresent(userEmail, result.profile)
+                        }
                     }
                     is ProfileFetchResult.NotFound -> {
                         if (epoch != sessionEpoch) return@launch
                         _profileData.value = null
                         _profileFetchFailed.value = false
+                        hydrateProfileEditDraftIfPresent(userEmail, null)
+                        hydrateOnboardingDraftIfPresent(userEmail, null)
                     }
                     is ProfileFetchResult.NetworkError -> {
                         if (epoch != sessionEpoch) return@launch
-                        _profileFetchFailed.value = (_profileData.value == null)
+                        val currentProfile = _profileData.value
+                        _profileFetchFailed.value = (currentProfile == null)
+                        if (currentProfile != null) {
+                            hydrateProfileEditDraftIfPresent(userEmail, currentProfile)
+                            if (!currentProfile.isOnboardingComplete) {
+                                hydrateOnboardingDraftIfPresent(userEmail, currentProfile)
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -547,6 +890,10 @@ class AuthPageViewModel(
                     val targetEmail = userProfileData.email
                         ?.takeIf { it.isNotBlank() }
                         ?: _email.value
+                    clearProfileEditDraftStorage(targetEmail)
+                    if (_isOnboardingInProgress.value) {
+                        clearOnboardingDraftStorage(targetEmail)
+                    }
                     if (imageChanged && targetEmail.isNotBlank()) {
                         // Avoid flashing null avatar before refreshed URL arrives (AUTH-05).
                         when (val refreshed = repository.fetchProfileResult(targetEmail)) {
@@ -1579,6 +1926,8 @@ class AuthPageViewModel(
         _isOnboardingInProgress.value = false
         _onboardingDraft.value = OnboardingDraftState()
         _profileEditDraft.value = ProfileEditDraftState()
+        activeProfileEditEmailKey = null
+        DraftStorage.clearAllUserDrafts()
         _isDeletingAccount.value = false
         _isSendingPasswordReset.value = false
         _passwordResetSent.value = false

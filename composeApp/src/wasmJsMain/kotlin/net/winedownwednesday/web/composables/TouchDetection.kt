@@ -1,9 +1,10 @@
 package net.winedownwednesday.web.composables
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -47,8 +48,12 @@ val LocalIsTouchDevice = staticCompositionLocalOf {
 // ── Brand-coloured PullToRefreshBox ───────────────────────────────────────
 
 /**
- * A [PullToRefreshBox] that uses Material 3 Expressive's shape-morphing
+ * A pull-to-refresh container that uses Material 3 Expressive's shape-morphing
  * [PullToRefreshDefaults.LoadingIndicator] in WDW Orange.
+ *
+ * Always renders [content] inside an invariant [Box] slot so toggling [enabled]
+ * (e.g. when [LocalIsTouchDevice] changes on hybrid devices) never unmounts or
+ * remounts [content].
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -56,22 +61,29 @@ fun WdwPullToRefreshBox(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val state = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
-        modifier = modifier,
-        state = state,
-        indicator = {
+    Box(
+        modifier = if (enabled) {
+            modifier.pullToRefresh(
+                isRefreshing = isRefreshing,
+                state = state,
+                onRefresh = onRefresh,
+            )
+        } else {
+            modifier
+        },
+    ) {
+        content()
+        if (enabled) {
             PullToRefreshDefaults.LoadingIndicator(
                 state = state,
                 isRefreshing = isRefreshing,
                 color = WdwOrange,
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier.align(Alignment.TopCenter),
             )
-        },
-        content = content
-    )
+        }
+    }
 }

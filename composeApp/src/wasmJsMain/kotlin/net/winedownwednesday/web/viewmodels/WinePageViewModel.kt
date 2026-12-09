@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
@@ -93,47 +95,93 @@ class WinePageViewModel(
     fun setSearchQuery(query: String) { _searchQuery.value = query }
     fun setRecPanelExpanded(expanded: Boolean) { _recPanelExpanded.value = expanded }
 
-    fun openWriteReview(wineId: Long, existingReview: WineReview?) {
+    fun openWriteReview(
+        wineId: Long,
+        existingReview: WineReview?,
+        userEmail: String? = null,
+    ) {
         clearReviewFeedback()
         val current = _reviewDraft.value
         if (current != null && current.wineId == wineId) return
-        _reviewDraft.value = WineReviewDraft(
+        val userKey = resolveUserKey(userEmail)
+        val persisted = userKey?.let { loadPersistedReviewDraft(it) }
+            ?.takeIf { it.wineId == wineId }
+        val draft = persisted ?: WineReviewDraft(
             wineId = wineId,
             rating = existingReview?.rating ?: 0,
             reviewText = existingReview?.reviewText ?: "",
             isEditing = existingReview != null,
         )
+        _reviewDraft.value = draft
+        persistReviewDraft(draft, userEmail)
     }
 
     fun updateReviewDraftRating(rating: Int) {
-        _reviewDraft.update { it?.copy(rating = rating) }
+        val current = _reviewDraft.value ?: return
+        if (current.rating == rating) return
+        val updated = current.copy(rating = rating)
+        _reviewDraft.value = updated
+        persistReviewDraft(updated)
     }
 
     fun updateReviewDraftText(text: String) {
-        _reviewDraft.update { it?.copy(reviewText = text) }
+        val current = _reviewDraft.value ?: return
+        if (current.reviewText == text) return
+        val updated = current.copy(reviewText = text)
+        _reviewDraft.value = updated
+        persistReviewDraft(updated)
     }
 
     fun closeWriteReview() {
         _reviewDraft.value = null
+        persistReviewDraft(null)
         clearReviewFeedback()
     }
 
-    fun openFlagReview(wineId: Long, reviewerEmail: String) {
+    fun openFlagReview(
+        wineId: Long,
+        reviewerEmail: String,
+        userEmail: String? = null,
+    ) {
         clearFlagFeedback()
-        _flagDraft.value = FlagReviewDraft(
+        val userKey = resolveUserKey(userEmail)
+        val persisted = userKey?.let { loadPersistedFlagDraft(it) }
+            ?.takeIf { it.wineId == wineId && it.reviewerEmail == reviewerEmail }
+        val draft = persisted ?: FlagReviewDraft(
             wineId = wineId,
             reviewerEmail = reviewerEmail,
             reason = "",
         )
+        _flagDraft.value = draft
+        persistFlagDraft(draft, userEmail)
     }
 
     fun updateFlagDraftReason(reason: String) {
-        _flagDraft.update { it?.copy(reason = reason) }
+        val current = _flagDraft.value ?: return
+        if (current.reason == reason) return
+        val updated = current.copy(reason = reason)
+        _flagDraft.value = updated
+        persistFlagDraft(updated)
     }
 
     fun closeFlagReview() {
         _flagDraft.value = null
+        persistFlagDraft(null)
         clearFlagFeedback()
+    }
+
+    fun hydrateDraftsForUser(userEmail: String? = null) {
+        val userKey = resolveUserKey(userEmail) ?: return
+        if (_reviewDraft.value == null) {
+            loadPersistedReviewDraft(userKey)?.let { restored ->
+                _reviewDraft.value = restored
+            }
+        }
+        if (_flagDraft.value == null) {
+            loadPersistedFlagDraft(userKey)?.let { restored ->
+                _flagDraft.value = restored
+            }
+        }
     }
 
     fun openDeleteConfirm(wineId: Long) {
@@ -167,8 +215,79 @@ class WinePageViewModel(
     private var flagReviewJob: Job? = null
     private var fetchRecsJob: Job? = null
     private var userSessionEpoch: Long = 0L
+    private var activeUserEmailKey: String? = null
+
+    private fun resolveUserKey(userEmail: String? = null): String? {
+        val explicit = DraftStorage.normalizeUserKey(userEmail)
+        if (explicit != null) {
+            activeUserEmailKey = explicit
+            return explicit
+        }
+        val fromFirebase = try {
+            FirebaseBridge.getCurrentUser()
+                ?.unsafeCast<net.winedownwednesday.web.FirebaseUser>()
+                ?.email
+        } catch (_: Exception) {
+            null
+        }
+        val normalizedFirebase = DraftStorage.normalizeUserKey(fromFirebase)
+        if (normalizedFirebase != null) {
+            activeUserEmailKey = normalizedFirebase
+            return normalizedFirebase
+        }
+        return activeUserEmailKey
+    }
+
+    private fun reviewDraftKey(userKey: String): String = "user:${userKey}:wine_review"
+
+    private fun flagDraftKey(userKey: String): String = "user:${userKey}:wine_flag"
+
+    private fun loadPersistedReviewDraft(userKey: String): WineReviewDraft? {
+        val raw = DraftStorage.loadString(reviewDraftKey(userKey)) ?: return null
+        if (raw.isBlank()) return null
+        return try {
+            JsonInstanceProvider.json.decodeFromString<WineReviewDraft>(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun persistReviewDraft(draft: WineReviewDraft?, userEmail: String? = null) {
+        val userKey = resolveUserKey(userEmail) ?: return
+        val key = reviewDraftKey(userKey)
+        if (draft == null) {
+            DraftStorage.remove(key)
+        } else {
+            try {
+                DraftStorage.saveString(key, JsonInstanceProvider.json.encodeToString(draft))
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun loadPersistedFlagDraft(userKey: String): FlagReviewDraft? {
+        val raw = DraftStorage.loadString(flagDraftKey(userKey)) ?: return null
+        if (raw.isBlank()) return null
+        return try {
+            JsonInstanceProvider.json.decodeFromString<FlagReviewDraft>(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun persistFlagDraft(draft: FlagReviewDraft?, userEmail: String? = null) {
+        val userKey = resolveUserKey(userEmail) ?: return
+        val key = flagDraftKey(userKey)
+        if (draft == null) {
+            DraftStorage.remove(key)
+        } else {
+            try {
+                DraftStorage.saveString(key, JsonInstanceProvider.json.encodeToString(draft))
+            } catch (_: Exception) { }
+        }
+    }
 
     init {
+        hydrateDraftsForUser()
         viewModelScope.launch {
             repository.wineList.collect { wines ->
                 val current = _selectedWine.value ?: return@collect
@@ -190,7 +309,7 @@ class WinePageViewModel(
                 }
                 return
             }
-            clearSelectionScopedModalsAndFeedback()
+            clearSelectionScopedModalsAndFeedback(keepDraftForWineId = wine.id)
             loadReviewsForWine(wine.id)
             if (isSignedIn()) {
                 loadMyReview(wine.id)
@@ -210,9 +329,13 @@ class WinePageViewModel(
         }
     }
 
-    private fun clearSelectionScopedModalsAndFeedback() {
-        _reviewDraft.value = null
-        _flagDraft.value = null
+    private fun clearSelectionScopedModalsAndFeedback(keepDraftForWineId: Long? = null) {
+        if (keepDraftForWineId == null || _reviewDraft.value?.wineId != keepDraftForWineId) {
+            _reviewDraft.value = null
+        }
+        if (keepDraftForWineId == null || _flagDraft.value?.wineId != keepDraftForWineId) {
+            _flagDraft.value = null
+        }
         _deleteConfirmWineId.value = null
         _qrDialogWineId.value = null
         _reviewDeleteError.value = null
@@ -543,6 +666,7 @@ class WinePageViewModel(
                     if (_reviewDraft.value?.wineId == wineId) {
                         _reviewDraft.value = null
                     }
+                    persistReviewDraft(null)
                     if (_selectedWine.value?.id == wineId) {
                         _reviewSubmitSuccess.value = true
                     }
@@ -683,6 +807,7 @@ class WinePageViewModel(
                 )
                 if (!isActive || epoch != userSessionEpoch) return@launch
                 _flagSuccess.value = true
+                persistFlagDraft(null)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -712,6 +837,8 @@ class WinePageViewModel(
     }
 
     fun clearUserState() {
+        val prevUserKey = resolveUserKey()
+        activeUserEmailKey = null
         userSessionEpoch++
         loadMyReviewJob?.cancel()
         loadMyReviewJob = null
@@ -739,6 +866,12 @@ class WinePageViewModel(
         _reviewSubmitSuccess.value = false
         _flagError.value = null
         _flagSuccess.value = false
+        if (prevUserKey != null) {
+            DraftStorage.remove(reviewDraftKey(prevUserKey))
+            DraftStorage.remove(flagDraftKey(prevUserKey))
+        } else {
+            DraftStorage.clearAllUserDrafts()
+        }
     }
 
     fun refresh(onComplete: () -> Unit = {}) {
@@ -802,13 +935,15 @@ class WinePageViewModel(
     }
 }
 
+@Serializable
 data class WineReviewDraft(
     val wineId: Long,
     val rating: Int,
     val reviewText: String,
-    val isEditing: Boolean,
+    val isEditing: Boolean = false,
 )
 
+@Serializable
 data class FlagReviewDraft(
     val wineId: Long,
     val reviewerEmail: String,

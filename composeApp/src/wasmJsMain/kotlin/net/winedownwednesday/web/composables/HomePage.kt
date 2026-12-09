@@ -359,17 +359,14 @@ fun HomePage(
             }
         }
 
-        if (isTouchDevice) {
-            WdwPullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = {
-                    viewModel.refresh {}
-                },
-                modifier = Modifier.fillMaxSize()
-            ) { content() }
-        } else {
-            content()
-        }
+        WdwPullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                viewModel.refresh {}
+            },
+            enabled = isTouchDevice,
+            modifier = Modifier.fillMaxSize()
+        ) { content() }
     }
 
     selectedEvent?.let { event ->

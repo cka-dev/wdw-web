@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -61,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,10 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +107,13 @@ import org.koin.compose.koinInject
 // ---------------------------------------------------------------------------
 // MembersPage — adaptive list + detail
 // ---------------------------------------------------------------------------
+private data class MembersSearchParams(
+    val label: String,
+    val query: String,
+    val useTwoColumnLayout: Boolean,
+    val onQueryChange: (String) -> Unit,
+)
+
 @Composable
 fun MembersPage(
     sizeInfo: WindowSizeInfo,
@@ -159,6 +168,39 @@ fun MembersPage(
         }
     }
 
+    val sharedSearchBar = remember {
+        movableContentOf<MembersSearchParams> { params ->
+            val focusRequester = remember { FocusRequester() }
+            var isFocusedNow by remember { mutableStateOf(false) }
+            var lastLayoutKey by remember { mutableStateOf(params.useTwoColumnLayout) }
+            var shouldRestoreFocus by remember { mutableStateOf(false) }
+            if (params.useTwoColumnLayout != lastLayoutKey) {
+                if (isFocusedNow) {
+                    shouldRestoreFocus = true
+                }
+                lastLayoutKey = params.useTwoColumnLayout
+            }
+            LaunchedEffect(params.useTwoColumnLayout, shouldRestoreFocus) {
+                if (shouldRestoreFocus) {
+                    shouldRestoreFocus = false
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                        // Ignore if detached before focus restoration
+                    }
+                }
+            }
+            SearchBar(
+                label = params.label,
+                query = params.query,
+                onQueryChange = params.onQueryChange,
+                modifier = Modifier
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { isFocusedNow = it.hasFocus },
+            )
+        }
+    }
+
     val membersContent: @Composable () -> Unit = {
         if (sizeInfo.useTwoColumnLayout) {
             // ── Wide: persistent side-by-side list + detail ──────────────────
@@ -179,6 +221,16 @@ fun MembersPage(
                 },
                 onDetailClose    = { viewModel.clearSelectedMember() },
                 onSearchChange   = { viewModel.setSearchQuery(it) },
+                searchBarSlot    = {
+                    sharedSearchBar(
+                        MembersSearchParams(
+                            label = "Search members",
+                            query = searchQuery,
+                            useTwoColumnLayout = true,
+                            onQueryChange = { viewModel.setSearchQuery(it) },
+                        )
+                    )
+                },
                 uiState          = uiState,
                 userProfileData  = userProfileData,
             )
@@ -201,23 +253,30 @@ fun MembersPage(
                 },
                 onDismiss       = { viewModel.clearSelectedMember() },
                 onSearchChange  = { viewModel.setSearchQuery(it) },
+                searchBarSlot   = {
+                    sharedSearchBar(
+                        MembersSearchParams(
+                            label = "Search our members directory",
+                            query = searchQuery,
+                            useTwoColumnLayout = false,
+                            onQueryChange = { viewModel.setSearchQuery(it) },
+                        )
+                    )
+                },
                 uiState         = uiState,
                 userProfileData = userProfileData,
             )
         }
     }
 
-    if (isTouchDevice) {
-        WdwPullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                viewModel.refresh {}
-            },
-            modifier = Modifier.fillMaxSize()
-        ) { membersContent() }
-    } else {
-        membersContent()
-    }
+    WdwPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = {
+            viewModel.refresh {}
+        },
+        enabled = isTouchDevice,
+        modifier = Modifier.fillMaxSize(),
+    ) { membersContent() }
 
     // Hoisted dialogs survive 840dp (Medium <-> Expanded) layout transitions seamlessly
     selectedMember?.let { member ->
@@ -280,6 +339,7 @@ private fun MembersListDetailLayout(
     onMemberClick:     (Member) -> Unit,
     onDetailClose:     () -> Unit,
     onSearchChange:    (String) -> Unit,
+    searchBarSlot:     (@Composable () -> Unit)? = null,
     uiState:           LoginUIState,
     userProfileData:   UserProfileData?,
 ) {
@@ -298,194 +358,190 @@ private fun MembersListDetailLayout(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val fullWidth = maxWidth
-        val density = LocalDensity.current
+    val hasDetail = selectedMember != null
 
-        val hasDetail = selectedMember != null
+    // Pure GPU graphicsLayer slide + fade for the detail pane (260ms, zero layout thrash).
+    // Keep as State<Float> so .value is ONLY read inside derivedStateOf and graphicsLayer
+    // (zero 60fps recomposition of MembersListDetailLayout).
+    val detailRevealState = animateFloatAsState(
+        targetValue = if (hasDetail) 1f else 0f,
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "detailReveal",
+    )
+    val isDetailVisible by remember {
+        derivedStateOf { detailRevealState.value > 0.001f }
+    }
 
-        // Pure GPU graphicsLayer slide + fade for the detail pane (260ms, zero layout thrash).
-        // Keep as State<Float> so .value is ONLY read inside derivedStateOf and graphicsLayer
-        // (zero 60fps recomposition of MembersListDetailLayout).
-        val detailRevealState = animateFloatAsState(
-            targetValue = if (hasDetail) 1f else 0f,
-            animationSpec = tween(260, easing = FastOutSlowInEasing),
-            label = "detailReveal",
-        )
-        val isDetailVisible by remember {
-            derivedStateOf { detailRevealState.value > 0.001f }
+    // Keep the grid at 55% until the exit slide completes so cards and the
+    // scrollbar never snap to 100% behind the sliding-out detail pane.
+    val keepGridNarrow = hasDetail || isDetailVisible
+
+    // Retain the last selected member for exit animation via LaunchedEffect
+    // (never mutating MutableState during composition).
+    var displayedMember by remember { mutableStateOf(selectedMember) }
+    LaunchedEffect(selectedMember) {
+        if (selectedMember != null) {
+            displayedMember = selectedMember
         }
-
-        // Keep the grid at 55% until the exit slide completes so cards and the
-        // scrollbar never snap to 100% behind the sliding-out detail pane.
-        val keepGridNarrow = hasDetail || isDetailVisible
-        val targetGridWidth = if (keepGridNarrow) fullWidth * 0.55f else fullWidth
-        val detailPaneWidth = fullWidth * 0.45f
-        val detailPaneWidthPx = with(density) { detailPaneWidth.toPx() }
-        val horizontalPadding = 40.dp  // 16.dp start + 24.dp end
-        val spacing = 12.dp
-        val minSize = 260.dp
-        val targetColumns = maxOf(
-            1,
-            ((targetGridWidth - horizontalPadding + spacing) / (minSize + spacing)).toInt()
-        )
-
-        // Retain the last selected member for exit animation via LaunchedEffect
-        // (never mutating MutableState during composition).
-        var displayedMember by remember { mutableStateOf(selectedMember) }
-        LaunchedEffect(selectedMember) {
-            if (selectedMember != null) {
-                displayedMember = selectedMember
-            }
+    }
+    LaunchedEffect(isDetailVisible, hasDetail) {
+        if (!isDetailVisible && !hasDetail) {
+            displayedMember = null
         }
-        LaunchedEffect(isDetailVisible, hasDetail) {
-            if (!isDetailVisible && !hasDetail) {
-                displayedMember = null
-            }
-        }
-        val activeMember = selectedMember ?: displayedMember
+    }
+    val activeMember = selectedMember ?: displayedMember
 
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        // ── Left: scrollable member grid ─────────────────────────────────
+        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .align(Alignment.CenterStart)
+                .fillMaxWidth(if (keepGridNarrow) 0.55f else 1f)
+                .fillMaxHeight()
         ) {
-            // ── Left: scrollable member grid ─────────────────────────────────
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .width(targetGridWidth)
-                    .fillMaxHeight()
-            ) {
+            if (searchBarSlot != null) {
+                searchBarSlot()
+            } else {
                 SearchBar(
                     label         = "Search members",
                     query         = searchQuery,
                     onQueryChange = onSearchChange,
                 )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    when {
-                        isLoading && memberSections.isEmpty() -> {
-                            ShimmerHost {
-                                LazyVerticalGrid(
-                                    columns               = GridCells.Fixed(targetColumns),
-                                    modifier              = Modifier.fillMaxSize(),
-                                    contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
-                                    verticalArrangement   = Arrangement.spacedBy(12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    items(
-                                        count = 12,
-                                        key = { "member_skel_$it" },
-                                        contentType = { "member_skeleton" },
-                                    ) {
-                                        MemberCardSkeleton()
-                                    }
-                                }
-                            }
-                        }
-                        memberSections.isEmpty() && lastError != null -> {
-                            OfflineOrErrorState(
-                                title = "Couldn't load members",
-                                subtitle = lastError,
-                                onRetry = onRetry,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                        }
-                        filteredSections.isEmpty() && searchQuery.isNotBlank() -> {
-                            OfflineOrErrorState(
-                                title = "No members match \"$searchQuery\"",
-                                subtitle = "Try a different name, role, or interest.",
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                        }
-                        else -> {
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                val horizontalPadding = 40.dp  // 16.dp start + 24.dp end
+                val spacing = 12.dp
+                val minSize = 260.dp
+                val targetColumns = maxOf(
+                    1,
+                    ((maxWidth - horizontalPadding + spacing) / (minSize + spacing)).toInt()
+                )
+                when {
+                    isLoading && memberSections.isEmpty() -> {
+                        ShimmerHost {
                             LazyVerticalGrid(
                                 columns               = GridCells.Fixed(targetColumns),
-                                state                 = gridState,
                                 modifier              = Modifier.fillMaxSize(),
                                 contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
                                 verticalArrangement   = Arrangement.spacedBy(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                filteredSections.forEach { (sectionTitle, filtered) ->
-                                    item(
-                                        key  = "header_$sectionTitle",
-                                        span = { GridItemSpan(maxLineSpan) },
-                                        contentType = "member_header",
+                                items(
+                                    count = 12,
+                                    key = { "member_skel_$it" },
+                                    contentType = { "member_skeleton" },
+                                ) {
+                                    MemberCardSkeleton()
+                                }
+                            }
+                        }
+                    }
+                    memberSections.isEmpty() && lastError != null -> {
+                        OfflineOrErrorState(
+                            title = "Couldn't load members",
+                            subtitle = lastError,
+                            onRetry = onRetry,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    filteredSections.isEmpty() && searchQuery.isNotBlank() -> {
+                        OfflineOrErrorState(
+                            title = "No members match \"$searchQuery\"",
+                            subtitle = "Try a different name, role, or interest.",
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    }
+                    else -> {
+                        LazyVerticalGrid(
+                            columns               = GridCells.Fixed(targetColumns),
+                            state                 = gridState,
+                            modifier              = Modifier.fillMaxSize(),
+                            contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
+                            verticalArrangement   = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            filteredSections.forEach { (sectionTitle, filtered) ->
+                                item(
+                                    key  = "header_$sectionTitle",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "member_header",
+                                ) {
+                                    MemberSectionHeader(sectionTitle)
+                                }
+                                itemsIndexed(
+                                    items = filtered,
+                                    key   = { _, member -> member.id },
+                                    contentType = { _, _ -> "member_card" },
+                                ) { index, member ->
+                                    GridItemReveal(
+                                        index    = index,
+                                        itemKey  = "member_${member.id}",
+                                        modifier = Modifier.animateItem(
+                                            placementSpec = tween(240, easing = FastOutSlowInEasing),
+                                            fadeInSpec    = tween(200),
+                                            fadeOutSpec   = tween(200),
+                                        )
                                     ) {
-                                        MemberSectionHeader(sectionTitle)
-                                    }
-                                    itemsIndexed(
-                                        items = filtered,
-                                        key   = { _, member -> member.id },
-                                        contentType = { _, _ -> "member_card" },
-                                    ) { index, member ->
-                                        GridItemReveal(
-                                            index    = index,
-                                            itemKey  = "member_${member.id}",
-                                            modifier = Modifier.animateItem(
-                                                placementSpec = tween(240, easing = FastOutSlowInEasing),
-                                                fadeInSpec    = tween(200),
-                                                fadeOutSpec   = tween(200),
-                                            )
-                                        ) {
-                                            MemberCard(
-                                                member     = member,
-                                                isSelected = member.id == selectedMember?.id,
-                                                onClick    = { onMemberClick(member) },
-                                            )
-                                        }
+                                        MemberCard(
+                                            member     = member,
+                                            isSelected = member.id == selectedMember?.id,
+                                            onClick    = { onMemberClick(member) },
+                                        )
                                     }
                                 }
                             }
-                            VerticalScrollbar(
-                                adapter  = rememberScrollbarAdapter(gridState),
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .fillMaxHeight()
-                                    .padding(end = 4.dp),
-                                style = wdwScrollbarStyle()
-                            )
                         }
+                        VerticalScrollbar(
+                            adapter  = rememberScrollbarAdapter(gridState),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .padding(end = 4.dp),
+                            style = wdwScrollbarStyle()
+                        )
                     }
                 }
             }
+        }
 
-            // ── Right: detail pane (GPU slide + fade over 260ms) ──────────
-            if (isDetailVisible) {
-                val detailInteractionSource = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(detailPaneWidth)
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            val reveal = detailRevealState.value
-                            translationX = detailPaneWidthPx * (1f - reveal)
-                            alpha = reveal
-                        }
-                        // Absorb taps on empty detail background so they never click cards underneath
-                        .clickable(
-                            interactionSource = detailInteractionSource,
-                            indication = null,
-                            onClick = {},
-                        )
-                ) {
-                    activeMember?.let { member ->
-                        MemberDetailPane(
-                            member          = member,
-                            scrollState     = detailScrollState,
-                            onOpenFullPhoto = onOpenFullPhoto,
-                            onOpenQrDialog  = onOpenQrDialog,
-                            onClose         = onDetailClose,
-                            uiState         = uiState,
-                            userProfileData = userProfileData,
-                        )
+        // ── Right: detail pane (GPU slide + fade over 260ms) ──────────
+        if (isDetailVisible) {
+            val detailInteractionSource = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxWidth(0.45f)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val reveal = detailRevealState.value
+                        translationX = size.width * (1f - reveal)
+                        alpha = reveal
                     }
+                    // Absorb taps on empty detail background so they never click cards underneath
+                    .clickable(
+                        interactionSource = detailInteractionSource,
+                        indication = null,
+                        onClick = {},
+                    )
+            ) {
+                activeMember?.let { member ->
+                    MemberDetailPane(
+                        member          = member,
+                        scrollState     = detailScrollState,
+                        onOpenFullPhoto = onOpenFullPhoto,
+                        onOpenQrDialog  = onOpenQrDialog,
+                        onClose         = onDetailClose,
+                        uiState         = uiState,
+                        userProfileData = userProfileData,
+                    )
                 }
             }
         }
@@ -510,6 +566,7 @@ private fun MembersGridLayout(
     onMemberClick:     (Member) -> Unit,
     onDismiss:         () -> Unit,
     onSearchChange:    (String) -> Unit,
+    searchBarSlot:     (@Composable () -> Unit)? = null,
     uiState:           LoginUIState,
     userProfileData:   UserProfileData?,
 ) {
@@ -529,11 +586,15 @@ private fun MembersGridLayout(
     }
     Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        SearchBar(
-            label         = "Search our members directory",
-            query         = searchQuery,
-            onQueryChange = onSearchChange,
-        )
+        if (searchBarSlot != null) {
+            searchBarSlot()
+        } else {
+            SearchBar(
+                label         = "Search our members directory",
+                query         = searchQuery,
+                onQueryChange = onSearchChange,
+            )
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             when {
                 isLoading && memberSections.isEmpty() -> {

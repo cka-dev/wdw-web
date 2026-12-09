@@ -39,6 +39,7 @@ import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.awaitStreamBridgeReady
 import net.winedownwednesday.web.isAiBridgeReady
 import net.winedownwednesday.web.isStreamBridgeReady
+import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.FcmInstanceRegistrationRequest
 import net.winedownwednesday.web.data.models.StreamTokenResponse
@@ -443,6 +444,14 @@ class MessagingViewModel(
         _channelDrafts.update { current ->
             if (text.isEmpty()) current - channelId else current + (channelId to text)
         }
+        currentDraftUserKey()?.let { uid ->
+            val key = channelDraftStorageKey(uid, channelId)
+            if (text.isEmpty()) {
+                DraftStorage.remove(key)
+            } else {
+                DraftStorage.saveString(key, text)
+            }
+        }
     }
 
     fun setChannelPendingFile(channelId: String, file: org.w3c.files.File?) {
@@ -460,6 +469,14 @@ class MessagingViewModel(
         if (parentId.isBlank()) return
         _threadDrafts.update { current ->
             if (text.isEmpty()) current - parentId else current + (parentId to text)
+        }
+        currentDraftUserKey()?.let { uid ->
+            val key = threadDraftStorageKey(uid, parentId)
+            if (text.isEmpty()) {
+                DraftStorage.remove(key)
+            } else {
+                DraftStorage.saveString(key, text)
+            }
         }
     }
 
@@ -570,6 +587,58 @@ class MessagingViewModel(
             ?: fallbackStreamUserId()
     }
 
+    private fun currentDraftUserKey(): String? {
+        val raw = _streamToken.value?.userId?.takeIf { it.isNotBlank() }
+            ?: _effectiveCurrentUserId.value?.takeIf { it.isNotBlank() }
+            ?: fallbackStreamUserId()
+        return DraftStorage.normalizeUserKey(raw)
+    }
+
+    private fun channelDraftStorageKey(uid: String, channelId: String): String =
+        "user:$uid:chat_ch:$channelId"
+
+    private fun threadDraftStorageKey(uid: String, parentId: String): String =
+        "user:$uid:chat_th:$parentId"
+
+    private fun vinoGuestsDraftStorageKey(uid: String, messageId: String): String =
+        "user:$uid:vino_guests:$messageId"
+
+    private fun hydrateChannelDraftIfAbsent(channelId: String) {
+        if (channelId.isBlank()) return
+        if (_channelDrafts.value.containsKey(channelId)) return
+        val uid = currentDraftUserKey() ?: return
+        val saved = DraftStorage.loadString(channelDraftStorageKey(uid, channelId))
+            ?.takeIf { it.isNotEmpty() } ?: return
+        _channelDrafts.update { current ->
+            if (current.containsKey(channelId)) current else current + (channelId to saved)
+        }
+    }
+
+    private fun hydrateThreadDraftIfAbsent(parentId: String) {
+        if (parentId.isBlank()) return
+        if (_threadDrafts.value.containsKey(parentId)) return
+        val uid = currentDraftUserKey() ?: return
+        val saved = DraftStorage.loadString(threadDraftStorageKey(uid, parentId))
+            ?.takeIf { it.isNotEmpty() } ?: return
+        _threadDrafts.update { current ->
+            if (current.containsKey(parentId)) current else current + (parentId to saved)
+        }
+    }
+
+    private fun hydrateVinoRsvpDraftGuestsIfAbsent(messageId: String) {
+        if (messageId.isBlank()) return
+        if (_vinoRsvpDraftGuests.value.containsKey(messageId)) return
+        val uid = currentDraftUserKey() ?: return
+        val saved = DraftStorage.loadString(vinoGuestsDraftStorageKey(uid, messageId))
+            ?.trim()
+            ?.toIntOrNull()
+            ?.coerceIn(0, 5)
+            ?: return
+        _vinoRsvpDraftGuests.update { current ->
+            if (current.containsKey(messageId)) current else current + (messageId to saved)
+        }
+    }
+
     private suspend fun hydrateCachedChannelsIfEmpty() {
         if (_channels.value.isNotEmpty()) return
         val gen = sessionGeneration
@@ -577,6 +646,8 @@ class MessagingViewModel(
         if (_effectiveCurrentUserId.value == null) {
             _effectiveCurrentUserId.value = uid
         }
+        _selectedChannelId.value?.let { hydrateChannelDraftIfAbsent(it) }
+        _threadParentMessage.value?.let { hydrateThreadDraftIfAbsent(it.id) }
         val raw = LocalCacheStore.loadChatJson(uid, "channels") ?: return
         if (gen != sessionGeneration) return
         val jsArr = jsParseChatChannels(raw.toJsString()) ?: return
@@ -647,6 +718,8 @@ class MessagingViewModel(
                         _streamToken.value = response
                         _effectiveCurrentUserId.value = response.userId
                         _isAdmin.value = StreamBridge.isAdmin()
+                        _selectedChannelId.value?.let { hydrateChannelDraftIfAbsent(it) }
+                        _threadParentMessage.value?.let { hydrateThreadDraftIfAbsent(it.id) }
 
                         // Load channels first; only call joinCommunityChannel() if the
                         // user isn't already returned as a member of their expected community channel.
@@ -816,6 +889,7 @@ class MessagingViewModel(
         if (_effectiveCurrentUserId.value == null) {
             _effectiveCurrentUserId.value = currentCacheUserKey()
         }
+        hydrateChannelDraftIfAbsent(channelId)
         // Snapshot unread count before loadMessages marks the channel as read
         val unreadCount = _channels.value.find { it.id == channelId }?.unreadCount ?: 0
 
@@ -1126,6 +1200,16 @@ class MessagingViewModel(
                 val ok = StreamBridge.truncateChannel(channelId).await<JsBoolean>().toBoolean()
                 if (gen != sessionGeneration) return@launch
                 if (ok) {
+                    val draftUid = currentDraftUserKey()
+                    if (draftUid != null) {
+                        val clearedMessages = messageCache[channelId]
+                            ?: if (_selectedChannelId.value == channelId) _messages.value else emptyList()
+                        clearedMessages.forEach { msg ->
+                            if (msg.userId == VINO_BOT_ID && msg.id.isNotBlank()) {
+                                DraftStorage.remove(vinoGuestsDraftStorageKey(draftUid, msg.id))
+                            }
+                        }
+                    }
                     messageCache[channelId] = emptyList()
                     if (uid != null) {
                         LocalCacheStore.removeKey("chat_${uid}:msgs:$channelId")
@@ -1376,6 +1460,11 @@ class MessagingViewModel(
             // Guard against stale responses after rapid channel switching
             if (gen != sessionGeneration || channelId != _selectedChannelId.value) return
             _messages.value = merged
+            merged.forEach { msg ->
+                if (msg.userId == VINO_BOT_ID) {
+                    hydrateVinoRsvpDraftGuestsIfAbsent(msg.id)
+                }
+            }
             _messagesLoadError.value = null
             _isLoadingMessages.value = false
 
@@ -1987,6 +2076,7 @@ class MessagingViewModel(
             _threadLightboxUrl.value = null
         }
         _threadParentMessage.value = parentMessage
+        hydrateThreadDraftIfAbsent(parentMessage.id)
         _threadReplies.value = emptyList()
         _threadLoadError.value = null
         val channelId = _selectedChannelId.value ?: return
@@ -2281,6 +2371,7 @@ class MessagingViewModel(
                                             _vinoActionsByMessageId.value +
                                             mapOf(vinoMsg.id to pendingAction)
                                         _pendingVinoActionByChannel.remove(eventChannelId)
+                                        hydrateVinoRsvpDraftGuestsIfAbsent(vinoMsg.id)
                                     }
                                 }
                             }
@@ -2360,6 +2451,7 @@ class MessagingViewModel(
     }
 
     private fun resetLocalState() {
+        val draftUid = currentDraftUserKey()
         sessionGeneration++
         resetSessionScope()
         _chatConnectionRequested = false
@@ -2447,6 +2539,10 @@ class MessagingViewModel(
         dismissCatchUp()
         clearRewriteState()
         clearVinoCards()
+        if (draftUid != null) {
+            DraftStorage.clearPrefix("user:$draftUid:chat_")
+            DraftStorage.clearPrefix("user:$draftUid:vino_guests:")
+        }
     }
 
     fun disconnect() {
@@ -2779,7 +2875,15 @@ class MessagingViewModel(
     val vinoRsvpDraftGuests = _vinoRsvpDraftGuests.asStateFlow()
 
     fun setVinoRsvpDraftGuests(messageId: String, guestsCount: Int) {
-        _vinoRsvpDraftGuests.update { it + (messageId to guestsCount.coerceIn(0, 5)) }
+        if (messageId.isBlank()) return
+        val clamped = guestsCount.coerceIn(0, 5)
+        _vinoRsvpDraftGuests.update { it + (messageId to clamped) }
+        currentDraftUserKey()?.let { uid ->
+            DraftStorage.saveString(
+                vinoGuestsDraftStorageKey(uid, messageId),
+                clamped.toString(),
+            )
+        }
     }
 
     /** Dismiss (remove) a Vino action card without executing the action. */
@@ -2787,6 +2891,11 @@ class MessagingViewModel(
         _vinoActionsByMessageId.value =
             _vinoActionsByMessageId.value - messageId
         _vinoRsvpDraftGuests.update { it - messageId }
+        if (messageId.isNotBlank()) {
+            currentDraftUserKey()?.let { uid ->
+                DraftStorage.remove(vinoGuestsDraftStorageKey(uid, messageId))
+            }
+        }
     }
 
     /**
