@@ -47,9 +47,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,13 +68,11 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.BlockedUserInfo
 import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.PasskeyInfo
-import net.winedownwednesday.web.composables.LocalFeatureFlags
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import org.koin.compose.koinInject
 import androidx.compose.material.icons.filled.Edit
@@ -97,7 +96,6 @@ fun SettingsPage(
     modifier: Modifier = Modifier
 ) {
     val appRepository: AppRepository = koinInject()
-    val scope = rememberCoroutineScope()
     val userProfile by viewModel.profileData.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsers.collectAsStateWithLifecycle()
     val isLoadingBlockedUsers by viewModel.isLoadingBlockedUsers.collectAsStateWithLifecycle()
@@ -109,28 +107,64 @@ fun SettingsPage(
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val passkeys by viewModel.passkeys.collectAsStateWithLifecycle()
     val isLoadingPasskeys by viewModel.isLoadingPasskeys.collectAsStateWithLifecycle()
+    val isAddingPasskey by viewModel.isAddingPasskey.collectAsStateWithLifecycle()
     val passkeyError by viewModel.passkeyError.collectAsStateWithLifecycle()
-
-    val retryBlockedUsers: () -> Unit = {
-        if (appRepository.blockedUsers.value == null) {
-            viewModel.fetchBlockedUsers()
-        } else {
-            scope.launch { appRepository.refreshBlockedUsers() }
-        }
-    }
 
     val flags = LocalFeatureFlags.current
     val visibleCategories = SettingsCategory.entries.filter {
         if (it == SettingsCategory.NOTIFICATIONS) flags.notificationPreferences else true
     }
 
-    // Default to the first visible category
-    var selectedCategory by remember { mutableStateOf(visibleCategories.firstOrNull() ?: SettingsCategory.SECURITY) }
+    // Hoisted & saveable above isCompactScreen so 840dp resizes and tab switches
+    // preserve category, scroll positions, dialogs, and Danger Zone draft (AUTH-04, AUTH-16).
+    var selectedCategoryName by rememberSaveable {
+        mutableStateOf((visibleCategories.firstOrNull() ?: SettingsCategory.SECURITY).name)
+    }
+    val selectedCategory = visibleCategories.firstOrNull { it.name == selectedCategoryName }
+        ?: visibleCategories.firstOrNull()
+        ?: SettingsCategory.SECURITY
 
-    // If selectedCategory is no longer visible, reset
     LaunchedEffect(visibleCategories) {
-        if (!visibleCategories.contains(selectedCategory)) {
-            selectedCategory = visibleCategories.firstOrNull() ?: SettingsCategory.SECURITY
+        if (visibleCategories.none { it.name == selectedCategoryName }) {
+            selectedCategoryName = (visibleCategories.firstOrNull() ?: SettingsCategory.SECURITY).name
+        }
+    }
+
+    val settingsListState = rememberWdwLazyListState()
+    val detailScrollState = rememberScrollState()
+    var lastScrolledCategoryName by rememberSaveable { mutableStateOf(selectedCategory.name) }
+    LaunchedEffect(selectedCategory.name) {
+        if (selectedCategory.name != lastScrolledCategoryName) {
+            lastScrolledCategoryName = selectedCategory.name
+            detailScrollState.scrollTo(0)
+        }
+    }
+
+    // Hoisted dialog & Danger Zone states (survive 840dp layout switch & sidebar switches).
+    var showLinkPasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var showChangePasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var renamePasskeyId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletePasskeyId by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmUnblockUserId by rememberSaveable { mutableStateOf<String?>(null) }
+    var unblockError by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDeleteAccountConfirm by rememberSaveable { mutableStateOf(false) }
+    var deleteAccountConfirmText by rememberSaveable { mutableStateOf("") }
+    var deleteAccountError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Run retry inside viewModelScope so navigation/resize never cancels shared
+    // singleflight inFlightBlockedUsers in AppRepository (AUTH-16).
+    val retryBlockedUsers: () -> Unit = {
+        unblockError = null
+        viewModel.fetchBlockedUsers(forceRefresh = true)
+    }
+
+    // Hoist passkey fetch out of layout-branched SecuritySection so resizing or
+    // switching sidebar tabs does not trigger duplicate network fetches (AUTH-04, AUTH-16).
+    val hasPasskey = userProfile?.hasPasskey ?: false
+    val passkeyCount = userProfile?.passkeyCount ?: 0
+    LaunchedEffect(flags.passkeyEnhancements, hasPasskey, passkeyCount) {
+        if (flags.passkeyEnhancements && hasPasskey) {
+            viewModel.fetchPasskeys()
         }
     }
 
@@ -183,8 +217,8 @@ fun SettingsPage(
                 Spacer(Modifier.height(16.dp))
 
                 if (isCompactScreen) {
-                    // Compact: stacked cards
-                    val settingsListState = rememberWdwLazyListState()
+                    // Compact: stacked cards with stable keys so async feature-flag
+                    // changes never shift item slots or reset section state (AUTH-13).
                     Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = settingsListState,
@@ -194,7 +228,7 @@ fun SettingsPage(
                         contentPadding = PaddingValues(bottom = 120.dp)
                     ) {
                         if (flags.notificationPreferences) {
-                            item {
+                            item(key = "notifications") {
                                 NotificationsSection(
                                     preferences = userProfile?.notificationPreferences,
                                     isSaving = isSavingProfile,
@@ -204,43 +238,50 @@ fun SettingsPage(
                                 )
                             }
                         }
-                        item {
+                        item(key = "security") {
                             SecuritySection(
                                 hasPassword = userProfile?.hasPassword ?: false,
-                                hasPasskey = userProfile?.hasPasskey ?: false,
-                                passkeyCount = userProfile?.passkeyCount ?: 0,
+                                hasPasskey = hasPasskey,
+                                passkeyCount = passkeyCount,
                                 passkeys = passkeys,
-                                userEmail = userProfile?.email ?: "",
                                 isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
                                 isLoadingPasskeys = isLoadingPasskeys,
+                                isAddingPasskey = isAddingPasskey,
                                 passkeyError = passkeyError,
-                                onRegisterPasskey = { viewModel.registerPasskeyV2(it) },
-                                onLinkPassword = { pw, cb -> viewModel.linkPasswordToAccount(pw, cb) },
-                                onChangePassword = { cur, new, cb -> viewModel.changePassword(cur, new, cb) },
-                                onDeletePasskey = { id, cb -> viewModel.deletePasskey(id, cb) },
-                                onRenamePasskey = { id, lbl, cb -> viewModel.renamePasskey(id, lbl, cb) },
+                                onOpenLinkPassword = { showLinkPasswordDialog = true },
+                                onOpenChangePassword = { showChangePasswordDialog = true },
+                                onRequestRenamePasskey = { renamePasskeyId = it },
+                                onRequestDeletePasskey = { deletePasskeyId = it },
                                 onAddPasskey = { viewModel.addAdditionalPasskey() },
-                                onFetchPasskeys = { viewModel.fetchPasskeys() },
                                 onClearPasskeyError = { viewModel.clearPasskeyError() },
                             )
                         }
-                        item {
+                        item(key = "privacy") {
                             PrivacySection(
                                 blockedUsers = blockedUsers,
                                 isLoading = isBlockedUsersLoading,
                                 isLoaded = blockedUsersLoaded,
                                 errorMessage = blockedUsersError,
+                                unblockError = unblockError,
                                 isUnblocking = isUnblocking,
                                 onRetry = retryBlockedUsers,
-                                onUnblock = { userId ->
-                                    viewModel.unblockUser(userId) { }
+                                onDismissUnblockError = { unblockError = null },
+                                onRequestUnblock = { userId ->
+                                    unblockError = null
+                                    confirmUnblockUserId = userId
                                 }
                             )
                         }
-                        item {
+                        item(key = "danger_zone") {
                             DeleteAccountSection(
                                 viewModel = viewModel,
-                                onLogout = onLogout
+                                onLogout = onLogout,
+                                showConfirm = showDeleteAccountConfirm,
+                                onShowConfirmChange = { showDeleteAccountConfirm = it },
+                                confirmText = deleteAccountConfirmText,
+                                onConfirmTextChange = { deleteAccountConfirmText = it },
+                                deleteError = deleteAccountError,
+                                onDeleteErrorChange = { deleteAccountError = it },
                             )
                         }
                     }
@@ -255,10 +296,6 @@ fun SettingsPage(
                     }
                 } else {
                     // Wide: sidebar + detail pane
-                    val detailScrollState = rememberScrollState()
-                    LaunchedEffect(selectedCategory) {
-                        detailScrollState.scrollTo(0)
-                    }
                     Row(
                         modifier = Modifier
                             .widthIn(max = 800.dp)
@@ -288,7 +325,7 @@ fun SettingsPage(
                                                 if (isSelected) Color(0xFF4A4A4A)
                                                 else Color.Transparent
                                             )
-                                            .clickable { selectedCategory = category }
+                                            .clickable { selectedCategoryName = category.name }
                                             .padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -353,20 +390,18 @@ fun SettingsPage(
                                             )
                                             SettingsCategory.SECURITY -> SecuritySection(
                                                 hasPassword = userProfile?.hasPassword ?: false,
-                                                hasPasskey = userProfile?.hasPasskey ?: false,
-                                                passkeyCount = userProfile?.passkeyCount ?: 0,
+                                                hasPasskey = hasPasskey,
+                                                passkeyCount = passkeyCount,
                                                 passkeys = passkeys,
-                                                userEmail = userProfile?.email ?: "",
                                                 isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
                                                 isLoadingPasskeys = isLoadingPasskeys,
+                                                isAddingPasskey = isAddingPasskey,
                                                 passkeyError = passkeyError,
-                                                onRegisterPasskey = { viewModel.registerPasskeyV2(it) },
-                                                onLinkPassword = { pw, cb -> viewModel.linkPasswordToAccount(pw, cb) },
-                                                onChangePassword = { cur, new, cb -> viewModel.changePassword(cur, new, cb) },
-                                                onDeletePasskey = { id, cb -> viewModel.deletePasskey(id, cb) },
-                                                onRenamePasskey = { id, lbl, cb -> viewModel.renamePasskey(id, lbl, cb) },
+                                                onOpenLinkPassword = { showLinkPasswordDialog = true },
+                                                onOpenChangePassword = { showChangePasswordDialog = true },
+                                                onRequestRenamePasskey = { renamePasskeyId = it },
+                                                onRequestDeletePasskey = { deletePasskeyId = it },
                                                 onAddPasskey = { viewModel.addAdditionalPasskey() },
-                                                onFetchPasskeys = { viewModel.fetchPasskeys() },
                                                 onClearPasskeyError = { viewModel.clearPasskeyError() },
                                             )
                                             SettingsCategory.PRIVACY -> PrivacySection(
@@ -374,15 +409,24 @@ fun SettingsPage(
                                                 isLoading = isBlockedUsersLoading,
                                                 isLoaded = blockedUsersLoaded,
                                                 errorMessage = blockedUsersError,
+                                                unblockError = unblockError,
                                                 isUnblocking = isUnblocking,
                                                 onRetry = retryBlockedUsers,
-                                                onUnblock = { email ->
-                                                    viewModel.unblockUser(email) { }
+                                                onDismissUnblockError = { unblockError = null },
+                                                onRequestUnblock = { userId ->
+                                                    unblockError = null
+                                                    confirmUnblockUserId = userId
                                                 }
                                             )
                                             SettingsCategory.DANGER_ZONE -> DeleteAccountSection(
                                                 viewModel = viewModel,
-                                                onLogout = onLogout
+                                                onLogout = onLogout,
+                                                showConfirm = showDeleteAccountConfirm,
+                                                onShowConfirmChange = { showDeleteAccountConfirm = it },
+                                                confirmText = deleteAccountConfirmText,
+                                                onConfirmTextChange = { deleteAccountConfirmText = it },
+                                                deleteError = deleteAccountError,
+                                                onDeleteErrorChange = { deleteAccountError = it },
                                             )
                                         }
                                     }
@@ -400,6 +444,103 @@ fun SettingsPage(
                     }
                 }
             }
+        }
+    }
+
+    // ─── Hoisted Settings Dialogs (survive 840dp layout switches & sidebar switches) ───
+
+    if (showLinkPasswordDialog) {
+        LinkPasswordDialog(
+            onLinkPassword = { pw, cb -> viewModel.linkPasswordToAccount(pw, cb) },
+            onDismiss = { showLinkPasswordDialog = false }
+        )
+    }
+
+    if (showChangePasswordDialog) {
+        ChangePasswordDialog(
+            onChangePassword = { cur, new, cb -> viewModel.changePassword(cur, new, cb) },
+            onDismiss = { showChangePasswordDialog = false }
+        )
+    }
+
+    val passkeyDisplayCount = if (passkeys.isNotEmpty()) passkeys.size else passkeyCount
+    renamePasskeyId?.let { targetId ->
+        val targetPasskey = passkeys.firstOrNull { it.id == targetId }
+        if (targetPasskey != null) {
+            key(targetPasskey.id) {
+                RenamePasskeyDialog(
+                    currentLabel = targetPasskey.label,
+                    onRename = { newLabel, resultCallback ->
+                        viewModel.renamePasskey(targetPasskey.id, newLabel) { success ->
+                            val err = if (!success) {
+                                viewModel.passkeyError.value ?: "Failed to rename passkey. Please try again."
+                            } else null
+                            resultCallback(success, err)
+                            if (success) renamePasskeyId = null
+                        }
+                    },
+                    onDismiss = { renamePasskeyId = null }
+                )
+            }
+        }
+    }
+
+    deletePasskeyId?.let { targetId ->
+        val targetPasskey = passkeys.firstOrNull { it.id == targetId }
+        if (targetPasskey != null) {
+            key(targetPasskey.id) {
+                ConfirmDeletePasskeyDialog(
+                    passkeyLabel = targetPasskey.label,
+                    isLastPasskey = passkeyDisplayCount <= 1,
+                    onConfirm = { resultCallback ->
+                        viewModel.deletePasskey(targetPasskey.id) { success ->
+                            val err = if (!success) {
+                                viewModel.passkeyError.value ?: "Failed to delete passkey. Please try again."
+                            } else null
+                            resultCallback(success, err)
+                            if (success) deletePasskeyId = null
+                        }
+                    },
+                    onDismiss = { deletePasskeyId = null }
+                )
+            }
+        }
+    }
+
+    confirmUnblockUserId?.let { targetId ->
+        val target = blockedUsers.firstOrNull { it.id == targetId }
+        if (target != null) {
+            AlertDialog(
+                onDismissRequest = { if (!isUnblocking) confirmUnblockUserId = null },
+                title = { Text("Unblock User") },
+                text = { Text("Are you sure you want to unblock ${target.name}?") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.unblockUser(target.id) { success ->
+                                if (!success) {
+                                    unblockError = "Could not unblock ${target.name}. Please try again."
+                                }
+                            }
+                            confirmUnblockUserId = null
+                        },
+                        enabled = !isUnblocking,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFFF7F33)
+                        )
+                    ) {
+                        Text("Unblock")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { confirmUnblockUserId = null },
+                        enabled = !isUnblocking
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
     }
 }
@@ -538,28 +679,18 @@ private fun SecuritySection(
     hasPasskey: Boolean,
     passkeyCount: Int,
     passkeys: List<PasskeyInfo>,
-    userEmail: String,
     isPasskeyEnhancementsEnabled: Boolean,
     isLoadingPasskeys: Boolean,
+    isAddingPasskey: Boolean,
     passkeyError: String?,
-    onRegisterPasskey: (String) -> Unit,
-    onLinkPassword: (String, (Boolean) -> Unit) -> Unit,
-    onChangePassword: (String, String, (Boolean, String?) -> Unit) -> Unit,
-    onDeletePasskey: (String, (Boolean) -> Unit) -> Unit,
-    onRenamePasskey: (String, String, (Boolean) -> Unit) -> Unit,
+    onOpenLinkPassword: () -> Unit,
+    onOpenChangePassword: () -> Unit,
+    onRequestRenamePasskey: (String) -> Unit,
+    onRequestDeletePasskey: (String) -> Unit,
     onAddPasskey: () -> Unit,
-    onFetchPasskeys: () -> Unit,
     onClearPasskeyError: () -> Unit,
 ) {
-    var showLinkPasswordDialog by remember { mutableStateOf(false) }
-    var showChangePasswordDialog by remember { mutableStateOf(false) }
-
-    // Auto-fetch passkeys when enhanced mode is on.
-    // Keyed on passkeyCount so it re-fetches after
-    // profile changes (add/delete passkey).
-    if (isPasskeyEnhancementsEnabled && hasPasskey) {
-        LaunchedEffect(passkeyCount) { onFetchPasskeys() }
-    }
+    val isPasskeyBusy = isLoadingPasskeys || isAddingPasskey
 
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
@@ -598,11 +729,11 @@ private fun SecuritySection(
                     )
                 }
                 if (hasPassword) {
-                    TextButton(onClick = { showChangePasswordDialog = true }) {
+                    TextButton(onClick = onOpenChangePassword) {
                         Text("Change", color = Color(0xFFFF7F33))
                     }
                 } else {
-                    TextButton(onClick = { showLinkPasswordDialog = true }) {
+                    TextButton(onClick = onOpenLinkPassword) {
                         Text("Link Password", color = Color(0xFFFF7F33))
                     }
                 }
@@ -629,7 +760,7 @@ private fun SecuritySection(
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold
                     )
-                    if (isLoadingPasskeys) {
+                    if (isPasskeyBusy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
@@ -680,7 +811,7 @@ private fun SecuritySection(
                     )
                     TextButton(
                         onClick = onAddPasskey,
-                        enabled = !isLoadingPasskeys
+                        enabled = !isPasskeyBusy
                     ) {
                         Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Color(0xFFFF7F33))
                         Spacer(Modifier.width(4.dp))
@@ -688,18 +819,19 @@ private fun SecuritySection(
                     }
                 } else {
                     passkeys.forEach { passkey ->
-                        PasskeyCard(
-                            passkey = passkey,
-                            isLastPasskey = displayCount <= 1,
-                            onDelete = onDeletePasskey,
-                            onRename = onRenamePasskey,
-                        )
+                        key(passkey.id) {
+                            PasskeyCard(
+                                passkey = passkey,
+                                onRequestDelete = { onRequestDeletePasskey(passkey.id) },
+                                onRequestRename = { onRequestRenamePasskey(passkey.id) },
+                            )
+                        }
                     }
 
                     if (displayCount < 8) {
                         TextButton(
                             onClick = onAddPasskey,
-                            enabled = !isLoadingPasskeys
+                            enabled = !isPasskeyBusy
                         ) {
                             Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Color(0xFFFF7F33))
                             Spacer(Modifier.width(4.dp))
@@ -719,7 +851,8 @@ private fun SecuritySection(
                     }
                 }
             } else {
-                // Legacy single-row passkey status
+                // Legacy single-row passkey status — uses addAdditionalPasskey so
+                // adding a passkey while authenticated never resets _uiState to Loading (AUTH-09).
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -738,27 +871,46 @@ private fun SecuritySection(
                         )
                     }
                     if (!hasPasskey) {
-                        TextButton(onClick = { onRegisterPasskey(userEmail) }) {
-                            Text("Add Passkey", color = Color(0xFFFF7F33))
+                        TextButton(
+                            onClick = onAddPasskey,
+                            enabled = !isPasskeyBusy,
+                        ) {
+                            Text(
+                                if (isAddingPasskey) "Adding..." else "Add Passkey",
+                                color = Color(0xFFFF7F33)
+                            )
+                        }
+                    }
+                }
+                if (passkeyError != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            passkeyError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFF5252),
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onClearPasskeyError) {
+                            Text(
+                                "Dismiss",
+                                color = Color.Gray,
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     }
                 }
             }
         }
-    }
-
-    if (showLinkPasswordDialog) {
-        LinkPasswordDialog(
-            onLinkPassword = onLinkPassword,
-            onDismiss = { showLinkPasswordDialog = false }
-        )
-    }
-
-    if (showChangePasswordDialog) {
-        ChangePasswordDialog(
-            onChangePassword = onChangePassword,
-            onDismiss = { showChangePasswordDialog = false }
-        )
     }
 }
 
@@ -775,13 +927,9 @@ private fun platformIcon(platform: String): ImageVector =
 @Composable
 private fun PasskeyCard(
     passkey: PasskeyInfo,
-    isLastPasskey: Boolean,
-    onDelete: (String, (Boolean) -> Unit) -> Unit,
-    onRename: (String, String, (Boolean) -> Unit) -> Unit,
+    onRequestDelete: () -> Unit,
+    onRequestRename: () -> Unit,
 ) {
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showDeleteDialog by remember { mutableStateOf(false) }
-
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF363636)),
         shape = RoundedCornerShape(12.dp),
@@ -815,7 +963,7 @@ private fun PasskeyCard(
                 }
                 Row {
                     IconButton(
-                        onClick = { showRenameDialog = true },
+                        onClick = onRequestRename,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -825,7 +973,7 @@ private fun PasskeyCard(
                         )
                     }
                     IconButton(
-                        onClick = { showDeleteDialog = true },
+                        onClick = onRequestDelete,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
@@ -849,33 +997,6 @@ private fun PasskeyCard(
             }
         }
     }
-
-    if (showRenameDialog) {
-        RenamePasskeyDialog(
-            currentLabel = passkey.label,
-            onRename = { newLabel, resultCallback ->
-                onRename(passkey.id, newLabel) { success ->
-                    resultCallback(success)
-                    if (success) showRenameDialog = false
-                }
-            },
-            onDismiss = { showRenameDialog = false }
-        )
-    }
-
-    if (showDeleteDialog) {
-        ConfirmDeletePasskeyDialog(
-            passkeyLabel = passkey.label,
-            isLastPasskey = isLastPasskey,
-            onConfirm = { resultCallback ->
-                onDelete(passkey.id) { success ->
-                    resultCallback(success)
-                    if (success) showDeleteDialog = false
-                }
-            },
-            onDismiss = { showDeleteDialog = false }
-        )
-    }
 }
 
 // ─── Rename Passkey Dialog ───────────────────────────────────────────────────
@@ -883,41 +1004,65 @@ private fun PasskeyCard(
 @Composable
 private fun RenamePasskeyDialog(
     currentLabel: String,
-    onRename: (String, (Boolean) -> Unit) -> Unit,
+    onRename: (String, (Boolean, String?) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var label by remember { mutableStateOf(currentLabel) }
+    var label by rememberSaveable(currentLabel) { mutableStateOf(currentLabel) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         title = { Text("Rename Passkey", color = Color.White) },
         text = {
-            WdwOutlinedTextField(
-                value = label,
-                onValueChange = { label = it },
-                label = { Text("Label") },
-                inputTransformation = InputTransformation.maxLengthTrim(50),
-                lineLimits = TextFieldLineLimits.SingleLine,
-                enabled = !isSubmitting,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFFFF7F33),
-                    unfocusedBorderColor = Color(0xFF666666),
-                    focusedLabelColor = Color(0xFFFF7F33),
-                    unfocusedLabelColor = Color.Gray,
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    cursorColor = Color(0xFFFF7F33),
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage ?: "",
+                        color = Color(0xFFFF5252),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                WdwOutlinedTextField(
+                    value = label,
+                    onValueChange = {
+                        label = it
+                        errorMessage = null
+                    },
+                    label = { Text("Label") },
+                    inputTransformation = InputTransformation.maxLengthTrim(50),
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    enabled = !isSubmitting,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color(0xFFFF7F33),
+                        unfocusedBorderColor = Color(0xFF666666),
+                        focusedLabelColor = Color(0xFFFF7F33),
+                        unfocusedLabelColor = Color.Gray,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = Color(0xFFFF7F33),
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         },
         confirmButton = {
             TextButton(
                 onClick = {
                     isSubmitting = true
-                    onRename(label.trim()) { success ->
-                        if (!success) isSubmitting = false
+                    errorMessage = null
+                    onRename(label.trim()) { success, err ->
+                        if (!success) {
+                            isSubmitting = false
+                            errorMessage = err ?: "Failed to rename passkey. Please try again."
+                        }
                     }
                 },
                 enabled = !isSubmitting
@@ -953,16 +1098,31 @@ private fun RenamePasskeyDialog(
 private fun ConfirmDeletePasskeyDialog(
     passkeyLabel: String,
     isLastPasskey: Boolean,
-    onConfirm: ((Boolean) -> Unit) -> Unit,
+    onConfirm: ((Boolean, String?) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     var isSubmitting by remember { mutableStateOf(false) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         title = { Text("Delete Passkey", color = Color.White) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage ?: "",
+                        color = Color(0xFFFF5252),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
                 Text(
                     "Are you sure you want to delete \"$passkeyLabel\"?",
                     color = Color.White
@@ -981,8 +1141,12 @@ private fun ConfirmDeletePasskeyDialog(
             TextButton(
                 onClick = {
                     isSubmitting = true
-                    onConfirm { success ->
-                        if (!success) isSubmitting = false
+                    errorMessage = null
+                    onConfirm { success, err ->
+                        if (!success) {
+                            isSubmitting = false
+                            errorMessage = err ?: "Failed to delete passkey. Please try again."
+                        }
                     }
                 },
                 enabled = !isSubmitting
@@ -1018,9 +1182,20 @@ private fun LinkPasswordDialog(
     val passwordState = rememberTextFieldState()
     val confirmPasswordState = rememberTextFieldState()
     var isLinking by remember { mutableStateOf(false) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     val password = passwordState.text.toString()
     val confirmPassword = confirmPasswordState.text.toString()
+
+    LaunchedEffect(password, confirmPassword) {
+        if (errorMessage != null) {
+            errorMessage = null
+        }
+    }
+
+    val passwordTooShort = password.isNotEmpty() && password.length < 6
+    val passwordsMismatch = confirmPassword.isNotEmpty() && password != confirmPassword
+    val canSubmit = !isLinking && password.length >= 6 && password == confirmPassword
 
     AlertDialog(
         onDismissRequest = { if (!isLinking) onDismiss() },
@@ -1028,9 +1203,27 @@ private fun LinkPasswordDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Set a password for your account to use as an alternative login method.")
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage ?: "",
+                        color = Color(0xFFFF5252),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
                 WdwSecurePasswordField(
                     state = passwordState,
                     label = { Text("Password") },
+                    isError = passwordTooShort,
+                    supportingText = if (passwordTooShort) {
+                        { Text("Must be at least 6 characters", color = Color(0xFFFF5252)) }
+                    } else null,
                     enabled = !isLinking,
                     imeAction = ImeAction.Next,
                     modifier = Modifier.fillMaxWidth()
@@ -1038,6 +1231,10 @@ private fun LinkPasswordDialog(
                 WdwSecurePasswordField(
                     state = confirmPasswordState,
                     label = { Text("Confirm Password") },
+                    isError = passwordsMismatch,
+                    supportingText = if (passwordsMismatch) {
+                        { Text("Passwords do not match", color = Color(0xFFFF5252)) }
+                    } else null,
                     enabled = !isLinking,
                     imeAction = ImeAction.Done,
                     modifier = Modifier.fillMaxWidth()
@@ -1047,15 +1244,21 @@ private fun LinkPasswordDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (password == confirmPassword && password.isNotEmpty()) {
+                    if (canSubmit) {
                         isLinking = true
+                        errorMessage = null
                         onLinkPassword(password) { success ->
                             isLinking = false
-                            if (success) onDismiss()
+                            if (success) {
+                                onDismiss()
+                            } else {
+                                errorMessage =
+                                    "Could not link password. Please check your connection and try again."
+                            }
                         }
                     }
                 },
-                enabled = !isLinking && password.isNotEmpty() && password == confirmPassword,
+                enabled = canSubmit,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF800020))
             ) {
                 if (isLinking) {
@@ -1086,7 +1289,7 @@ private fun ChangePasswordDialog(
     val newPasswordState = rememberTextFieldState()
     val confirmNewPasswordState = rememberTextFieldState()
     var isChanging by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     val currentPassword = currentPasswordState.text.toString()
     val newPassword = newPasswordState.text.toString()
@@ -1202,12 +1405,12 @@ private fun PrivacySection(
     isLoading: Boolean = false,
     isLoaded: Boolean = false,
     errorMessage: String? = null,
+    unblockError: String? = null,
     isUnblocking: Boolean,
     onRetry: () -> Unit = {},
-    onUnblock: (String) -> Unit
+    onDismissUnblockError: () -> Unit = {},
+    onRequestUnblock: (String) -> Unit
 ) {
-    var confirmUnblockTarget by remember { mutableStateOf<BlockedUserInfo?>(null) }
-
     Card(
         colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
         shape = RoundedCornerShape(16.dp),
@@ -1244,6 +1447,30 @@ private fun PrivacySection(
 
             HorizontalDivider(color = Color(0xFF444444))
 
+            if (unblockError != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Color(0xFFFF5252).copy(alpha = 0.15f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        unblockError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFF5252),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onDismissUnblockError) {
+                        Text("Dismiss", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
             if ((isLoading || (!isLoaded && errorMessage == null)) && blockedUsers.isEmpty()) {
                 ShimmerHost {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1272,93 +1499,64 @@ private fun PrivacySection(
                 )
             } else {
                 blockedUsers.forEach { user ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF333333))
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    key(user.id) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF333333))
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Avatar fallback (initial letter)
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .background(Color(0xFF555555), CircleShape),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                // Avatar fallback (initial letter)
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(Color(0xFF555555), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        user.name.firstOrNull()?.uppercase() ?: "?",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Text(
-                                    user.name.firstOrNull()?.uppercase() ?: "?",
+                                    user.name,
                                     color = Color.White,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
+                                    style = MaterialTheme.typography.bodyMedium
                                 )
                             }
-                            Text(
-                                user.name,
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
 
-                        Button(
-                            onClick = { confirmUnblockTarget = user },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF444444),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            enabled = !isUnblocking
-                        ) {
-                            if (isUnblocking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Text("Unblock", style = MaterialTheme.typography.bodySmall)
+                            Button(
+                                onClick = { onRequestUnblock(user.id) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF444444),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                enabled = !isUnblocking
+                            ) {
+                                if (isUnblocking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Text("Unblock", style = MaterialTheme.typography.bodySmall)
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-
-    // Confirmation dialog
-    confirmUnblockTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { if (!isUnblocking) confirmUnblockTarget = null },
-            title = { Text("Unblock User") },
-            text = { Text("Are you sure you want to unblock ${target.name}?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onUnblock(target.id)
-                        confirmUnblockTarget = null
-                    },
-                    enabled = !isUnblocking,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFF7F33)
-                    )
-                ) {
-                    Text("Unblock")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { confirmUnblockTarget = null },
-                    enabled = !isUnblocking
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }

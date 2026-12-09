@@ -35,10 +35,6 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,8 +42,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 
@@ -62,8 +58,6 @@ enum class OnboardingStep {
     COMPLETE
 }
 
-private val ONBOARDING_NUMERIC_REGEX = Regex("[^0-9]")
-
 @Composable
 fun OnboardingWizard(
     profile: UserProfileData?,
@@ -72,40 +66,45 @@ fun OnboardingWizard(
     onEmailVerification: () -> Unit,
     viewModel: AuthPageViewModel
 ) {
-    var currentStep by remember { mutableStateOf(OnboardingStep.WELCOME) }
-    var isSavingProfile by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
-    
-    val numericRegex = ONBOARDING_NUMERIC_REGEX
-    // No 'profile' key — prevents a server-side profile refresh
-    // (e.g. refreshVerificationStatus) from resetting fields the
-    // user has already typed in.
-    var name by remember { mutableStateOf(profile?.name ?: "") }
-    var email by remember { mutableStateOf(profile?.email ?: userEmail) }
-    var phone by remember { mutableStateOf(profile?.phone?.replace(numericRegex, "")?.take(10) ?: "") }
-    var profession by remember { mutableStateOf(profile?.profession ?: "") }
-    var company by remember { mutableStateOf(profile?.company ?: "") }
-    var interestsText by remember { mutableStateOf(profile?.interests?.joinToString(", ") ?: "") }
-    var favoriteWinesText by remember { mutableStateOf(profile?.favoriteWines?.joinToString(", ") ?: "") }
-    var profileImageBitmap by remember { mutableStateOf(profile?.profileImageBitmap) }
-    var profileImageUrl by remember { mutableStateOf(profile?.profileImageUrl) }
-    var removeProfileImage by remember { mutableStateOf(false) }
+    // Hoisted in AuthPageViewModel so step progress, form inputs, cropped avatar,
+    // and verification polling survive tab switches, resizes, and reconnects (AUTH-03, AUTH-07).
+    val draft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
+    val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
 
-    // isVerified is the one value we DO want to update reactively
-    // when refreshVerificationStatus returns, but we update only
-    // this field — not the whole wizard — via LaunchedEffect.
-    var isVerified by remember { mutableStateOf(profile?.isVerified == true) }
-    LaunchedEffect(profile?.isVerified) {
-        if (profile?.isVerified == true) isVerified = true
+    LaunchedEffect(userEmail, profile?.isVerified) {
+        viewModel.startOnboardingIfNeeded(profile, userEmail)
     }
 
-    var isPollingVerification by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
-    
+    val currentStep = OnboardingStep.entries.firstOrNull { it.name == draft.currentStep }
+        ?: OnboardingStep.WELCOME
+    // Derive read-only email dynamically so late-arriving userEmail/profile never leaves it blank (AUTH-15).
+    val email = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
+    val isVerified = draft.isVerified || profile?.isVerified == true
+
+    // Sequential, monotonic verification auto-polling (AUTH-15).
+    if (currentStep == OnboardingStep.EMAIL_VERIFY &&
+        draft.isPollingVerification &&
+        !isVerified &&
+        email.isNotBlank()
+    ) {
+        LaunchedEffect(email) {
+            while (true) {
+                delay(8000) // Poll every 8 seconds sequentially
+                val verified = viewModel.awaitVerificationStatus(email)
+                if (verified == true) {
+                    viewModel.updateOnboardingDraft {
+                        it.copy(isVerified = true, isPollingVerification = false)
+                    }
+                    break
+                }
+            }
+        }
+    }
+
     val steps = OnboardingStep.entries.toTypedArray()
     val currentIndex = steps.indexOf(currentStep)
     val totalSteps = steps.size - 2 // Don't count WELCOME and COMPLETE in progress
-    
+
     val currentProgress = when (currentStep) {
         OnboardingStep.WELCOME -> 0
         OnboardingStep.COMPLETE -> totalSteps
@@ -226,8 +225,10 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             WdwOutlinedTextField(
-                                value = name,
-                                onValueChange = { name = it },
+                                value = draft.name,
+                                onValueChange = { value ->
+                                    viewModel.updateOnboardingDraft { it.copy(name = value) }
+                                },
                                 label = { Text("Full Name *", color = Color.White) },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
@@ -293,9 +294,11 @@ fun OnboardingWizard(
                                 }
                             } else {
                                 Button(
-                                    onClick = { 
-                                        onEmailVerification() 
-                                        isPollingVerification = true
+                                    onClick = {
+                                        onEmailVerification()
+                                        viewModel.updateOnboardingDraft {
+                                            it.copy(isPollingVerification = true)
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = Color(0xFFFF7F33)
@@ -304,8 +307,8 @@ fun OnboardingWizard(
                                 ) {
                                     Text("Send Verification Link")
                                 }
-                                
-                                if (isPollingVerification) {
+
+                                if (draft.isPollingVerification) {
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Card(
                                         colors = CardDefaults.cardColors(
@@ -323,15 +326,15 @@ fun OnboardingWizard(
                                             CircularProgressIndicator(color = Color(0xFFFF7F33), modifier = Modifier.size(24.dp))
                                             Spacer(modifier = Modifier.height(8.dp))
                                             Text(
-                                                "Waiting for verification...", 
-                                                color = Color.White, 
+                                                "Waiting for verification...",
+                                                color = Color.White,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 textAlign = TextAlign.Center,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                             Text(
-                                                "Check your inbox and click the link.", 
-                                                color = Color(0xFFCCCCCC), 
+                                                "Check your inbox and click the link.",
+                                                color = Color(0xFFCCCCCC),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 textAlign = TextAlign.Center,
                                                 modifier = Modifier.fillMaxWidth()
@@ -339,20 +342,18 @@ fun OnboardingWizard(
                                             Spacer(modifier = Modifier.height(8.dp))
                                             TextButton(onClick = {
                                                 viewModel.refreshVerificationStatus(email) { verified ->
-                                                    isVerified = verified
+                                                    // Monotonic update: never revert verified -> false (AUTH-15).
+                                                    if (verified) {
+                                                        viewModel.updateOnboardingDraft {
+                                                            it.copy(
+                                                                isVerified = true,
+                                                                isPollingVerification = false,
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }) {
                                                 Text("I clicked it, check now", color = Color(0xFFFF7F33))
-                                            }
-                                        }
-                                    }
-                                    
-                                    // Auto-polling effect
-                                    LaunchedEffect(Unit) {
-                                        while (!isVerified) {
-                                            delay(8000) // Poll every 8 seconds
-                                            viewModel.refreshVerificationStatus(email) { verified ->
-                                                isVerified = verified
                                             }
                                         }
                                     }
@@ -379,8 +380,10 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             WdwPhoneOutlinedTextField(
-                                phone = phone,
-                                onPhoneChange = { phone = it },
+                                phone = draft.phone,
+                                onPhoneChange = { value ->
+                                    viewModel.updateOnboardingDraft { it.copy(phone = value) }
+                                },
                                 label = { Text("Phone Number *", color = Color.White) },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
@@ -412,8 +415,10 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             WdwOutlinedTextField(
-                                value = profession,
-                                onValueChange = { profession = it },
+                                value = draft.profession,
+                                onValueChange = { value ->
+                                    viewModel.updateOnboardingDraft { it.copy(profession = value) }
+                                },
                                 label = { Text("Profession", color = Color.White) },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
@@ -427,8 +432,10 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             WdwOutlinedTextField(
-                                value = company,
-                                onValueChange = { company = it },
+                                value = draft.company,
+                                onValueChange = { value ->
+                                    viewModel.updateOnboardingDraft { it.copy(company = value) }
+                                },
                                 label = { Text("Company", color = Color.White) },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
@@ -461,8 +468,10 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(16.dp))
                             WdwOutlinedTextField(
-                                value = interestsText,
-                                onValueChange = { interestsText = it },
+                                value = draft.interestsText,
+                                onValueChange = { value ->
+                                    viewModel.updateOnboardingDraft { it.copy(interestsText = value) }
+                                },
                                 label = { Text("Interests (comma-separated)", color = Color.White) },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
@@ -476,8 +485,10 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             WdwOutlinedTextField(
-                                value = favoriteWinesText,
-                                onValueChange = { favoriteWinesText = it },
+                                value = draft.favoriteWinesText,
+                                onValueChange = { value ->
+                                    viewModel.updateOnboardingDraft { it.copy(favoriteWinesText = value) }
+                                },
                                 label = { Text("Favorite Wines (comma-separated)", color = Color.White) },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     cursorColor = Color(0xFFFF7F33),
@@ -510,19 +521,32 @@ fun OnboardingWizard(
                             )
                             Spacer(modifier = Modifier.height(24.dp))
                             ProfilePictureSection(
-                                profileImageBitmap = profileImageBitmap,
+                                profileImageBitmap = draft.profileImageBitmap,
                                 editMode = true,
-                                onImageUploaded = {
-                                    profileImageBitmap = it
-                                    profileImageUrl = null
-                                    removeProfileImage = false
+                                onImageUploaded = { bmp ->
+                                    viewModel.updateOnboardingDraft {
+                                        it.copy(
+                                            profileImageBitmap = bmp,
+                                            profileImageUrl = null,
+                                            removeProfileImage = false,
+                                        )
+                                    }
                                 },
-                                profileImageUrl = profileImageUrl,
+                                profileImageUrl = draft.profileImageUrl,
                                 onImageRemoved = {
-                                    profileImageBitmap = null
-                                    profileImageUrl = null
-                                    removeProfileImage = true
-                                }
+                                    viewModel.updateOnboardingDraft {
+                                        it.copy(
+                                            profileImageBitmap = null,
+                                            profileImageUrl = null,
+                                            removeProfileImage = true,
+                                        )
+                                    }
+                                },
+                                externalBitmapToCrop = draft.bitmapToCrop,
+                                onExternalBitmapToCropChange = { bmp ->
+                                    viewModel.updateOnboardingDraft { it.copy(bitmapToCrop = bmp) }
+                                },
+                                onDecodeImage = viewModel::launchProfileImageDecode,
                             )
                         }
                         
@@ -583,7 +607,7 @@ fun OnboardingWizard(
             
             Spacer(modifier = Modifier.height(24.dp))
 
-            saveError?.let { errorMsg ->
+            draft.saveError?.let { errorMsg ->
                 Text(
                     text = errorMsg,
                     color = Color(0xFFFF6B6B),
@@ -609,47 +633,51 @@ fun OnboardingWizard(
                         enabled = !isSavingProfile,
                         onClick = {
                             if (currentIndex > 0) {
-                                saveError = null
-                                currentStep = steps[currentIndex - 1]
+                                viewModel.updateOnboardingDraft {
+                                    it.copy(
+                                        saveError = null,
+                                        currentStep = steps[currentIndex - 1].name,
+                                    )
+                                }
                             }
                         }
                     ) {
                         Text("← Back", color = Color.White)
                     }
                 }
-                
+
                 val isNextEnabled = when (currentStep) {
-                    OnboardingStep.NAME -> name.isNotBlank()
+                    OnboardingStep.NAME -> draft.name.isNotBlank()
                     OnboardingStep.EMAIL_VERIFY -> isVerified
-                    OnboardingStep.PHONE -> phone.length == 10
+                    OnboardingStep.PHONE -> draft.phone.length == 10
                     else -> true
                 }
-                
+
                 val nextButtonText = when (currentStep) {
                     OnboardingStep.WELCOME -> "Let's get started"
-                    OnboardingStep.ABOUT_YOU -> if (profession.isBlank() && company.isBlank()) "Skip" else "Next →"
-                    OnboardingStep.INTERESTS -> if (interestsText.isBlank() && favoriteWinesText.isBlank()) "Skip" else "Next →"
-                    OnboardingStep.PHOTO -> if (profileImageBitmap == null && profileImageUrl == null) "Skip & Finish" else "Finish"
+                    OnboardingStep.ABOUT_YOU -> if (draft.profession.isBlank() && draft.company.isBlank()) "Skip" else "Next →"
+                    OnboardingStep.INTERESTS -> if (draft.interestsText.isBlank() && draft.favoriteWinesText.isBlank()) "Skip" else "Next →"
+                    OnboardingStep.PHOTO -> if (draft.profileImageBitmap == null && draft.profileImageUrl == null) "Skip & Finish" else "Finish"
                     else -> "Next →"
                 }
-                
+
                 if (currentStep != OnboardingStep.COMPLETE) {
                     val isSkip = nextButtonText.startsWith("Skip")
                     val buildUpdatedProfile: () -> UserProfileData = {
                         val baseProfile = profile ?: UserProfileData(
-                            name = name,
+                            name = draft.name,
                             email = email,
-                            phone = phone.ifBlank { null },
+                            phone = draft.phone.ifBlank { null },
                             aboutMe = null,
                         )
                         baseProfile.copy(
-                            name = name,
+                            name = draft.name,
                             email = email,
-                            phone = phone.ifBlank { null },
+                            phone = draft.phone.ifBlank { null },
                             aboutMe = profile?.aboutMe,
-                            profileImageBitmap = profileImageBitmap,
-                            profileImageUrl = profileImageUrl,
-                            removeProfileImage = if (removeProfileImage) true else null,
+                            profileImageBitmap = draft.profileImageBitmap,
+                            profileImageUrl = draft.profileImageUrl,
+                            removeProfileImage = if (draft.removeProfileImage) true else null,
                             birthDate = profile?.birthDate,
                             isVerified = isVerified,
                             isMember = profile?.isMember ?: false,
@@ -657,29 +685,40 @@ fun OnboardingWizard(
                             hasPasskey = profile?.hasPasskey ?: false,
                             eventRsvps = profile?.eventRsvps ?: emptyMap(),
                             blockedEmails = profile?.blockedEmails ?: emptyList(),
-                            profession = profession.ifBlank { null },
-                            company = company.ifBlank { null },
-                            interests = interestsText.split(",")
+                            profession = draft.profession.ifBlank { null },
+                            company = draft.company.ifBlank { null },
+                            interests = draft.interestsText.split(",")
                                 .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                            favoriteWines = favoriteWinesText.split(",")
+                            favoriteWines = draft.favoriteWinesText.split(",")
                                 .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
                         )
                     }
 
                     val handleAdvance: () -> Unit = {
-                        saveError = null
+                        viewModel.updateOnboardingDraft { it.copy(saveError = null) }
                         if (currentStep == OnboardingStep.WELCOME) {
-                            currentStep = OnboardingStep.NAME
+                            viewModel.updateOnboardingDraft {
+                                it.copy(currentStep = OnboardingStep.NAME.name)
+                            }
                         } else if (currentIndex < steps.size - 2) {
-                            currentStep = steps[currentIndex + 1]
+                            viewModel.updateOnboardingDraft {
+                                it.copy(currentStep = steps[currentIndex + 1].name)
+                            }
                         } else if (currentStep == OnboardingStep.PHOTO && !isSavingProfile) {
-                            isSavingProfile = true
                             onComplete(buildUpdatedProfile()) { success ->
-                                isSavingProfile = false
                                 if (success) {
-                                    currentStep = OnboardingStep.COMPLETE
+                                    viewModel.updateOnboardingDraft {
+                                        it.copy(
+                                            currentStep = OnboardingStep.COMPLETE.name,
+                                            saveError = null,
+                                        )
+                                    }
                                 } else {
-                                    saveError = "We couldn't save your profile. Please check your connection and try again."
+                                    viewModel.updateOnboardingDraft {
+                                        it.copy(
+                                            saveError = "We couldn't save your profile. Please check your connection and try again."
+                                        )
+                                    }
                                 }
                             }
                         }

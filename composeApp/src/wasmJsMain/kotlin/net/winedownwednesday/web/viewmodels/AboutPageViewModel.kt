@@ -2,6 +2,7 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -46,7 +47,14 @@ class AboutPageViewModel(
     private val _selectedSection = MutableStateFlow<AboutSection?>(null)
     val selectedSection = _selectedSection.asStateFlow()
 
+    private val _carouselIndex = MutableStateFlow(0)
+    val carouselIndex: StateFlow<Int> = _carouselIndex.asStateFlow()
+
+    private val _isManualRefreshing = MutableStateFlow(false)
+    val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
+
     fun selectSection(section: AboutSection?) { _selectedSection.value = section }
+    fun setCarouselIndex(index: Int) { _carouselIndex.value = index }
 
     init {
         viewModelScope.launch {
@@ -55,12 +63,19 @@ class AboutPageViewModel(
     }
 
     private suspend fun mapAboutItemsToAboutSections() {
-        try {
-            repository.aboutItems.collect { fetchedAboutItems ->
+        repository.aboutItems.collect { fetchedAboutItems ->
+            try {
                 val mappedSections = mapAboutItemsToSections(fetchedAboutItems)
                 _aboutSections.value = mappedSections
-            }
-        } catch (_: Exception) { }
+                _selectedSection.value?.let { current ->
+                    mappedSections.firstOrNull { it.title == current.title }?.let { updated ->
+                        _selectedSection.value = updated
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { }
+        }
     }
 
     private fun mapAboutItemsToSections(items: List<AboutItem>?): List<AboutSection> {
@@ -78,10 +93,16 @@ class AboutPageViewModel(
         }
     }
 
-    fun refresh(onComplete: () -> Unit) {
+    fun refresh(onComplete: () -> Unit = {}) {
+        if (_isManualRefreshing.value) return
         viewModelScope.launch {
-            repository.refreshAll()
-            onComplete()
+            _isManualRefreshing.value = true
+            try {
+                repository.refreshAll()
+            } finally {
+                _isManualRefreshing.value = false
+                onComplete()
+            }
         }
     }
 }

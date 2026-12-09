@@ -32,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
@@ -39,7 +40,9 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.WideNavigationRailValue
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +53,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +83,8 @@ import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import kotlinx.serialization.modules.subclass
+import net.winedownwednesday.web.AiBridge
+import net.winedownwednesday.web.isAiBridgeReady
 import net.winedownwednesday.web.setStreamMentionAllEnabled
 import net.winedownwednesday.web.loadThemePreference
 import net.winedownwednesday.web.saveThemePreference
@@ -129,7 +136,7 @@ private fun Route.toHash(): String = when (this) {
 
 // Restore a Route from a URL hash string (handles "#home" or "home")
 // Strips query params so "events?eventId=123" resolves to Route.Events
-private fun routeFromHash(hash: String): Route {
+internal fun routeFromHash(hash: String): Route {
     val name = hash.removePrefix("#").trimEnd('/').substringBefore('?')
     return when (name) {
         "home"      -> Route.Home
@@ -147,23 +154,61 @@ private fun routeFromHash(hash: String): Route {
     }
 }
 
+@JsFun(
+    """(str) => {
+    try { return decodeURIComponent(str); } catch (_) { return str; }
+}"""
+)
+private external fun jsDecodeUriComponent(str: String): String
+
+@JsFun(
+    """(hash, idx) => {
+    try { window.history.pushState({ wdwIdx: idx }, "", hash); } catch (_) {}
+}"""
+)
+private external fun jsPushHistoryHash(hash: String, idx: Int)
+
+@JsFun(
+    """(hash, idx) => {
+    try { window.history.replaceState({ wdwIdx: idx }, "", hash); } catch (_) {}
+}"""
+)
+private external fun jsReplaceHistoryHash(hash: String, idx: Int)
+
+@JsFun(
+    """() => {
+    try {
+        const st = window.history.state;
+        return (st && typeof st.wdwIdx === "number") ? st.wdwIdx : -1;
+    } catch (_) { return -1; }
+}"""
+)
+private external fun jsGetHistoryIdx(): Int
+
+private enum class HistorySyncMode {
+    NONE,
+    PUSH,
+    REPLACE,
+}
+
 /**
- * Extract a query parameter from a hash fragment.
+ * Extract a URL-decoded query parameter from a hash fragment.
  * e.g. extractHashParam("#events?eventId=123", "eventId") → "123"
  */
-private fun extractHashParam(hash: String, key: String): String? {
+internal fun extractHashParam(hash: String, key: String): String? {
     val query = hash.substringAfter('?', "")
     if (query.isEmpty()) return null
     return query.split('&')
         .firstOrNull { it.startsWith("$key=") }
         ?.substringAfter('=')
+        ?.let { jsDecodeUriComponent(it) }
         ?.takeIf { it.isNotBlank() }
 }
 
 // ---------------------------------------------------------------------------
 // AppNavigation — main entry point composable
 // ---------------------------------------------------------------------------
-@OptIn(ExperimentalWasmJsInterop::class)
+@OptIn(ExperimentalWasmJsInterop::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AppNavigation(
     authViewModel: AuthPageViewModel = koinInject()
@@ -203,18 +248,40 @@ fun AppNavigation(
         routeFromHash(window.location.hash)
     )
 
+    // --- Browser history & auth-redirect coordination state ---------------
+    var historyIndex by remember {
+        mutableStateOf(jsGetHistoryIdx().let { if (it >= 0) it else 0 })
+    }
+    var pendingHistorySync by remember { mutableStateOf(HistorySyncMode.REPLACE) }
+    var lastHandledHash by remember { mutableStateOf("") }
+    var lastHandledHistoryIdx by remember { mutableStateOf(Int.MIN_VALUE) }
+    var isLoggingOut by remember { mutableStateOf(false) }
+    var postLoginRoute by remember { mutableStateOf<Route?>(null) }
+    var pendingPostLoginChannelId by remember { mutableStateOf<String?>(null) }
+
+    fun isAuthGatedRoute(route: Route): Boolean =
+        route == Route.Profile || route == Route.Settings || route == Route.Messaging
+
     // Convenience navigate helpers — dedupe top-level route pushes so the
     // Nav3 back stack never grows unboundedly on repeated tab clicks.
-    fun navigateTo(route: Route) {
+    fun navigateTo(route: Route, syncHistory: Boolean = true) {
+        if (isLoggingOut && isAuthGatedRoute(route)) return
+        if (syncHistory && route != Route.Login) {
+            postLoginRoute = null
+            pendingPostLoginChannelId = null
+        }
         if (backStack.lastOrNull() == route) return
+        pendingHistorySync = if (syncHistory) HistorySyncMode.PUSH else HistorySyncMode.NONE
         val existingIdx = backStack.indexOf(route)
         if (existingIdx >= 0) {
             backStack.removeAt(existingIdx)
         }
         backStack.add(route)
     }
-    fun replaceTop(route: Route) {
+    fun replaceTop(route: Route, syncHistoryAsReplace: Boolean = true) {
+        val syncMode = if (syncHistoryAsReplace) HistorySyncMode.REPLACE else HistorySyncMode.PUSH
         if (backStack.isEmpty()) {
+            pendingHistorySync = syncMode
             backStack.add(route)
             return
         }
@@ -227,11 +294,14 @@ fun AppNavigation(
             }
         }
         if (backStack.last() != route) {
+            pendingHistorySync = syncMode
             backStack[backStack.lastIndex] = route
         }
     }
-    fun resetToHome() {
+    fun resetToHome(syncHistoryAsReplace: Boolean = true) {
+        val syncMode = if (syncHistoryAsReplace) HistorySyncMode.REPLACE else HistorySyncMode.PUSH
         if (backStack.isEmpty()) {
+            pendingHistorySync = syncMode
             backStack.add(Route.Home)
             return
         }
@@ -239,7 +309,24 @@ fun AppNavigation(
             backStack.removeAt(backStack.lastIndex)
         }
         if (backStack[0] != Route.Home) {
+            pendingHistorySync = syncMode
             backStack[0] = Route.Home
+        } else if (window.location.hash != "#home") {
+            jsReplaceHistoryHash("#home", historyIndex)
+            lastHandledHash = "#home"
+            lastHandledHistoryIdx = historyIndex
+        }
+    }
+    fun navigateBackInApp(fallbackRoute: Route? = null) {
+        if (backStack.size > 1) {
+            if (historyIndex > 0) {
+                window.history.back()
+            } else {
+                pendingHistorySync = HistorySyncMode.REPLACE
+                backStack.removeAt(backStack.lastIndex)
+            }
+        } else if (fallbackRoute != null) {
+            replaceTop(fallbackRoute, syncHistoryAsReplace = true)
         }
     }
 
@@ -249,6 +336,7 @@ fun AppNavigation(
     val isLoggedIn = uiState is LoginUIState.Authenticated
     val userEmail by authViewModel.email.collectAsStateWithLifecycle()
     val userProfileData by authViewModel.profileData.collectAsStateWithLifecycle()
+    val sessionEpoch by authViewModel.sessionEpochFlow.collectAsStateWithLifecycle()
 
     val isFetchingProfile by authViewModel.isFetchingProfile.collectAsStateWithLifecycle()
     val profileFetchFailed by authViewModel.profileFetchFailed.collectAsStateWithLifecycle()
@@ -276,6 +364,16 @@ fun AppNavigation(
 
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val railState = rememberWideNavigationRailState(
+        initialValue = WideNavigationRailValue.Collapsed,
+    )
+
+    // Ensure drawer is always closed when not in phone Compact layout
+    LaunchedEffect(sizeInfo.usePhoneBottomNav) {
+        if (!sizeInfo.usePhoneBottomNav) {
+            drawerState.snapTo(DrawerValue.Closed)
+        }
+    }
 
     // --- Theme state (persisted in localStorage) --------------------------
     var isDarkTheme by remember { mutableStateOf(loadThemePreference()) }
@@ -289,39 +387,92 @@ fun AppNavigation(
         derivedStateOf { backStack.lastOrNull() as? Route ?: Route.Home }
     }
 
-    // --- Auth-driven redirects -------------------------------------------
+    // --- Auth-driven redirects & deterministic session cleanup ------------
     val clearPerUserCaches: () -> Unit = {
         wineViewModel.clearUserState()
         eventsViewModel.clearUserState()
         blogViewModel.clearUserState()
-    }
-
-    val performLogout: () -> Unit = {
-        scope.launch {
-            resetToHome()
-            clearPerUserCaches()
-            messagingViewModel.disconnectAndAwait()
-            authViewModel.logout()
+        membersViewModel.clearUserState()
+        if (isAiBridgeReady()) {
+            try {
+                AiBridge.destroy()
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    LaunchedEffect(isLoggedIn, isAuthReady) {
-        val top = backStack.lastOrNull() as? Route
-        if (isLoggedIn && top == Route.Login) {
-            authViewModel.requestNotificationPermissionAndGetToken()
-            replaceTop(Route.Profile)
-        } else if (isAuthReady && !isLoggedIn) {
+    var lastHandledSessionEpoch by remember { mutableStateOf(sessionEpoch) }
+    LaunchedEffect(sessionEpoch) {
+        if (sessionEpoch != lastHandledSessionEpoch) {
+            lastHandledSessionEpoch = sessionEpoch
+            clearPerUserCaches()
+            messagingViewModel.disconnect()
+        }
+    }
+
+    val performLogout: () -> Unit = {
+        if (!isLoggingOut) {
+            isLoggingOut = true
+            postLoginRoute = null
+            pendingPostLoginChannelId = null
+            resetToHome(syncHistoryAsReplace = true)
+            clearPerUserCaches()
+            scope.launch {
+                try {
+                    messagingViewModel.disconnectAndAwait()
+                    authViewModel.logout()
+                } finally {
+                    isLoggingOut = false
+                }
+            }
+        }
+    }
+
+    var wasLoggedIn by remember { mutableStateOf(isLoggedIn) }
+    LaunchedEffect(isLoggedIn, isAuthReady, currentRoute) {
+        if (isLoggedIn) {
+            if (currentRoute == Route.Login) {
+                val target = if (!wasLoggedIn) {
+                    authViewModel.requestNotificationPermissionAndGetToken()
+                    postLoginRoute ?: Route.Profile
+                } else {
+                    Route.Home
+                }
+                postLoginRoute = null
+                if (target == Route.Messaging) {
+                    pendingPostLoginChannelId?.let { channelId ->
+                        messagingViewModel.setPendingChannelId(channelId)
+                        pendingPostLoginChannelId = null
+                    }
+                } else {
+                    pendingPostLoginChannelId = null
+                }
+                replaceTop(target, syncHistoryAsReplace = true)
+            } else if (currentRoute == Route.Messaging) {
+                pendingPostLoginChannelId?.let { channelId ->
+                    messagingViewModel.setPendingChannelId(channelId)
+                    pendingPostLoginChannelId = null
+                }
+            }
+        } else if (isAuthReady) {
             // Strip any stale auth-gated routes below the top entry so pressing
             // Back after an external sign-out/revocation never reveals them.
             for (i in backStack.lastIndex - 1 downTo 0) {
                 val r = backStack[i] as? Route
-                if (r == Route.Profile || r == Route.Settings || r == Route.Messaging) {
+                if (r != null && isAuthGatedRoute(r)) {
                     backStack.removeAt(i)
                 }
             }
-            clearPerUserCaches()
-            messagingViewModel.disconnect()
+            if (isAuthGatedRoute(currentRoute)) {
+                if (isLoggingOut) {
+                    resetToHome(syncHistoryAsReplace = true)
+                } else {
+                    postLoginRoute = currentRoute
+                    replaceTop(Route.Login, syncHistoryAsReplace = true)
+                }
+            }
         }
+        wasLoggedIn = isLoggedIn
     }
 
     // Redirect new users to Profile (wizard) from any page.
@@ -357,53 +508,101 @@ fun AppNavigation(
         extractHashParam(hash, "podcastId")
             ?.toLongOrNull()
             ?.let { podcastsViewModel.setPendingPodcastId(it) }
+        extractHashParam(hash, "channel")
+            ?.let { channelId ->
+                messagingViewModel.setPendingChannelId(channelId)
+                if (authViewModel.uiState.value !is LoginUIState.Authenticated) {
+                    pendingPostLoginChannelId = channelId
+                }
+            }
     }
 
     // --- Browser history sync --------------------------------------------
-    // LaunchedEffect(currentRoute) re-runs every time the route changes,
-    // so the URL hash always reflects the current page.
+    // Reflect route changes into browser history using replaceState for
+    // initial normalization / redirects and pushState for user navigation.
     LaunchedEffect(currentRoute) {
+        val mode = pendingHistorySync
+        pendingHistorySync = HistorySyncMode.NONE
         val hash = "#${currentRoute.toHash()}"
-        val currentBase = window.location.hash.substringBefore('?')
-        if (currentBase != hash) {
-            window.history.pushState(null?.toJsString(), "", hash)
+        when (mode) {
+            HistorySyncMode.NONE -> Unit
+            HistorySyncMode.REPLACE -> {
+                jsReplaceHistoryHash(hash, historyIndex)
+                lastHandledHash = hash
+                lastHandledHistoryIdx = historyIndex
+            }
+            HistorySyncMode.PUSH -> {
+                val currentBase = window.location.hash.substringBefore('?')
+                if (currentBase != hash) {
+                    historyIndex += 1
+                    jsPushHistoryHash(hash, historyIndex)
+                    lastHandledHash = hash
+                    lastHandledHistoryIdx = historyIndex
+                }
+            }
         }
     }
 
-    // Restore route from URL hash on first launch (e.g. bookmarked link)
+    // Restore route & deep-link params from URL hash on first launch
     LaunchedEffect(Unit) {
-        if (initialHash.isNotEmpty() && initialHash != "#${currentRoute.toHash()}") {
-            replaceTop(routeFromHash(initialHash))
+        val initialTarget = routeFromHash(initialHash)
+        if (initialHash.isNotEmpty() && backStack.lastOrNull() != initialTarget) {
+            replaceTop(initialTarget, syncHistoryAsReplace = true)
         }
-        // Deep-link: auto-open content by ID from query params
         applyDeepLinkParams(initialHash)
+        if (initialHash.contains('?')) {
+            val cleanHash = "#${initialTarget.toHash()}"
+            jsReplaceHistoryHash(cleanHash, historyIndex)
+            lastHandledHash = cleanHash
+            lastHandledHistoryIdx = historyIndex
+        }
     }
 
-    // Listen for browser Back/Forward and hash changes (e.g. pasting a deep-link URL)
+    // Listen for browser Back/Forward and hash changes (deduplicated so
+    // back-to-back popstate + hashchange never double-apply deep links,
+    // and Forward/hash navigation preserves background tab SaveableStateHolder state).
     DisposableEffect(Unit) {
-        val popStateListener: (Event) -> Unit = {
+        fun handleBrowserNavigation(fromPopState: Boolean) {
             val hash = window.location.hash
+            val eventIdx = jsGetHistoryIdx()
+            if (hash == lastHandledHash && eventIdx == lastHandledHistoryIdx) {
+                return
+            }
             val targetRoute = routeFromHash(hash)
-            // If the 2nd-to-last entry matches the target this is a back press → pop
-            val prevRoute = if (backStack.size >= 2)
-                backStack[backStack.lastIndex - 1] as? Route else null
-            if (prevRoute == targetRoute) {
-                backStack.removeAt(backStack.lastIndex)
+            val isBrowserBack = fromPopState && eventIdx >= 0 && eventIdx < historyIndex
+            if (eventIdx >= 0) {
+                historyIndex = eventIdx
             } else {
-                replaceTop(targetRoute)
+                historyIndex += 1
             }
-            // Also extract deep-link params from the hash
-            applyDeepLinkParams(hash)
-        }
-        val hashChangeListener: (Event) -> Unit = {
-            val hash = window.location.hash
-            val targetRoute = routeFromHash(hash)
-            if (backStack.lastOrNull() != targetRoute) {
-                replaceTop(targetRoute)
+
+            val prevRoute = if (backStack.size >= 2) {
+                backStack[backStack.lastIndex - 1] as? Route
+            } else {
+                null
             }
-            // Extract deep-link params from the new hash
-            applyDeepLinkParams(hash)
+            if (isBrowserBack && prevRoute == targetRoute) {
+                pendingHistorySync = HistorySyncMode.NONE
+                backStack.removeAt(backStack.lastIndex)
+            } else if (backStack.lastOrNull() != targetRoute) {
+                navigateTo(targetRoute, syncHistory = false)
+            }
+
+            if (hash.contains('?')) {
+                applyDeepLinkParams(hash)
+            }
+            val cleanHash = "#${targetRoute.toHash()}"
+            if (hash.contains('?') || eventIdx < 0) {
+                jsReplaceHistoryHash(cleanHash, historyIndex)
+                lastHandledHash = cleanHash
+                lastHandledHistoryIdx = historyIndex
+            } else {
+                lastHandledHash = hash
+                lastHandledHistoryIdx = eventIdx
+            }
         }
+        val popStateListener: (Event) -> Unit = { handleBrowserNavigation(fromPopState = true) }
+        val hashChangeListener: (Event) -> Unit = { handleBrowserNavigation(fromPopState = false) }
         window.addEventListener("popstate", popStateListener)
         window.addEventListener("hashchange", hashChangeListener)
         onDispose {
@@ -415,9 +614,19 @@ fun AppNavigation(
     // --- Theme & layout --------------------------------------------------
     CompositionLocalProvider(LocalFeatureFlags provides featureFlags) {
     WdwTheme(isDark = isDarkTheme) {
+        val activeUserKey = userEmail.trim().lowercase().takeIf { isLoggedIn && it.isNotBlank() }
+
+        // ── Contact Us modal (hoisted once across all breakpoints) ──
+        var showContactForm by rememberSaveable { mutableStateOf(false) }
+        if (showContactForm) {
+            ContactFormDialog(onDismiss = { showContactForm = false })
+        }
+
         // ── What's New dialog ─────────────────────────────
-        // Show once per version when feature flag is enabled.
+        // Show once per version when feature flag is enabled; also track
+        // in-memory dismissal so restricted localStorage never re-triggers mid-session.
         var showWhatsNew by remember { mutableStateOf(false) }
+        var dismissedWhatsNewKeys by remember { mutableStateOf(emptySet<String>()) }
 
         // Sync @all flag to the JS bridge so _extractMentions
         // only expands @all when the server flag is enabled.
@@ -425,18 +634,25 @@ fun AppNavigation(
             setStreamMentionAllEnabled(featureFlags.mentionAll)
         }
 
-        LaunchedEffect(featureFlags.whatsNew, whatsNew) {
+        LaunchedEffect(featureFlags.whatsNew, whatsNew, activeUserKey, dismissedWhatsNewKeys) {
             val wn = whatsNew
+            val wnKey = wn?.let { "${activeUserKey ?: "anon"}:${it.version}" }
             showWhatsNew = featureFlags.whatsNew &&
                 wn != null &&
                 wn.items.isNotEmpty() &&
-                getSeenWhatsNewVersion() != wn.version
+                wnKey !in dismissedWhatsNewKeys &&
+                getSeenWhatsNewVersion(userKey = activeUserKey) != wn.version
         }
         if (showWhatsNew) {
             whatsNew?.let { wn ->
+                val wnKey = "${activeUserKey ?: "anon"}:${wn.version}"
                 WhatsNewDialog(
                     whatsNew = wn,
-                    onDismiss = { showWhatsNew = false },
+                    onDismiss = {
+                        dismissedWhatsNewKeys = dismissedWhatsNewKeys + wnKey
+                        showWhatsNew = false
+                    },
+                    userKey = activeUserKey,
                 )
             }
         }
@@ -450,6 +666,9 @@ fun AppNavigation(
             PasskeyPromotionDialog(
                 onSetUp = { onResult ->
                     authViewModel.addAdditionalPasskey(onResult = onResult)
+                },
+                onSuccess = {
+                    authViewModel.closePasskeyPromotion()
                 },
                 onDismiss = {
                     authViewModel.dismissPasskeyPromotion()
@@ -488,7 +707,7 @@ fun AppNavigation(
                 .orEmpty()
                 .take(2)
                 .forEach { w ->
-                    val url = w.imageUrl?.trim().orEmpty()
+                    val url = w.imageUrl.trim()
                     if (url.isNotEmpty()) {
                         imageLoader.enqueue(
                             wdwImageRequest(platformContext, url, 800, 450, Scale.FILL, "wine800x450")
@@ -511,6 +730,7 @@ fun AppNavigation(
         // Priority: WhatsNew > PasskeyPromo > EventPromo
         val eventPromo by appRepository.eventPromo.collectAsStateWithLifecycle()
         var showEventPromo by remember { mutableStateOf(false) }
+        var dismissedPromoKeys by remember { mutableStateOf(emptySet<String>()) }
 
         LaunchedEffect(
             featureFlags.eventPromo,
@@ -519,8 +739,14 @@ fun AppNavigation(
             showPasskeyPromo,
             isLoggedIn,
             userProfileData,
+            activeUserKey,
+            dismissedPromoKeys,
         ) {
             val promo = eventPromo
+            val promoKey = promo?.let {
+                val urgencyTag = if (isPromoUrgent(it.promoEndDate)) "u" else "n"
+                "${activeUserKey ?: "anon"}:${it.eventId}:$urgencyTag"
+            }
             val isPasskeyActive = featureFlags.autoPasskeyPrompt &&
                 showPasskeyPromo && isLoggedIn
             showEventPromo = featureFlags.eventPromo &&
@@ -528,16 +754,21 @@ fun AppNavigation(
                 promo.eventId > 0 &&
                 !showWhatsNew &&
                 !isPasskeyActive &&
+                promoKey !in dismissedPromoKeys &&
                 !isPromoExpired(promo.promoEndDate) &&
                 !authViewModel.hasUserRsvped(promo.eventId) &&
-                shouldShowPromo(promo.eventId, promo.promoEndDate)
+                shouldShowPromo(promo.eventId, promo.promoEndDate, userKey = activeUserKey)
         }
         if (showEventPromo) {
             eventPromo?.let { promo ->
+                val urgencyTag = if (isPromoUrgent(promo.promoEndDate)) "u" else "n"
+                val promoKey = "${activeUserKey ?: "anon"}:${promo.eventId}:$urgencyTag"
                 EventPromoDialog(
                     promo = promo,
                     onRsvp = {
+                        dismissedPromoKeys = dismissedPromoKeys + promoKey
                         showEventPromo = false
+                        eventsViewModel.setShowUpcoming(true)
                         navigateTo(Route.Events)
                         // Read current snapshot on click instead of collecting
                         // appRepository.events at root composition scope.
@@ -550,12 +781,17 @@ fun AppNavigation(
                             eventsViewModel.setPendingEventId(promo.eventId)
                         }
                     },
-                    onDismiss = { showEventPromo = false },
+                    onDismiss = {
+                        dismissedPromoKeys = dismissedPromoKeys + promoKey
+                        showEventPromo = false
+                    },
+                    userKey = activeUserKey,
                 )
             }
         }
 
         val isOverlayBlockingPlayer by remember(
+            showContactForm,
             showWhatsNew,
             featureFlags.autoPasskeyPrompt,
             showPasskeyPromo,
@@ -564,7 +800,8 @@ fun AppNavigation(
             sizeInfo.usePhoneBottomNav,
         ) {
             derivedStateOf {
-                showWhatsNew ||
+                showContactForm ||
+                    showWhatsNew ||
                     (featureFlags.autoPasskeyPrompt && showPasskeyPromo && isLoggedIn) ||
                     showEventPromo ||
                     (sizeInfo.usePhoneBottomNav && (
@@ -574,7 +811,46 @@ fun AppNavigation(
             }
         }
 
-        val mainContent: @Composable () -> Unit = {
+        // Keep ModalNavigationDrawer always mounted at a single invariant slot
+        // across all width classes so crossing the 600dp Compact ↔ Medium
+        // breakpoint never disposes NavDisplay, SaveableStateHolder, or
+        // SharedTransitionLayout.
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = sizeInfo.usePhoneBottomNav,
+            drawerContent = {
+                // Keep a constant 240.dp drawer footprint from Frame 1 across all
+                // breakpoints so ModalNavigationDrawer's AnchoredDraggableState
+                // always anchors Closed at -240.dp instead of 0f on Desktop boot,
+                // while omitting ModalDrawerSheet/NavDrawerContent off-screen on
+                // Desktop/Tablet so zero offscreen focus/a11y nodes are composed.
+                Box(modifier = Modifier.width(240.dp).fillMaxHeight()) {
+                    if (sizeInfo.usePhoneBottomNav ||
+                        drawerState.currentValue != DrawerValue.Closed ||
+                        drawerState.targetValue != DrawerValue.Closed
+                    ) {
+                        ModalDrawerSheet(
+                            modifier = Modifier.fillMaxSize(),
+                            drawerContainerColor = MaterialTheme.colorScheme.surface
+                        ) {
+                            NavDrawerContent(
+                                currentRoute = currentRoute,
+                                isDarkTheme = isDarkTheme,
+                                onThemeToggle = ::toggleTheme,
+                                onContactClick = {
+                                    scope.launch { drawerState.close() }
+                                    showContactForm = true
+                                },
+                                onNavigate = { route ->
+                                    navigateTo(route)
+                                    scope.launch { drawerState.close() }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        ) {
             Surface(modifier = Modifier.fillMaxSize()) {
                 Column(modifier = Modifier.fillMaxSize().imePadding()) {
                     TopNavBar(
@@ -693,6 +969,7 @@ fun AppNavigation(
                                 isDarkTheme = isDarkTheme,
                                 onThemeToggle = ::toggleTheme,
                                 onNavigate = { navigateTo(it) },
+                                railState = railState,
                             )
                         }
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -711,9 +988,7 @@ fun AppNavigation(
                                 fadeIn(tween(200)) togetherWith fadeOut(tween(140))
                             },
                             onBack = {
-                                if (backStack.size > 1) {
-                                    backStack.removeAt(backStack.lastIndex)
-                                }
+                                navigateBackInApp()
                             },
                             entryProvider = entryProvider {
                                 entry<Route.Home> {
@@ -764,7 +1039,7 @@ fun AppNavigation(
                                             viewModel       = authViewModel
                                         )
                                     } else {
-                                        LaunchedEffect(Unit) { replaceTop(Route.Home) }
+                                        Box(modifier = Modifier.fillMaxSize())
                                     }
                                 }
                                 entry<Route.Profile>   {
@@ -789,7 +1064,7 @@ fun AppNavigation(
                                             }
                                         }
                                         else -> {
-                                            LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                            Box(modifier = Modifier.fillMaxSize())
                                         }
                                     }
                                 }
@@ -827,7 +1102,7 @@ fun AppNavigation(
                                             }
                                         }
                                         else -> {
-                                            LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                            Box(modifier = Modifier.fillMaxSize())
                                         }
                                     }
                                 }
@@ -839,8 +1114,7 @@ fun AppNavigation(
                                                 viewModel       = authViewModel,
                                                 onLogout        = performLogout,
                                                 onNavigateBack  = {
-                                                    if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                                                    else replaceTop(Route.Profile)
+                                                    navigateBackInApp(fallbackRoute = Route.Profile)
                                                 }
                                             )
                                         }
@@ -853,7 +1127,7 @@ fun AppNavigation(
                                             }
                                         }
                                         else -> {
-                                            LaunchedEffect(Unit) { replaceTop(Route.Login) }
+                                            Box(modifier = Modifier.fillMaxSize())
                                         }
                                     }
                                 }
@@ -878,50 +1152,23 @@ fun AppNavigation(
                     } // content Box
                     } // tablet rail + content Row
 
-                    when {
-                        sizeInfo.usePhoneBottomNav -> {
-                            CompactFooter()
+                    if (sizeInfo.useCompactNav) {
+                        CompactFooter(onContactClick = { showContactForm = true })
+                        if (sizeInfo.usePhoneBottomNav) {
                             MobileBottomNavBar(
                                 currentRoute = currentRoute,
                                 uiState      = uiState,
                                 onNavigate   = { navigateTo(it) }
                             )
                         }
-                        sizeInfo.useTabletRail -> {
-                            CompactFooter()
-                        }
-                        else -> {
-                            Footer(
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (sizeInfo.usePhoneBottomNav) {
-            ModalNavigationDrawer(
-                drawerState   = drawerState,
-                drawerContent = {
-                    ModalDrawerSheet(
-                        modifier             = Modifier.width(240.dp),
-                        drawerContainerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface
-                    ) {
-                        NavDrawerContent(
-                            currentRoute  = currentRoute,
-                            isDarkTheme   = isDarkTheme,
-                            onThemeToggle = ::toggleTheme,
-                            onNavigate    = { route ->
-                                navigateTo(route)
-                                scope.launch { drawerState.close() }
-                            }
+                    } else {
+                        Footer(
+                            modifier = Modifier.fillMaxWidth(),
+                            onContactClick = { showContactForm = true },
                         )
                     }
                 }
-            ) { mainContent() }
-        } else {
-            mainContent()
+            }
         }
     }
     } // CompositionLocalProvider(LocalFeatureFlags)
@@ -940,11 +1187,23 @@ private enum class PromoState {
 @Composable
 private fun PasskeyPromotionDialog(
     onSetUp: (onResult: (Boolean, String?) -> Unit) -> Unit,
+    onSuccess: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var promoState by remember { mutableStateOf(PromoState.IDLE) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val latestOnSuccess by rememberUpdatedState(onSuccess)
+    var successClosed by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (promoState == PromoState.SUCCESS && !successClosed) {
+                successClosed = true
+                latestOnSuccess()
+            }
+        }
+    }
 
     BasicAlertDialog(onDismissRequest = {
         if (promoState != PromoState.LOADING && promoState != PromoState.SUCCESS) {
@@ -1103,7 +1362,10 @@ private fun PasskeyPromotionDialog(
                                     promoState = PromoState.SUCCESS
                                     scope.launch {
                                         kotlinx.coroutines.delay(1500)
-                                        onDismiss()
+                                        if (!successClosed) {
+                                            successClosed = true
+                                            latestOnSuccess()
+                                        }
                                     }
                                 } else {
                                     promoState = PromoState.ERROR

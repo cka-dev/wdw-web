@@ -16,6 +16,18 @@ window.wdwStreamBridge = {
     _unsubscribe: null,
     _opQueue: Promise.resolve(),
     _fullHistoryLoaded: new Set(),
+    _connectedToken: null,
+
+    /**
+     * Resolves a Stream channel by ID without relying on mutable currentChannel.
+     */
+    _resolveChannel: function(channelId) {
+        if (!this.client || !channelId) return null;
+        const cid = 'messaging:' + channelId;
+        return (this.client.activeChannels && this.client.activeChannels[cid]) ||
+            (this.currentChannel && this.currentChannel.id === channelId ? this.currentChannel : null) ||
+            this.client.channel('messaging', channelId);
+    },
 
     /**
      * Serializes connectUser / disconnectUser operations to prevent
@@ -53,13 +65,22 @@ window.wdwStreamBridge = {
                     window.StreamChat = module.StreamChat;
                 }
 
-                // Skip if already connected with the same user
-                if (this.initialized && this.client && this.client.userID === userId) {
+                // Skip if already connected with the same user and same token
+                if (
+                    this.initialized &&
+                    this.client &&
+                    this.client.userID === userId &&
+                    this._connectedToken === userToken
+                ) {
                     return;
                 }
 
                 if (this.client) {
+                    const switchingUser = this.client.userID !== userId;
                     this._cleanupListener();
+                    if (switchingUser) {
+                        this.messageCallbacks = [];
+                    }
                     try {
                         await this.client.disconnectUser();
                     } catch (discErr) {
@@ -68,6 +89,7 @@ window.wdwStreamBridge = {
                     this.client = null;
                     this.currentChannel = null;
                     this.initialized = false;
+                    this._connectedToken = null;
                     this._fullHistoryLoaded.clear();
                 }
 
@@ -78,6 +100,7 @@ window.wdwStreamBridge = {
                     { id: userId },
                     userToken
                 );
+                this._connectedToken = userToken;
 
                 // Clean up any previous listener before attaching a new one
                 this._cleanupListener();
@@ -340,7 +363,9 @@ window.wdwStreamBridge = {
      * Returns a list of channels for the current user
      */
     queryChannels: async function() {
-        if (!this.client) return [];
+        if (!this.client) {
+            throw new Error("Stream client not connected");
+        }
         try {
             const filter = { type: 'messaging', members: { $in: [this.client.userID] } };
             const sort = [{ last_message_at: -1 }];
@@ -353,7 +378,7 @@ window.wdwStreamBridge = {
             return channels.map(c => this._mapChannelData(c));
         } catch (error) {
             console.error("StreamBridge: Error querying channels:", error);
-            return [];
+            throw error;
         }
     },
 
@@ -363,13 +388,14 @@ window.wdwStreamBridge = {
      * WebSocket events) to avoid redundant channel.watch() / channel.query() RPCs.
      */
     getMessages: async function(channelId, forceRefresh = false) {
-        if (!this.client) return [];
+        if (!this.client) {
+            throw new Error("Stream client not connected");
+        }
         try {
-            const cid = 'messaging:' + channelId;
-            let channel = (this.currentChannel && this.currentChannel.id === channelId)
-                ? this.currentChannel
-                : (this.client.activeChannels && this.client.activeChannels[cid]) ||
-                    this.client.channel('messaging', channelId);
+            const channel = this._resolveChannel(channelId);
+            if (!channel) {
+                throw new Error("Invalid channel ID");
+            }
 
             const needsFullHistory = !this._fullHistoryLoaded.has(channelId);
             if (!channel.initialized) {
@@ -380,13 +406,12 @@ window.wdwStreamBridge = {
                 this._fullHistoryLoaded.add(channelId);
             }
 
-            // Store as current channel so addReaction/removeReaction can use it
             this.currentChannel = channel;
 
             return (channel.state.messages || []).map(m => this._mapMessage(m, channel));
         } catch (error) {
             console.error("StreamBridge: Error getting messages:", error);
-            return [];
+            throw error;
         }
     },
 
@@ -515,9 +540,14 @@ window.wdwStreamBridge = {
      * Gets thread replies for a parent message
      */
     getThreadReplies: async function(channelId, parentMessageId) {
-        if (!this.client) return [];
+        if (!this.client) {
+            throw new Error("Stream client not connected");
+        }
         try {
-            const channel = this.client.channel('messaging', channelId);
+            const channel = this._resolveChannel(channelId);
+            if (!channel) {
+                throw new Error("Invalid channel ID");
+            }
             if (!channel.initialized) {
                 await channel.watch();
             }
@@ -525,7 +555,7 @@ window.wdwStreamBridge = {
             return (response.messages || []).map(m => this._mapMessage(m, channel));
         } catch (error) {
             console.error("StreamBridge: Error getting thread replies:", error);
-            return [];
+            throw error;
         }
     },
 
@@ -546,20 +576,21 @@ window.wdwStreamBridge = {
     /**
      * Edits an existing message's text, preserving attachments
      */
-    editMessage: async function(messageId, newText) {
+    editMessage: async function(channelId, messageId, newText) {
         if (!this.client) return false;
         try {
+            const channel = this._resolveChannel(channelId);
             // Find existing message to preserve its attachments
             var existingAttachments = [];
-            if (this.currentChannel && this.currentChannel.state && this.currentChannel.state.messages) {
-                var existing = this.currentChannel.state.messages.find(m => m.id === messageId);
+            if (channel && channel.state && channel.state.messages) {
+                var existing = channel.state.messages.find(m => m.id === messageId);
                 if (existing && existing.attachments) {
                     existingAttachments = existing.attachments;
                 }
             }
             // Re-extract mentions from the new text
-            const mentionedUsers = this.currentChannel
-                ? this._extractMentions(newText, this.currentChannel)
+            const mentionedUsers = channel
+                ? this._extractMentions(newText, channel)
                 : [];
             const updatePayload = {
                 id: messageId,
@@ -586,29 +617,16 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Adds a reaction to a message
+     * Adds a reaction to a message in the specified channel
      */
-    addReaction: async function(messageId, reactionType) {
-        if (!this.currentChannel) {
-            console.error("StreamBridge: addReaction - no currentChannel set!");
+    addReaction: async function(channelId, messageId, reactionType) {
+        const channel = this._resolveChannel(channelId);
+        if (!channel) {
+            console.error("StreamBridge: addReaction - channel unavailable:", channelId);
             return false;
         }
         try {
-            // console.log("StreamBridge: Adding reaction", reactionType, "to message", messageId);
-            // console.log("StreamBridge: currentChannel.id =", this.currentChannel.id);
-            const response = await this.currentChannel.sendReaction(messageId, { type: reactionType });
-            // console.log("StreamBridge: sendReaction response:", JSON.stringify(response?.reaction));
-            
-            // Check if the message in channel state has the reaction now
-            const msg = this.currentChannel.state.messages.find(m => m.id === messageId);
-            if (msg) {
-                // console.log("StreamBridge: After reaction - message reaction_counts:", 
-                    //JSON.stringify(msg.reaction_counts),
-                    //"own_reactions:", msg.own_reactions?.map(r => r.type));
-            } else {
-                //console.warn("StreamBridge: Message", messageId, "not found in channel state!");
-            }
-            
+            await channel.sendReaction(messageId, { type: reactionType });
             return true;
         } catch (error) {
             console.error("StreamBridge: Error adding reaction:", error);
@@ -617,12 +635,13 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Removes a reaction from a message
+     * Removes a reaction from a message in the specified channel
      */
-    removeReaction: async function(messageId, reactionType) {
-        if (!this.currentChannel) return false;
+    removeReaction: async function(channelId, messageId, reactionType) {
+        const channel = this._resolveChannel(channelId);
+        if (!channel) return false;
         try {
-            await this.currentChannel.deleteReaction(messageId, reactionType);
+            await channel.deleteReaction(messageId, reactionType);
             return true;
         } catch (error) {
             console.error("StreamBridge: Error removing reaction:", error);
@@ -676,12 +695,11 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Register a callback for real-time events (deduplicated)
+     * Register the active callback for real-time events (replaces previous slot
+     * so Kotlin/Wasm reconnects never accumulate duplicate wrapper closures).
      */
     onMessageNew: function(callback) {
-        if (callback && !this.messageCallbacks.includes(callback)) {
-            this.messageCallbacks.push(callback);
-        }
+        this.messageCallbacks = callback ? [callback] : [];
     },
 
     /**
@@ -1038,6 +1056,7 @@ window.wdwStreamBridge = {
                 this.client = null;
                 this.currentChannel = null;
                 this.initialized = false;
+                this._connectedToken = null;
                 this.messageCallbacks = [];
                 this._fullHistoryLoaded.clear();
             }

@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.browser.localStorage
+import kotlinx.browser.window
 import net.winedownwednesday.web.data.models.EventPromo
 
 private val AccentOrange = Color(0xFFE8833A)
@@ -74,30 +76,62 @@ private external fun jsDaysUntil(endDate: String): Int
 
 // ── Seen-tracking helpers ──────────────────────────────
 
+private fun normalizedPromoUserKey(userKey: String?): String? =
+    userKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+private fun promoStorageKey(prefix: String, eventId: Long, userKey: String?): String {
+    val norm = normalizedPromoUserKey(userKey)
+    return if (norm != null) "$prefix${norm}_$eventId" else "$prefix$eventId"
+}
+
 /**
  * Returns true if the user has already dismissed
  * the promo for the given event.
+ * Scoped per authenticated user in localStorage; anonymous visits use sessionStorage
+ * so logged-out dismissals never suppress promos after sign-in or for other users.
  */
-fun isPromoSeen(eventId: Long): Boolean =
-    runCatching { localStorage.getItem("$SEEN_PREFIX$eventId") != null }.getOrDefault(false)
+fun isPromoSeen(eventId: Long, userKey: String? = null): Boolean =
+    runCatching {
+        val key = promoStorageKey(SEEN_PREFIX, eventId, userKey)
+        if (normalizedPromoUserKey(userKey) != null) {
+            localStorage.getItem(key) != null
+        } else {
+            window.sessionStorage.getItem(key) != null
+        }
+    }.getOrDefault(false)
 
 /**
  * Returns true if the urgency re-show has already
  * been dismissed for the given event.
  */
-fun isPromoUrgencySeen(eventId: Long): Boolean =
-    runCatching { localStorage.getItem("$URGENCY_PREFIX$eventId") != null }.getOrDefault(false)
+fun isPromoUrgencySeen(eventId: Long, userKey: String? = null): Boolean =
+    runCatching {
+        val key = promoStorageKey(URGENCY_PREFIX, eventId, userKey)
+        if (normalizedPromoUserKey(userKey) != null) {
+            localStorage.getItem(key) != null
+        } else {
+            window.sessionStorage.getItem(key) != null
+        }
+    }.getOrDefault(false)
 
 /**
  * Marks the promo as seen. If urgent, also marks
  * the urgency re-show as seen.
  */
-fun markPromoSeen(eventId: Long, isUrgent: Boolean) {
-    runCatching {
-        localStorage.setItem("$SEEN_PREFIX$eventId", "seen")
-        if (isUrgent) {
-            localStorage.setItem("$URGENCY_PREFIX$eventId", "seen")
+fun markPromoSeen(eventId: Long, isUrgent: Boolean, userKey: String? = null) {
+    try {
+        val seenKey = promoStorageKey(SEEN_PREFIX, eventId, userKey)
+        val urgencyKey = promoStorageKey(URGENCY_PREFIX, eventId, userKey)
+        val storage = if (normalizedPromoUserKey(userKey) != null) {
+            localStorage
+        } else {
+            window.sessionStorage
         }
+        storage.setItem(seenKey, "seen")
+        if (isUrgent) {
+            storage.setItem(urgencyKey, "seen")
+        }
+    } catch (_: Throwable) {
     }
 }
 
@@ -135,10 +169,14 @@ fun promoDaysLeft(promoEndDate: String): Int? {
  * - Already seen: only re-show if urgent AND urgency
  *   hasn't been dismissed yet
  */
-fun shouldShowPromo(eventId: Long, promoEndDate: String): Boolean {
-    if (!isPromoSeen(eventId)) return true
+fun shouldShowPromo(
+    eventId: Long,
+    promoEndDate: String,
+    userKey: String? = null,
+): Boolean {
+    if (!isPromoSeen(eventId, userKey)) return true
     // Already seen — check urgency re-show
-    if (isPromoUrgent(promoEndDate) && !isPromoUrgencySeen(eventId)) {
+    if (isPromoUrgent(promoEndDate) && !isPromoUrgencySeen(eventId, userKey)) {
         return true
     }
     return false
@@ -159,13 +197,14 @@ fun EventPromoDialog(
     promo: EventPromo,
     onRsvp: () -> Unit,
     onDismiss: () -> Unit,
+    userKey: String? = null,
 ) {
-    val urgent = isPromoUrgent(promo.promoEndDate)
-    val remaining = promoDaysLeft(promo.promoEndDate)
+    val urgent = remember(promo.promoEndDate) { isPromoUrgent(promo.promoEndDate) }
+    val remaining = remember(promo.promoEndDate) { promoDaysLeft(promo.promoEndDate) }
     val heroUrl = promo.heroImageUrl.ifBlank { promo.eventImageUrl }
 
     BasicAlertDialog(onDismissRequest = {
-        markPromoSeen(promo.eventId, urgent)
+        markPromoSeen(promo.eventId, urgent, userKey)
         onDismiss()
     }) {
         Box(
@@ -220,7 +259,7 @@ fun EventPromoDialog(
                     // Close button
                     IconButton(
                         onClick = {
-                            markPromoSeen(promo.eventId, urgent)
+                            markPromoSeen(promo.eventId, urgent, userKey)
                             onDismiss()
                         },
                         modifier = Modifier
@@ -293,7 +332,7 @@ fun EventPromoDialog(
                     // RSVP CTA
                     Button(
                         onClick = {
-                            markPromoSeen(promo.eventId, urgent)
+                            markPromoSeen(promo.eventId, urgent, userKey)
                             onRsvp()
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -315,7 +354,7 @@ fun EventPromoDialog(
                     // Maybe Later
                     TextButton(
                         onClick = {
-                            markPromoSeen(promo.eventId, urgent)
+                            markPromoSeen(promo.eventId, urgent, userKey)
                             onDismiss()
                         },
                     ) {

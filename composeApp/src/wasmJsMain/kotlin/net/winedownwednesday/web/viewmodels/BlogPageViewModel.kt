@@ -2,6 +2,7 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -52,7 +54,36 @@ class BlogPageViewModel(
     private val _showTldr = MutableStateFlow(false)
     val showTldr: StateFlow<Boolean> = _showTldr.asStateFlow()
 
+    private val _isManualRefreshing = MutableStateFlow(false)
+    val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
+
     private var loadPostBodyJob: Job? = null
+    private var loadPostBodyRequestId: Long = 0L
+    private var loadSummaryHydrateJob: Job? = null
+    private val summarizeJobs = mutableMapOf<String, Job>()
+    private var userSessionEpoch: Long = 0L
+
+    private fun isSignedIn(): Boolean = try {
+        FirebaseBridge.getCurrentUser() != null
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Hydrates a cached TL;DR summary from IndexedDB for [postId] when signed in.
+     */
+    fun hydrateSummaryIfCached(postId: String) {
+        if (postId.isBlank() || !isSignedIn()) return
+        if (_summaries.value.containsKey(postId)) return
+        val epoch = userSessionEpoch
+        loadSummaryHydrateJob?.cancel()
+        loadSummaryHydrateJob = viewModelScope.launch {
+            val cachedSummary = LocalCacheStore.loadBlogSummary(postId)
+            if (isActive && epoch == userSessionEpoch && cachedSummary != null) {
+                _summaries.update { it + (postId to cachedSummary) }
+            }
+        }
+    }
 
     /**
      * Selects a post for reading. If the post came from a compact summary list
@@ -61,35 +92,35 @@ class BlogPageViewModel(
      */
     fun selectPost(post: BlogPost?) {
         loadPostBodyJob?.cancel()
+        loadSummaryHydrateJob?.cancel()
+        val requestId = ++loadPostBodyRequestId
+        val previousId = _selectedPost.value?.id
         _selectedPost.value = post
-        _showTldr.value = false
+        if (post == null || post.id != previousId) {
+            _showTldr.value = false
+        }
         _postBodyError.value = null
         if (post == null) {
             _isLoadingPostBody.value = false
             return
         }
-        // Hydrate any cached TL;DR summary from IndexedDB
-        viewModelScope.launch {
-            if (!_summaries.value.containsKey(post.id)) {
-                val cachedSummary = LocalCacheStore.loadBlogSummary(post.id)
-                if (cachedSummary != null) {
-                    _summaries.update { it + (post.id to cachedSummary) }
-                }
-            }
-        }
+        // Hydrate any cached TL;DR summary from IndexedDB only when signed in
+        hydrateSummaryIfCached(post.id)
         if (post.content.isEmpty() && post.id.isNotBlank()) {
             loadPostBodyJob = viewModelScope.launch {
                 _isLoadingPostBody.value = true
                 _postBodyError.value = null
                 try {
                     val cachedPost = LocalCacheStore.loadBlogPost(post.id)?.data
-                    if (cachedPost != null && cachedPost.content.isNotEmpty() &&
+                    if (isActive && requestId == loadPostBodyRequestId &&
+                        cachedPost != null && cachedPost.content.isNotEmpty() &&
                         _selectedPost.value?.id == post.id
                     ) {
                         _selectedPost.value = cachedPost
                         _isLoadingPostBody.value = false
                     }
                     val full = appRepository.fetchBlogPostById(post.id)
+                    if (!isActive || requestId != loadPostBodyRequestId) return@launch
                     if (full != null && full.content.isNotEmpty() &&
                         _selectedPost.value?.id == post.id
                     ) {
@@ -104,8 +135,11 @@ class BlogPageViewModel(
                             "Couldn't load this article. Please try again."
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
-                    if (_selectedPost.value?.id == post.id &&
+                    if (requestId == loadPostBodyRequestId &&
+                        _selectedPost.value?.id == post.id &&
                         _selectedPost.value?.content.isNullOrEmpty()
                     ) {
                         _postBodyError.value = if (!NetworkMonitor.isOnline.value) {
@@ -115,7 +149,9 @@ class BlogPageViewModel(
                         }
                     }
                 } finally {
-                    if (_selectedPost.value?.id == post.id) {
+                    if (requestId == loadPostBodyRequestId &&
+                        _selectedPost.value?.id == post.id
+                    ) {
                         _isLoadingPostBody.value = false
                     }
                 }
@@ -170,12 +206,15 @@ class BlogPageViewModel(
             return
         }
 
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        summarizeJobs[postId]?.cancel()
+        summarizeJobs[postId] = viewModelScope.launch {
             _summarizing.update { it + postId }
             try {
                 val idToken = FirebaseBridge
                     .getIdToken()
                     .await<JsString?>()?.toString()
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 if (idToken.isNullOrBlank()) {
                     _summaryErrors.update {
                         it + (postId to "Sign in to generate a TL;DR summary.")
@@ -196,6 +235,7 @@ class BlogPageViewModel(
                     .callAuthenticatedApi(url, bodyJson, idToken)
                     .await<JsString>()
                     .toString()
+                if (!isActive || epoch != userSessionEpoch) return@launch
 
                 // Response: { "result": "• Bullet1\n• Bullet2\n• Bullet3" }
                 val result = kotlinx.serialization.json.Json
@@ -217,18 +257,25 @@ class BlogPageViewModel(
                 _summaries.update { it + (postId to result) }
                 _summaryErrors.update { it - postId }
                 LocalCacheStore.saveBlogSummary(postId, result)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                _summaryErrors.update {
-                    it + (
-                        postId to if (!NetworkMonitor.isOnline.value) {
-                            "You're offline. Reconnect to generate a TL;DR summary."
-                        } else {
-                            "Couldn't generate a summary right now. Please try again."
-                        }
-                    )
+                if (epoch == userSessionEpoch) {
+                    _summaryErrors.update {
+                        it + (
+                            postId to if (!NetworkMonitor.isOnline.value) {
+                                "You're offline. Reconnect to generate a TL;DR summary."
+                            } else {
+                                "Couldn't generate a summary right now. Please try again."
+                            }
+                        )
+                    }
                 }
             } finally {
-                _summarizing.update { it - postId }
+                if (epoch == userSessionEpoch) {
+                    _summarizing.update { it - postId }
+                    summarizeJobs.remove(postId)
+                }
             }
         }
     }
@@ -243,16 +290,27 @@ class BlogPageViewModel(
     }
 
     fun clearUserState() {
+        userSessionEpoch++
+        loadSummaryHydrateJob?.cancel()
+        loadSummaryHydrateJob = null
+        summarizeJobs.values.forEach { it.cancel() }
+        summarizeJobs.clear()
         _summaries.value = emptyMap()
         _summarizing.value = emptySet()
         _summaryErrors.value = emptyMap()
         _showTldr.value = false
     }
 
-    fun refresh(onComplete: () -> Unit) {
+    fun refresh(onComplete: () -> Unit = {}) {
+        if (_isManualRefreshing.value) return
         viewModelScope.launch {
-            appRepository.refreshAll()
-            onComplete()
+            _isManualRefreshing.value = true
+            try {
+                appRepository.refreshAll()
+            } finally {
+                _isManualRefreshing.value = false
+                onComplete()
+            }
         }
     }
 }

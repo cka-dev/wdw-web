@@ -82,6 +82,7 @@ kotlin {
         }
         wasmJsTest.dependencies {
             implementation(libs.kotlin.test)
+            implementation(libs.compose.ui.test)
         }
     }
 }

@@ -16,6 +16,7 @@ external object FirebaseBridge {
     fun getIdToken(): Promise<JsString?>
     fun persistSession()
     fun observeAuthState(callback: (JsAny?) -> Unit)
+    fun clearAuthObserver()
     fun hasPersistedSession(): Promise<JsBoolean>
     fun waitUntilInitialized(): Promise<JsAny>
     fun setupForegroundNotifications()

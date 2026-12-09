@@ -23,8 +23,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,53 +65,80 @@ fun ImageCropperDialog(
 ) {
     val density = LocalDensity.current
     val cropViewSizePx = with(density) { CROP_VIEW_SIZE.dp.toPx() }
+    val srcWidth = sourceBitmap.width.coerceAtLeast(1).toFloat()
+    val srcHeight = sourceBitmap.height.coerceAtLeast(1).toFloat()
 
     // fillScale = image just covers the entire circle (no gaps) in physical canvas px
     val fillScale = max(
-        cropViewSizePx / sourceBitmap.width,
-        cropViewSizePx / sourceBitmap.height
+        cropViewSizePx / srcWidth,
+        cropViewSizePx / srcHeight
     )
     // fitScale = entire image visible inside the view in physical canvas px
     val fitScale = min(
-        cropViewSizePx / sourceBitmap.width,
-        cropViewSizePx / sourceBitmap.height
+        cropViewSizePx / srcWidth,
+        cropViewSizePx / srcHeight
     )
-    val minScale = fitScale * 0.5f   // Allow zooming out well past fit
-    val maxScale = fillScale * 5f
-    var scale by remember(sourceBitmap, cropViewSizePx) { mutableStateOf(fillScale) }
-    var offset by remember(sourceBitmap, cropViewSizePx) {
-        mutableStateOf(
-            Offset(
-                (cropViewSizePx - sourceBitmap.width * fillScale) / 2f,
-                (cropViewSizePx - sourceBitmap.height * fillScale) / 2f
-            )
-        )
+    val minZoomMultiplier = (fitScale / fillScale) * 0.5f   // Allow zooming out well past fit
+    val maxZoomMultiplier = 5f
+
+    // Store normalized crop state in source-bitmap coordinates keyed ONLY on sourceBitmap,
+    // so browser zoom / DPR changes preserve the exact pan & zoom region.
+    var zoomMultiplier by remember(sourceBitmap) { mutableFloatStateOf(1f) }
+    var srcCenter by remember(sourceBitmap) {
+        mutableStateOf(Offset(srcWidth / 2f, srcHeight / 2f))
     }
 
-    fun clampOffset(off: Offset, sc: Float): Offset {
-        val imgW = sourceBitmap.width * sc
-        val imgH = sourceBitmap.height * sc
+    fun clampSrcCenter(center: Offset, zoomMult: Float): Offset {
+        val sc = fillScale * zoomMult
+        val imgW = srcWidth * sc
+        val imgH = srcHeight * sc
+        val halfViewSrc = cropViewSizePx / (2f * sc)
         return Offset(
-            // If image is smaller than view on an axis, center it
-            x = if (imgW <= cropViewSizePx) (cropViewSizePx - imgW) / 2f
-                else off.x.coerceIn(cropViewSizePx - imgW, 0f),
-            y = if (imgH <= cropViewSizePx) (cropViewSizePx - imgH) / 2f
-                else off.y.coerceIn(cropViewSizePx - imgH, 0f)
+            x = if (imgW <= cropViewSizePx) srcWidth / 2f
+                else center.x.coerceIn(halfViewSrc, srcWidth - halfViewSrc),
+            y = if (imgH <= cropViewSizePx) srcHeight / 2f
+                else center.y.coerceIn(halfViewSrc, srcHeight - halfViewSrc)
         )
     }
 
-    fun applyZoom(
-        newScale: Float,
+    val scale = fillScale * zoomMultiplier
+    val clampedCenter = clampSrcCenter(srcCenter, zoomMultiplier)
+    val offset = Offset(
+        x = cropViewSizePx / 2f - clampedCenter.x * scale,
+        y = cropViewSizePx / 2f - clampedCenter.y * scale
+    )
+
+    fun applyZoomMultiplier(
+        newZoomMult: Float,
         focalPoint: Offset = Offset(cropViewSizePx / 2f, cropViewSizePx / 2f)
     ) {
-        val clampedScale = newScale.coerceIn(minScale, maxScale)
-        val scaleRatio = clampedScale / scale
-        val newOff = Offset(
-            focalPoint.x - (focalPoint.x - offset.x) * scaleRatio,
-            focalPoint.y - (focalPoint.y - offset.y) * scaleRatio
+        val clampedZoom = newZoomMult.coerceIn(minZoomMultiplier, maxZoomMultiplier)
+        val oldScale = fillScale * zoomMultiplier
+        val newScale = fillScale * clampedZoom
+        val viewCenter = Offset(cropViewSizePx / 2f, cropViewSizePx / 2f)
+        val focalDelta = focalPoint - viewCenter
+        val currentCenter = clampSrcCenter(srcCenter, zoomMultiplier)
+        val srcFocal = currentCenter + Offset(focalDelta.x / oldScale, focalDelta.y / oldScale)
+        val newCenter = srcFocal - Offset(focalDelta.x / newScale, focalDelta.y / newScale)
+        zoomMultiplier = clampedZoom
+        srcCenter = clampSrcCenter(newCenter, clampedZoom)
+    }
+
+    fun applyPanDelta(pan: Offset) {
+        val currentScale = fillScale * zoomMultiplier
+        val currentCenter = clampSrcCenter(srcCenter, zoomMultiplier)
+        val nextCenter = Offset(
+            currentCenter.x - pan.x / currentScale,
+            currentCenter.y - pan.y / currentScale
         )
-        scale = clampedScale
-        offset = clampOffset(newOff, clampedScale)
+        srcCenter = clampSrcCenter(nextCenter, zoomMultiplier)
+    }
+
+    val latestApplyZoom by rememberUpdatedState<(Float) -> Unit> { factor ->
+        applyZoomMultiplier(zoomMultiplier * factor)
+    }
+    val latestApplyPan by rememberUpdatedState<(Offset) -> Unit> { pan ->
+        applyPanDelta(pan)
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -141,19 +170,18 @@ fun ImageCropperDialog(
                     modifier = Modifier
                         .size(CROP_VIEW_SIZE.dp)
                         .background(Color.Black, RoundedCornerShape(8.dp))
-                        .pointerInput(sourceBitmap, cropViewSizePx) {
+                        .pointerInput(sourceBitmap) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 if (zoom != 1f) {
-                                    applyZoom(scale * zoom)
+                                    latestApplyZoom(zoom)
                                 }
-                                offset = clampOffset(
-                                    Offset(offset.x + pan.x, offset.y + pan.y),
-                                    scale
-                                )
+                                if (pan != Offset.Zero) {
+                                    latestApplyPan(pan)
+                                }
                             }
                         }
-                        .scrollable(scale, minScale) { newScale ->
-                            applyZoom(newScale)
+                        .wheelZoom { zoomFactor ->
+                            latestApplyZoom(zoomFactor)
                         }
                 ) {
                     val composeBitmap = remember(sourceBitmap) {
@@ -192,7 +220,7 @@ fun ImageCropperDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     IconButton(
-                        onClick = { applyZoom(scale * 0.8f) },
+                        onClick = { applyZoomMultiplier(zoomMultiplier * 0.8f) },
                         modifier = Modifier
                             .size(32.dp)
                             .background(Color(0xFF444444), CircleShape)
@@ -201,13 +229,13 @@ fun ImageCropperDialog(
                     }
 
                     Text(
-                        "Zoom: ${(scale / fillScale * 100).toInt()}%",
+                        "Zoom: ${(zoomMultiplier * 100).toInt()}%",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.LightGray
                     )
 
                     IconButton(
-                        onClick = { applyZoom(scale * 1.25f) },
+                        onClick = { applyZoomMultiplier(zoomMultiplier * 1.25f) },
                         modifier = Modifier
                             .size(32.dp)
                             .background(Color(0xFF444444), CircleShape)
@@ -289,41 +317,50 @@ private fun performCrop(
 ): Bitmap {
     val circleRadius = cropViewSizePx / 2f
 
-    // Convert circle center from canvas coords to source coords
+    // Convert visible square from canvas coords to source coords without distorting aspect ratio
     val srcCenterX = (circleRadius - offset.x) / scale
     val srcCenterY = (circleRadius - offset.y) / scale
     val srcRadius = circleRadius / scale
-
-    // Source rect
-    val srcLeft = (srcCenterX - srcRadius).coerceAtLeast(0f)
-    val srcTop = (srcCenterY - srcRadius).coerceAtLeast(0f)
-    val srcRight = (srcCenterX + srcRadius).coerceAtMost(source.width.toFloat())
-    val srcBottom = (srcCenterY + srcRadius).coerceAtMost(source.height.toFloat())
+    val viewLeft = srcCenterX - srcRadius
+    val viewTop = srcCenterY - srcRadius
+    val viewSide = srcRadius * 2f
 
     val output = Bitmap().apply {
         allocPixels(ImageInfo.makeN32Premul(OUTPUT_SIZE, OUTPUT_SIZE))
     }
     val canvas = SkiaCanvas(output)
+    canvas.clear(0xFF000000.toInt())
 
-    val sourceImage = Image.makeFromBitmap(source)
-    val srcRect = SkiaRect.makeLTRB(srcLeft, srcTop, srcRight, srcBottom)
-    val dstRect = SkiaRect.makeWH(OUTPUT_SIZE.toFloat(), OUTPUT_SIZE.toFloat())
+    val srcLeft = viewLeft.coerceIn(0f, source.width.toFloat())
+    val srcTop = viewTop.coerceIn(0f, source.height.toFloat())
+    val srcRight = (viewLeft + viewSide).coerceIn(0f, source.width.toFloat())
+    val srcBottom = (viewTop + viewSide).coerceIn(0f, source.height.toFloat())
 
-    canvas.drawImageRect(sourceImage, srcRect, dstRect, Paint())
+    if (srcRight > srcLeft && srcBottom > srcTop && viewSide > 0f) {
+        val ratio = OUTPUT_SIZE.toFloat() / viewSide
+        val sourceImage = Image.makeFromBitmap(source)
+        val srcRect = SkiaRect.makeLTRB(srcLeft, srcTop, srcRight, srcBottom)
+        val dstRect = SkiaRect.makeLTRB(
+            (srcLeft - viewLeft) * ratio,
+            (srcTop - viewTop) * ratio,
+            (srcRight - viewLeft) * ratio,
+            (srcBottom - viewTop) * ratio,
+        )
+        canvas.drawImageRect(sourceImage, srcRect, dstRect, Paint())
+    }
 
     return output
 }
 
 /**
- * Mouse-wheel scroll modifier for zooming.
+ * Mouse-wheel scroll modifier for zooming without restarting pointerInput on every tick.
  */
 @Composable
-private fun Modifier.scrollable(
-    currentScale: Float,
-    minScale: Float,
-    onScaleChange: (Float) -> Unit
+private fun Modifier.wheelZoom(
+    onZoomFactor: (Float) -> Unit
 ): Modifier {
-    return this.pointerInput(currentScale, minScale) {
+    val latestOnZoomFactor by rememberUpdatedState(onZoomFactor)
+    return this.pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent()
@@ -331,7 +368,7 @@ private fun Modifier.scrollable(
                     ?.scrollDelta?.y ?: 0f
                 if (scrollDelta != 0f) {
                     val zoomFactor = if (scrollDelta > 0) 0.9f else 1.1f
-                    onScaleChange(currentScale * zoomFactor)
+                    latestOnZoomFactor(zoomFactor)
                     event.changes.forEach { it.consume() }
                 }
             }

@@ -2,6 +2,8 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -9,6 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
@@ -60,13 +64,92 @@ class EventsPageViewModel(
     private val _pendingEventId = MutableStateFlow<Long?>(null)
     val pendingEventId = _pendingEventId.asStateFlow()
 
-    // ─── UI State (retained across navigation) ──────────────────────────────
+    // ─── UI State (retained across navigation & WindowSizeClass changes) ───
 
     private val _showUpcoming = MutableStateFlow(true)
     val showUpcoming: StateFlow<Boolean> = _showUpcoming.asStateFlow()
 
     fun setShowUpcoming(show: Boolean) { _showUpcoming.value = show }
 
+    private val _galleryOpen = MutableStateFlow(false)
+    val galleryOpen: StateFlow<Boolean> = _galleryOpen.asStateFlow()
+
+    private val _galleryPageIndex = MutableStateFlow(0)
+    val galleryPageIndex: StateFlow<Int> = _galleryPageIndex.asStateFlow()
+
+    private val _showDetailQrDialog = MutableStateFlow(false)
+    val showDetailQrDialog: StateFlow<Boolean> = _showDetailQrDialog.asStateFlow()
+
+    private val _eventForRsvp = MutableStateFlow<Event?>(null)
+    val eventForRsvp: StateFlow<Event?> = _eventForRsvp.asStateFlow()
+
+    private val _isSubmittingRsvp = MutableStateFlow(false)
+    val isSubmittingRsvp: StateFlow<Boolean> = _isSubmittingRsvp.asStateFlow()
+
+    private val _eventForCancelRsvp = MutableStateFlow<Event?>(null)
+    val eventForCancelRsvp: StateFlow<Event?> = _eventForCancelRsvp.asStateFlow()
+
+    private val _cancellingEventIds = MutableStateFlow<Set<Long>>(emptySet())
+    val cancellingEventIds: StateFlow<Set<Long>> = _cancellingEventIds.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<EventToastMessage?>(null)
+    val toastMessage: StateFlow<EventToastMessage?> = _toastMessage.asStateFlow()
+
+    private val _isManualRefreshing = MutableStateFlow(false)
+    val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
+
+    private var nextToastId: Long = 0L
+    private var userSessionEpoch: Long = 0L
+    private var fetchEventRecsJob: Job? = null
+
+    fun openGallery(index: Int) {
+        _galleryPageIndex.value = index.coerceAtLeast(0)
+        _galleryOpen.value = true
+    }
+
+    fun setGalleryPageIndex(index: Int) {
+        _galleryPageIndex.value = index.coerceAtLeast(0)
+    }
+
+    fun closeGallery() {
+        _galleryOpen.value = false
+    }
+
+    fun setShowDetailQrDialog(show: Boolean) {
+        _showDetailQrDialog.value = show
+    }
+
+    fun setEventForRsvp(event: Event?) {
+        _eventForRsvp.value = event
+    }
+
+    fun setSubmittingRsvp(submitting: Boolean) {
+        _isSubmittingRsvp.value = submitting
+    }
+
+    fun setEventForCancelRsvp(event: Event?) {
+        _eventForCancelRsvp.value = event
+    }
+
+    fun markCancellingEvent(eventId: Long, cancelling: Boolean) {
+        _cancellingEventIds.update { current ->
+            if (cancelling) current + eventId else current - eventId
+        }
+    }
+
+    fun showToast(message: String, isError: Boolean) {
+        _toastMessage.value = EventToastMessage(
+            id = ++nextToastId,
+            message = message,
+            isError = isError,
+        )
+    }
+
+    fun dismissToast(id: Long) {
+        if (_toastMessage.value?.id == id) {
+            _toastMessage.value = null
+        }
+    }
 
     init {
         loadEvents()
@@ -74,12 +157,31 @@ class EventsPageViewModel(
 
     private fun loadEvents() {
         viewModelScope.launch {
-            try {
-                repository.events.collect { fetchedEvents ->
+            repository.events.collect { fetchedEvents ->
+                try {
                     _allEvents.value = fetchedEvents
-                    fetchedEvents?.let { updateUpcomingPastEvents(it) }
-                }
-            } catch (_: Exception) { }
+                    fetchedEvents?.let { events ->
+                        updateUpcomingPastEvents(events)
+                        _selectedEvent.value?.let { current ->
+                            events.firstOrNull { it.id == current.id }?.let { updated ->
+                                _selectedEvent.value = updated
+                            }
+                        }
+                        _eventForRsvp.value?.let { current ->
+                            events.firstOrNull { it.id == current.id }?.let { updated ->
+                                _eventForRsvp.value = updated
+                            }
+                        }
+                        _eventForCancelRsvp.value?.let { current ->
+                            events.firstOrNull { it.id == current.id }?.let { updated ->
+                                _eventForCancelRsvp.value = updated
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) { }
+            }
         }
     }
 
@@ -104,7 +206,13 @@ class EventsPageViewModel(
 
 
     fun setSelectedEvent(event: Event?) {
+        val previousId = _selectedEvent.value?.id
         _selectedEvent.value = event
+        if (event == null || event.id != previousId) {
+            _galleryOpen.value = false
+            _galleryPageIndex.value = 0
+            _showDetailQrDialog.value = false
+        }
     }
 
 
@@ -163,43 +271,70 @@ class EventsPageViewModel(
 
     fun fetchVinoEventSuggestions() {
         if (_isFetchingEventRecs.value) return
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        fetchEventRecsJob?.cancel()
+        fetchEventRecsJob = viewModelScope.launch {
             _isFetchingEventRecs.value = true
             try {
                 val idToken = FirebaseBridge
                     .getIdToken()
                     .await<JsString?>()?.toString()
                     ?: return@launch
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 val url = CloudFunctionUrls.RECOMMEND_EVENTS
                 val raw = AiBridgeExt
                     .callAuthenticatedApi(url, "{}", idToken)
                     .await<JsString>()
                     .toString()
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 val decoded = JsonInstanceProvider.json
                     .decodeFromString<Map<String, kotlinx.serialization.json.JsonElement>>(raw)
                 val suggestionsJson = decoded["suggestions"]?.toString() ?: "[]"
                 _vinoEventSuggestions.value =
                     JsonInstanceProvider.json.decodeFromString(suggestionsJson)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Silent fail
             } finally {
-                _isFetchingEventRecs.value = false
+                if (epoch == userSessionEpoch) {
+                    _isFetchingEventRecs.value = false
+                }
             }
         }
     }
 
     fun clearUserState() {
+        userSessionEpoch++
+        fetchEventRecsJob?.cancel()
+        fetchEventRecsJob = null
         _vinoEventSuggestions.value = emptyList()
         _isFetchingEventRecs.value = false
+        _eventForRsvp.value = null
+        _isSubmittingRsvp.value = false
+        _eventForCancelRsvp.value = null
+        _cancellingEventIds.value = emptySet()
     }
 
-    fun refresh(onComplete: () -> Unit) {
+    fun refresh(onComplete: () -> Unit = {}) {
+        if (_isManualRefreshing.value) return
         viewModelScope.launch {
-            repository.refreshAll()
-            onComplete()
+            _isManualRefreshing.value = true
+            try {
+                repository.refreshAll()
+            } finally {
+                _isManualRefreshing.value = false
+                onComplete()
+            }
         }
     }
 }
+
+data class EventToastMessage(
+    val id: Long,
+    val message: String,
+    val isError: Boolean,
+)
 
 @Serializable
 data class EventSuggestion(

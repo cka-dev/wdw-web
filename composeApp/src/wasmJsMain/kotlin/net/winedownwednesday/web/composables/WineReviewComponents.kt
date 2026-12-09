@@ -43,10 +43,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,6 +139,8 @@ fun ReviewCard(
     isMyReview: Boolean,
     isDeleting: Boolean = false,
     displayNameOverride: String? = null,
+    isExpandedOverride: Boolean? = null,
+    onToggleExpand: (() -> Unit)? = null,
     onEditReview: (() -> Unit)? = null,
     onDeleteReview: (() -> Unit)? = null,
     onFlagReview: (() -> Unit)? = null
@@ -282,8 +289,9 @@ fun ReviewCard(
 
             if (!review.reviewText.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(12.dp))
-                var isExpanded by remember { mutableStateOf(false) }
-                var hasOverflow by remember { mutableStateOf(false) }
+                var localExpanded by remember(review.reviewText) { mutableStateOf(false) }
+                val isExpanded = isExpandedOverride ?: localExpanded
+                var hasOverflow by remember(review.reviewText) { mutableStateOf(false) }
                 Text(
                     text = review.reviewText,
                     style = MaterialTheme.typography.bodyMedium,
@@ -305,7 +313,13 @@ fun ReviewCard(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .padding(top = 4.dp)
-                                .clickable { isExpanded = !isExpanded }
+                                .clickable {
+                                    if (onToggleExpand != null) {
+                                        onToggleExpand()
+                                    } else {
+                                        localExpanded = !localExpanded
+                                    }
+                                }
                         )
                     }
                 }
@@ -335,12 +349,22 @@ fun ReviewsSection(
     onDeleteReview: (Long) -> Unit,
     onFlagReview: (reviewerEmail: String, reason: String?) -> Unit,
     onClearFlagFeedback: () -> Unit,
-    onRetryLoadReviews: (() -> Unit)? = null
+    onRetryLoadReviews: (() -> Unit)? = null,
+    expandedReviewKeys: Set<String>? = null,
+    onToggleReviewExpanded: ((String) -> Unit)? = null,
+    onRequestDeleteConfirm: (() -> Unit)? = null,
+    onRequestFlagReview: ((reviewerEmail: String) -> Unit)? = null,
 ) {
-    // Track which reviewer email is being flagged
-    var flagTargetEmail by remember { mutableStateOf<String?>(null) }
-    // Track delete confirmation
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    // Fallback local state when dialogs are not hoisted by the caller
+    var flagTargetEmail by remember(wineId) { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by remember(wineId) { mutableStateOf(false) }
+
+    LaunchedEffect(isLoggedIn) {
+        if (!isLoggedIn) {
+            flagTargetEmail = null
+            showDeleteConfirm = false
+        }
+    }
 
     Column(modifier = Modifier.fillMaxWidth().padding(top = 24.dp)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
@@ -449,88 +473,63 @@ fun ReviewsSection(
                 }
 
                 sortedReviews.forEach { review ->
-                    val isMine = userEmail != null &&
-                        review.userEmail.equals(userEmail, ignoreCase = true)
-                    ReviewCard(
-                        review = review,
-                        isMyReview = isMine,
-                        isDeleting = isMine && isDeletingReview,
-                        displayNameOverride =
-                            if (isMine && !userName.isNullOrBlank()) userName else null,
-                        onEditReview =
-                            if (isMine) { { onEditReviewClick() } } else null,
-                        onDeleteReview =
-                            if (isMine && !isDeletingReview) { { showDeleteConfirm = true } }
-                            else null,
-                        onFlagReview =
-                            if (!isMine && isLoggedIn) { { flagTargetEmail = review.userEmail } }
-                            else null
-                    )
-                }
-            }
-        }
-    }
-
-    // Delete confirmation dialog
-    if (showDeleteConfirm) {
-        Dialog(onDismissRequest = { showDeleteConfirm = false }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete",
-                        tint = Color.Red.copy(alpha = 0.7f),
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Delete your review?",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "This action cannot be undone.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    Spacer(modifier = Modifier.height(24.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(onClick = { showDeleteConfirm = false }) {
-                            Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                showDeleteConfirm = false
-                                onDeleteReview(wineId)
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.Red
-                            )
-                        ) {
-                            Text("Delete", color = Color.White)
-                        }
+                    val reviewKey = "${wineId}:${review.userEmail.lowercase()}"
+                    key(reviewKey) {
+                        val isMine = userEmail != null &&
+                            review.userEmail.equals(userEmail, ignoreCase = true)
+                        ReviewCard(
+                            review = review,
+                            isMyReview = isMine,
+                            isDeleting = isMine && isDeletingReview,
+                            displayNameOverride =
+                                if (isMine && !userName.isNullOrBlank()) userName else null,
+                            isExpandedOverride = expandedReviewKeys?.contains(reviewKey),
+                            onToggleExpand = if (onToggleReviewExpanded != null) {
+                                { onToggleReviewExpanded(reviewKey) }
+                            } else null,
+                            onEditReview =
+                                if (isMine) { { onEditReviewClick() } } else null,
+                            onDeleteReview =
+                                if (isMine && !isDeletingReview) {
+                                    {
+                                        if (onRequestDeleteConfirm != null) {
+                                            onRequestDeleteConfirm()
+                                        } else {
+                                            showDeleteConfirm = true
+                                        }
+                                    }
+                                } else null,
+                            onFlagReview =
+                                if (!isMine && isLoggedIn) {
+                                    {
+                                        if (onRequestFlagReview != null) {
+                                            onRequestFlagReview(review.userEmail)
+                                        } else {
+                                            flagTargetEmail = review.userEmail
+                                        }
+                                    }
+                                } else null
+                        )
                     }
                 }
             }
         }
     }
 
-    // Flag dialog
+    // Fallback Delete confirmation dialog (when not hoisted by caller)
+    if (onRequestDeleteConfirm == null && showDeleteConfirm) {
+        DeleteReviewConfirmDialog(
+            onDismiss = { showDeleteConfirm = false },
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeleteReview(wineId)
+            },
+        )
+    }
+
+    // Fallback Flag dialog (when not hoisted by caller)
     val emailToFlag = flagTargetEmail
-    if (emailToFlag != null) {
+    if (onRequestFlagReview == null && emailToFlag != null) {
         FlagReviewDialog(
             isFlagging = isFlaggingReview,
             flagSuccess = flagSuccess,
@@ -546,6 +545,63 @@ fun ReviewsSection(
     }
 }
 
+@Composable
+fun DeleteReviewConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Delete",
+                    tint = Color.Red.copy(alpha = 0.7f),
+                    modifier = Modifier.size(36.dp)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Delete your review?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "This action cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirm,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.Red
+                        )
+                    ) {
+                        Text("Delete", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ─── Write Review Dialog ──────────────────────────────────────────────────
 
 @Composable
@@ -557,10 +613,23 @@ fun WriteReviewDialog(
     isSubmitting: Boolean,
     errorMsg: String?,
     onDismiss: () -> Unit,
-    onSubmit: (rating: Int, text: String) -> Unit
+    onSubmit: (rating: Int, text: String) -> Unit,
+    ratingOverride: Int? = null,
+    onRatingChange: ((Int) -> Unit)? = null,
+    onReviewTextChange: ((String) -> Unit)? = null,
 ) {
-    var rating by remember { mutableIntStateOf(initialRating) }
+    var localRating by rememberSaveable { mutableStateOf(initialRating) }
+    val rating = ratingOverride ?: localRating
     val reviewTextState = rememberTextFieldState(initialText = initialReviewText)
+    val latestOnTextChange by rememberUpdatedState(onReviewTextChange)
+
+    LaunchedEffect(reviewTextState) {
+        snapshotFlow { reviewTextState.text.toString() }
+            .distinctUntilChanged()
+            .collect { text ->
+                latestOnTextChange?.invoke(text)
+            }
+    }
     
     Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Surface(
@@ -588,7 +657,13 @@ fun WriteReviewDialog(
                 Spacer(modifier = Modifier.height(8.dp))
                 StarRatingBar(
                     rating = rating,
-                    onRatingChange = { rating = it },
+                    onRatingChange = { next ->
+                        if (onRatingChange != null) {
+                            onRatingChange(next)
+                        } else {
+                            localRating = next
+                        }
+                    },
                     starSize = 40
                 )
                 
@@ -662,15 +737,27 @@ fun FlagReviewDialog(
     flagSuccess: Boolean,
     flagError: String?,
     onDismiss: () -> Unit,
-    onSubmit: (reason: String?) -> Unit
+    onSubmit: (reason: String?) -> Unit,
+    initialReason: String = "",
+    onReasonChange: ((String) -> Unit)? = null,
 ) {
-    val reasonState = rememberTextFieldState()
+    val reasonState = rememberTextFieldState(initialText = initialReason)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnReasonChange by rememberUpdatedState(onReasonChange)
+
+    LaunchedEffect(reasonState) {
+        snapshotFlow { reasonState.text.toString() }
+            .distinctUntilChanged()
+            .collect { text ->
+                latestOnReasonChange?.invoke(text)
+            }
+    }
 
     // Auto-dismiss after a short delay on success
-    if (flagSuccess) {
-        LaunchedEffect(Unit) {
+    LaunchedEffect(flagSuccess) {
+        if (flagSuccess) {
             kotlinx.coroutines.delay(1500)
-            onDismiss()
+            latestOnDismiss()
         }
     }
 

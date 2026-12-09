@@ -51,6 +51,9 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
 
+    private val _isManualRefreshing = MutableStateFlow(false)
+    val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
+
     init {
         viewModelScope.launch {
             loadMembers()
@@ -64,7 +67,8 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
             val newGuests = mutableListOf<Member>()
             val newEmeritus = mutableListOf<Member>()
 
-            fetchedMembers.filterNotNull().forEach { member ->
+            val nonNullMembers = fetchedMembers.filterNotNull()
+            nonNullMembers.forEach { member ->
                 if (member.isEmeritus) {
                     newEmeritus.add(member)
                 } else {
@@ -95,6 +99,11 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
                 sections.add(MemberSection("Emeritus", newEmeritus))
             }
             _allMemberSections.value = sections
+
+            val currentSelected = _selectedMember.value
+            if (currentSelected != null && nonNullMembers.isNotEmpty()) {
+                _selectedMember.value = nonNullMembers.firstOrNull { it.id == currentSelected.id }
+            }
         }
     }
 
@@ -106,14 +115,25 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
         _selectedMember.value = member
     }
 
-    fun clearSelectedMember(){
+    fun clearSelectedMember() {
         _selectedMember.value = null
+    }
+
+    fun clearUserState() {
+        _searchQuery.value = ""
+        _selectedMember.value = null
+        _pendingMemberId.value = null
     }
 
     fun refresh(onComplete: () -> Unit) {
         viewModelScope.launch {
-            repository.refreshAll()
-            onComplete()
+            _isManualRefreshing.value = true
+            try {
+                repository.refreshAll()
+            } finally {
+                _isManualRefreshing.value = false
+                onComplete()
+            }
         }
     }
 }

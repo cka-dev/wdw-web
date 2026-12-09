@@ -32,8 +32,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -463,6 +465,8 @@ private fun AmbientWebGlBokehLayer(
         jsInitBokehProgram(gl, BOKEH_VERTEX_SHADER, BOKEH_FRAGMENT_SHADER)
     }
     var hasRenderedFrame by remember(renderTarget) { mutableStateOf(false) }
+    var elapsedSec by remember(renderTarget) { mutableFloatStateOf(0f) }
+    val latestIsDark by rememberUpdatedState(isDark)
 
     DisposableEffect(gl, shaderHandle) {
         onDispose {
@@ -473,10 +477,9 @@ private fun AmbientWebGlBokehLayer(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(renderTarget, shaderHandle, isDark, active, lifecycleOwner) {
+    LaunchedEffect(renderTarget, shaderHandle, active, lifecycleOwner) {
         if (shaderHandle == null || !active) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var t = 0f
             while (true) {
                 val targetSize = renderTarget.size
                 if (targetSize.width > 0 && targetSize.height > 0) {
@@ -486,14 +489,14 @@ private fun AmbientWebGlBokehLayer(
                             handle = shaderHandle,
                             width = targetSize.width,
                             height = targetSize.height,
-                            timeSec = t,
-                            isDark = isDark,
+                            timeSec = elapsedSec,
+                            isDark = latestIsDark,
                         )
                     }
                     hasRenderedFrame = true
                 }
                 delay(40L) // ~25 fps gentle ambient drift, ultra-low GPU overhead
-                t += 0.04f
+                elapsedSec += 0.04f
             }
         }
     }

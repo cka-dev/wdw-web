@@ -43,11 +43,12 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +75,7 @@ import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.formatPhoneNumber
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
+import net.winedownwednesday.web.viewmodels.ProfileEditDraftState
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Image
@@ -98,18 +100,43 @@ fun ProfilePage(
     val profileFetchFailed by viewModel.profileFetchFailed.collectAsStateWithLifecycle()
     val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
     val isProfileSaving by viewModel.isSavingProfile.collectAsStateWithLifecycle()
-    var editMode by remember { mutableStateOf(isNewUser) }
-    // When profile data arrives and reveals the user hasn't completed
-    // onboarding, auto-flip editMode so the wizard shows immediately
-    // without requiring a manual "Edit Profile" click.
-    LaunchedEffect(isNewUser) {
-        if (isNewUser) editMode = true
+    val editDraft by viewModel.profileEditDraft.collectAsStateWithLifecycle()
+    val isOnboardingInProgress by viewModel.isOnboardingInProgress.collectAsStateWithLifecycle()
+    val onboardingDraft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
+    val flags = LocalFeatureFlags.current
+
+    // Keep OnboardingWizard mounted throughout save/failure/reconnect until
+    // finishOnboarding() runs after the COMPLETE celebration screen (AUTH-03).
+    val shouldShowWizard = flags.onboardingEnforcement && (
+        isOnboardingInProgress ||
+            (isNewUser && userProfile?.isOnboardingComplete != true)
+    )
+    val editMode = shouldShowWizard || editDraft.isEditing
+
+    // When onboarding enforcement is off and a new user lands on Profile,
+    // auto-open the flat edit form once (won't re-open if user clicks Skip).
+    LaunchedEffect(isNewUser, flags.onboardingEnforcement) {
+        if (isNewUser && !flags.onboardingEnforcement) {
+            viewModel.maybeAutoBeginNewUserEdit(userProfile)
+        }
     }
-    var showSuccessToast by remember { mutableStateOf(false) }
-    var showFailureToast by remember { mutableStateOf(false) }
-    val coroutineScope = rememberCoroutineScope()
-    var showVerificationEmailToast by remember { mutableStateOf(false) }
-    var showVerificationEmailFailureToast by remember { mutableStateOf(false) }
+
+    // Drive post-onboarding redirect from state instead of an unmanaged
+    // rememberCoroutineScope timer (AUTH-03, AUTH-18).
+    LaunchedEffect(onboardingDraft.currentStep) {
+        if (onboardingDraft.currentStep == OnboardingStep.COMPLETE.name) {
+            delay(1500)
+            viewModel.finishOnboarding()
+            onNavigateHome()
+        }
+    }
+
+    var toastSeq by remember { mutableStateOf(0) }
+    var toastEvent by remember { mutableStateOf<Triple<Int, String, Boolean>?>(null) }
+    fun showToast(message: String, isError: Boolean = false) {
+        toastSeq++
+        toastEvent = Triple(toastSeq, message, isError)
+    }
 
     val isDark = LocalIsDarkTheme.current
     val backgroundBrush = if (!isDark) Brush.verticalGradient(
@@ -171,52 +198,35 @@ fun ProfilePage(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         // Single stable item key so the wizard is never
-                        // destroyed/recreated on profile refresh. LocalFeatureFlags
-                        // is read inside the item lambda which IS @Composable.
+                        // destroyed/recreated on profile refresh.
                         item(key = "profile_section") {
-                            val flags = LocalFeatureFlags.current
                             if (editMode) {
-                                if (flags.onboardingEnforcement && isNewUser && userProfile?.isOnboardingComplete != true) {
+                                if (shouldShowWizard) {
                                     OnboardingWizard(
                                         profile = userProfile,
                                         userEmail = userEmail,
                                         onComplete = { updatedProfile, onSaveResult ->
-                                            viewModel.saveProfile(updatedProfile) { success ->
+                                            viewModel.saveProfile(
+                                                updatedProfile,
+                                                skipOptimisticUpdate = true,
+                                            ) { success ->
                                                 onSaveResult(success)
                                                 if (success) {
-                                                    showSuccessToast = true
-                                                    showFailureToast = false
-                                                    // Brief delay so COMPLETE screen is visible, then exit editMode & go Home
-                                                    coroutineScope.launch {
-                                                        delay(1500)
-                                                        editMode = false
-                                                        onNavigateHome()
-                                                    }
+                                                    showToast("Profile saved!")
                                                 } else {
-                                                    showFailureToast = true
-                                                    showSuccessToast = false
-                                                }
-                                                coroutineScope.launch {
-                                                    delay(3500)
-                                                    showSuccessToast = false
-                                                    showFailureToast = false
+                                                    showToast("Error saving profile.", isError = true)
                                                 }
                                             }
                                         },
                                         onEmailVerification = {
                                             viewModel.sendVerificationEmail(userEmail) { success ->
                                                 if (success) {
-                                                    showVerificationEmailToast = true
-                                                    coroutineScope.launch {
-                                                        delay(3500)
-                                                        showVerificationEmailToast = false
-                                                    }
+                                                    showToast("Verification email sent. Please check your inbox.")
                                                 } else {
-                                                    showVerificationEmailFailureToast = true
-                                                    coroutineScope.launch {
-                                                        delay(3500)
-                                                        showVerificationEmailFailureToast = false
-                                                    }
+                                                    showToast(
+                                                        "Error sending verification email. Please try again.",
+                                                        isError = true,
+                                                    )
                                                 }
                                             }
                                         },
@@ -225,44 +235,38 @@ fun ProfilePage(
                                 } else {
                                     ProfileEditSection(
                                         profile = userProfile,
+                                        draft = editDraft,
                                         editMode = editMode,
+                                        isSaving = isProfileSaving,
+                                        onUpdateDraft = viewModel::updateProfileEditDraft,
+                                        onDecodeImage = viewModel::launchProfileImageDecode,
                                         onSave = { updatedProfile ->
-                                            viewModel.saveProfile(updatedProfile)
-                                            { success ->
+                                            viewModel.saveProfile(
+                                                updatedProfile,
+                                                skipOptimisticUpdate = true,
+                                            ) { success ->
                                                 if (success) {
-                                                    editMode = false
-                                                    showSuccessToast = true
-                                                    showFailureToast = false
+                                                    viewModel.discardProfileEdit()
+                                                    showToast("Profile saved!")
                                                 } else {
-                                                    showFailureToast = true
-                                                    showSuccessToast = false
-                                                }
-                                                coroutineScope.launch {
-                                                    delay(3500)
-                                                    showSuccessToast = false
-                                                    showFailureToast = false
+                                                    showToast("Error saving profile.", isError = true)
                                                 }
                                             }
                                         },
                                         onCancel = {
-                                            editMode = false
+                                            viewModel.discardProfileEdit()
                                         },
                                         isNewUser = isNewUser,
                                         userEmail = userEmail,
                                         onEmailVerification = {
                                             viewModel.sendVerificationEmail(userEmail) { success ->
                                                 if (success) {
-                                                    showVerificationEmailToast = true
-                                                    coroutineScope.launch {
-                                                        delay(3500)
-                                                        showVerificationEmailToast = false
-                                                    }
+                                                    showToast("Verification email sent. Please check your inbox.")
                                                 } else {
-                                                    showVerificationEmailFailureToast = true
-                                                    coroutineScope.launch {
-                                                        delay(3500)
-                                                        showVerificationEmailFailureToast = false
-                                                    }
+                                                    showToast(
+                                                        "Error sending verification email. Please try again.",
+                                                        isError = true,
+                                                    )
                                                 }
                                             }
                                         }
@@ -270,10 +274,7 @@ fun ProfilePage(
                                 }
                                 // Only show the saving bar for the flat edit form,
                                 // not the wizard (which has its own COMPLETE spinner).
-                                val isWizardActive = flags.onboardingEnforcement &&
-                                    isNewUser &&
-                                    userProfile?.isOnboardingComplete != true
-                                if (!isWizardActive) {
+                                if (!shouldShowWizard) {
                                     AnimatedVisibility(visible = isProfileSaving) {
                                         Spacer(modifier = Modifier.height(16.dp))
                                         LinearProgressBar()
@@ -285,7 +286,7 @@ fun ProfilePage(
                                     ProfileReadSection(
                                         profile = currentProfile,
                                         editMode = editMode,
-                                        onEdit = { editMode = true },
+                                        onEdit = { viewModel.beginProfileEdit(currentProfile) },
                                         viewModel = viewModel
                                     )
                                 } else if (isProfileLoading) {
@@ -314,12 +315,12 @@ fun ProfilePage(
                             }
                         }
 
-                        item {
+                        item(key = "profile_spacer") {
                             Spacer(modifier = Modifier.height(16.dp))
                         }
 
                         if (!editMode) {
-                            item {
+                            item(key = "profile_actions") {
                                 val canEditProfile = userProfile != null ||
                                     (isNewUser && !isProfileLoading && !profileFetchFailed)
                                 Row(
@@ -329,7 +330,7 @@ fun ProfilePage(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Button(
-                                        onClick = { editMode = true },
+                                        onClick = { viewModel.beginProfileEdit(userProfile) },
                                         enabled = canEditProfile,
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
@@ -373,19 +374,16 @@ fun ProfilePage(
         }
     }
 
-    if (showSuccessToast) {
-        Toast(message = "Profile saved!")
-    }
-    if (showFailureToast) {
-        Toast(message = "Error saving profile.")
-    }
-
-    if (showVerificationEmailToast) {
-        Toast(message = "Verification email sent. Please check your inbox.")
-    }
-
-    if (showVerificationEmailFailureToast) {
-        Toast(message = "Error sending verification email. Please try again.")
+    toastEvent?.let { (seq, msg, isErr) ->
+        key(seq) {
+            Toast(
+                message = msg,
+                isError = isErr,
+                onDismiss = {
+                    if (toastEvent?.first == seq) toastEvent = null
+                },
+            )
+        }
     }
 }
 
@@ -545,12 +543,14 @@ fun ProfileReadSection(
 }
 
 
-private val PROFILE_NUMERIC_REGEX = Regex("[^0-9]")
-
 @Composable
 fun ProfileEditSection(
     profile: UserProfileData?,
+    draft: ProfileEditDraftState,
     editMode: Boolean,
+    isSaving: Boolean,
+    onUpdateDraft: ((ProfileEditDraftState) -> ProfileEditDraftState) -> Unit,
+    onDecodeImage: (suspend () -> Bitmap, (Bitmap) -> Unit, (String) -> Unit) -> Unit,
     onSave: (UserProfileData) -> Unit,
     onCancel: () -> Unit,
     onEmailVerification: () -> Unit,
@@ -559,83 +559,42 @@ fun ProfileEditSection(
 ) {
     val flags = LocalFeatureFlags.current
     val enforced = flags.onboardingEnforcement
-    val numericRegex = PROFILE_NUMERIC_REGEX
-    var name by remember(profile) { mutableStateOf(profile?.name ?: "") }
-    var email by remember(profile) { mutableStateOf(profile?.email ?: userEmail) }
-    var phone by remember(profile) { mutableStateOf(profile?.phone?.replace(
-        numericRegex, "")?.take(10) ?: "") }
-    var aboutMe by remember(profile) { mutableStateOf(profile?.aboutMe ?: "") }
-    var profileImageBitmap by remember(profile) {
-        mutableStateOf(profile?.profileImageBitmap)
-    }
-    var profileImageUrl by remember(profile) {
-        mutableStateOf(profile?.profileImageUrl)
-    }
-    var removeProfileImage by remember(profile) {
-        mutableStateOf(false)
-    }
-    var birthDate by remember(profile) { mutableStateOf(profile?.birthDate) }
-    val isVerified by remember(profile) {
-        mutableStateOf(profile?.isVerified ?: false)
-    }
-    val isMember by remember(profile) {
-        mutableStateOf(profile?.isMember ?: false)
-    }
-    val hasPassword by remember(profile) {
-        mutableStateOf(profile?.hasPassword ?: false)
-    }
-    val hasPasskey by remember(profile) {
-        mutableStateOf(profile?.hasPasskey ?: false)
-    }
-    var profession by remember(profile) {
-        mutableStateOf(profile?.profession ?: "")
-    }
-    var company by remember(profile) {
-        mutableStateOf(profile?.company ?: "")
-    }
-    var interestsText by remember(profile) {
-        mutableStateOf(
-            profile?.interests?.joinToString(", ") ?: ""
-        )
-    }
-    var favoriteWinesText by remember(profile) {
-        mutableStateOf(
-            profile?.favoriteWines?.joinToString(", ") ?: ""
-        )
-    }
-    val showDatePicker = remember { mutableStateOf(false) }
 
-    fun requiredLabel(label: String): String {
-        return if (enforced) "$label *" else label
-    }
+    // Read-only server-owned fields directly from profile/userEmail so saving
+    // never overwrites fresh server flags with stale cached copies (AUTH-19).
+    val email = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
+    val isVerified = profile?.isVerified ?: false
+    val isMember = profile?.isMember ?: false
+    val hasPassword = profile?.hasPassword ?: false
+    val hasPasskey = profile?.hasPasskey ?: false
 
     val baseProfile = profile ?: UserProfileData(
-        name = name,
+        name = draft.name,
         email = email,
-        phone = phone.ifBlank { null },
-        aboutMe = aboutMe.ifBlank { null },
+        phone = draft.phone.ifBlank { null },
+        aboutMe = draft.aboutMe.ifBlank { null },
     )
     val updatedProfile = baseProfile.copy(
-        name = name,
+        name = draft.name,
         email = email,
-        phone = phone.ifBlank { null },
-        aboutMe = aboutMe.ifBlank { null },
-        profileImageBitmap = profileImageBitmap,
-        profileImageUrl = profileImageUrl,
-        removeProfileImage = if (removeProfileImage) true else null,
-        birthDate = birthDate,
+        phone = draft.phone.ifBlank { null },
+        aboutMe = draft.aboutMe.ifBlank { null },
+        profileImageBitmap = draft.profileImageBitmap,
+        profileImageUrl = draft.profileImageUrl,
+        removeProfileImage = if (draft.removeProfileImage) true else null,
+        birthDate = draft.birthDate,
         isVerified = isVerified,
         isMember = isMember,
         hasPassword = hasPassword,
         hasPasskey = hasPasskey,
         eventRsvps = profile?.eventRsvps ?: emptyMap(),
         blockedEmails = profile?.blockedEmails ?: emptyList(),
-        profession = profession.ifBlank { null },
-        company = company.ifBlank { null },
-        interests = interestsText.split(",")
+        profession = draft.profession.ifBlank { null },
+        company = draft.company.ifBlank { null },
+        interests = draft.interestsText.split(",")
             .map { it.trim() }.filter { it.isNotEmpty() }
             .ifEmpty { null },
-        favoriteWines = favoriteWinesText.split(",")
+        favoriteWines = draft.favoriteWinesText.split(",")
             .map { it.trim() }.filter { it.isNotEmpty() }
             .ifEmpty { null },
     )
@@ -652,19 +611,32 @@ fun ProfileEditSection(
                 .padding(16.dp)
         ) {
             ProfilePictureSection(
-                profileImageBitmap = profileImageBitmap,
+                profileImageBitmap = draft.profileImageBitmap,
                 editMode = editMode,
-                onImageUploaded = {
-                    profileImageBitmap = it
-                    profileImageUrl = null  // Bitmap replaces URL
-                    removeProfileImage = false
+                onImageUploaded = { bmp ->
+                    onUpdateDraft {
+                        it.copy(
+                            profileImageBitmap = bmp,
+                            profileImageUrl = null, // Bitmap replaces URL
+                            removeProfileImage = false,
+                        )
+                    }
                 },
-                profileImageUrl = profileImageUrl,
+                profileImageUrl = draft.profileImageUrl,
                 onImageRemoved = {
-                    profileImageBitmap = null
-                    profileImageUrl = null
-                    removeProfileImage = true
-                }
+                    onUpdateDraft {
+                        it.copy(
+                            profileImageBitmap = null,
+                            profileImageUrl = null,
+                            removeProfileImage = true,
+                        )
+                    }
+                },
+                externalBitmapToCrop = draft.bitmapToCrop,
+                onExternalBitmapToCropChange = { bmp ->
+                    onUpdateDraft { it.copy(bitmapToCrop = bmp) }
+                },
+                onDecodeImage = onDecodeImage,
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -679,10 +651,11 @@ fun ProfileEditSection(
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
+                value = draft.name,
+                onValueChange = { value -> onUpdateDraft { it.copy(name = value) } },
                 label = { Text("Name *", color = Color.White) },
-                isError = name.isBlank(),
+                enabled = !isSaving,
+                isError = draft.name.isBlank(),
                 colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -697,10 +670,11 @@ fun ProfileEditSection(
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwPhoneOutlinedTextField(
-                phone = phone,
-                onPhoneChange = { phone = it },
+                phone = draft.phone,
+                onPhoneChange = { value -> onUpdateDraft { it.copy(phone = value) } },
                 label = { Text("Phone *", color = Color.White) },
-                isError = phone.isBlank(),
+                enabled = !isSaving,
+                isError = draft.phone.isBlank(),
                 colors = OutlinedTextFieldDefaults.colors(
                     cursorColor = Color(0xFFFF7F33),
                     unfocusedContainerColor = Color.Transparent,
@@ -712,12 +686,14 @@ fun ProfileEditSection(
             Spacer(modifier = Modifier.height(8.dp))
 
             BirthDateField(
-                birthDate = birthDate,
-                onBirthDateChange = {
-                    birthDate = it
-                    showDatePicker.value = false
+                birthDate = draft.birthDate,
+                onBirthDateChange = { value ->
+                    onUpdateDraft { it.copy(birthDate = value, showDatePicker = false) }
                 },
-                showDatePicker = showDatePicker
+                showDatePicker = draft.showDatePicker,
+                onShowDatePickerChange = { show ->
+                    if (!isSaving) onUpdateDraft { it.copy(showDatePicker = show) }
+                }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -732,43 +708,48 @@ fun ProfileEditSection(
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
-                value = profession,
-                onValueChange = { profession = it },
+                value = draft.profession,
+                onValueChange = { value -> onUpdateDraft { it.copy(profession = value) } },
                 label = { Text("Profession", color = Color.White) },
+                enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
-                value = company,
-                onValueChange = { company = it },
+                value = draft.company,
+                onValueChange = { value -> onUpdateDraft { it.copy(company = value) } },
                 label = { Text("Company", color = Color.White) },
+                enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
-                value = interestsText,
-                onValueChange = { interestsText = it },
+                value = draft.interestsText,
+                onValueChange = { value -> onUpdateDraft { it.copy(interestsText = value) } },
                 label = { Text("Interests (comma-separated)", color = Color.White) },
+                enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
                 placeholder = { Text("Wine, Travel, Cooking", color = Color.Gray) }
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
-                value = favoriteWinesText,
-                onValueChange = { favoriteWinesText = it },
+                value = draft.favoriteWinesText,
+                onValueChange = { value -> onUpdateDraft { it.copy(favoriteWinesText = value) } },
                 label = { Text("Favorite Wines (comma-separated)", color = Color.White) },
+                enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
                 placeholder = { Text("Cabernet, Merlot, Pinot Noir", color = Color.Gray) }
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
-                value = aboutMe,
-                onValueChange = { aboutMe = it },
+                value = draft.aboutMe,
+                onValueChange = { value -> onUpdateDraft { it.copy(aboutMe = value) } },
                 label = { Text("About Me", color = Color.White) },
+                enabled = !isSaving,
                 colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
                 modifier = Modifier.heightIn(min = 80.dp)
             )
@@ -856,6 +837,7 @@ fun ProfileEditSection(
             ) {
                 Button(
                     onClick = { onSave(updatedProfile) },
+                    enabled = !isSaving,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -863,12 +845,13 @@ fun ProfileEditSection(
                         contentColor = Color.White
                     )
                 ) {
-                    Text("Save")
+                    Text(if (isSaving) "Saving..." else "Save")
                 }
 
                 if (!enforced || !isNewUser) {
                     Button(
                         onClick = { onCancel() },
+                        enabled = !isSaving,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -891,14 +874,19 @@ fun ProfileEditSection(
 fun BirthDateField(
     birthDate: String?,
     onBirthDateChange: (String?) -> Unit,
-    showDatePicker: MutableState<Boolean>
+    showDatePicker: Boolean,
+    onShowDatePickerChange: (Boolean) -> Unit,
 ) {
-    val datePickerState = rememberDatePickerState()
-    val selectedDate = remember { mutableStateOf(birthDate ?: "") }
+    val initialMillis = remember(birthDate) { parseDateToUtcMillis(birthDate) }
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
     val source = remember { MutableInteractionSource() }
 
-    LaunchedEffect(birthDate) {
-        selectedDate.value = birthDate ?: ""
+    // Reseed DatePicker selection whenever opened so cancelled selections never
+    // stick and an existing birthDate is always highlighted (AUTH-19).
+    LaunchedEffect(showDatePicker, birthDate) {
+        if (showDatePicker) {
+            datePickerState.selectedDateMillis = parseDateToUtcMillis(birthDate)
+        }
     }
 
     Box(
@@ -909,15 +897,12 @@ fun BirthDateField(
                 .fillMaxSize()
                 .background(Color.Transparent)
                 .clickable {
-                    showDatePicker.value = true
+                    onShowDatePickerChange(true)
                 }
         ) {
             WdwOutlinedTextField(
-                value = selectedDate.value,
-                onValueChange = {
-                    selectedDate.value = it
-                    onBirthDateChange(it)
-                },
+                value = birthDate ?: "",
+                onValueChange = { onBirthDateChange(it) },
                 label = { Text("Date of birth", color = Color.White) },
                 placeholder = { Text("MM/DD/YYYY", color = Color.White) },
                 readOnly = true,
@@ -928,7 +913,7 @@ fun BirthDateField(
 
         Button(
             onClick = {
-                showDatePicker.value = true
+                onShowDatePickerChange(true)
             },
             modifier = Modifier.fillMaxSize(),
             colors = ButtonDefaults.buttonColors(
@@ -938,9 +923,9 @@ fun BirthDateField(
             Text("")
         }
 
-        if (showDatePicker.value) {
+        if (showDatePicker) {
             AlertDialog(
-                onDismissRequest = { showDatePicker.value = false },
+                onDismissRequest = { onShowDatePickerChange(false) },
                 title = { Text("Select Date of Birth") },
                 text = {
                     DatePicker(
@@ -952,24 +937,41 @@ fun BirthDateField(
                     Button(
                         onClick = {
                             datePickerState.selectedDateMillis?.let { millis ->
-                                val formattedDate = convertMillisToDate(millis)
-                                selectedDate.value = formattedDate
-                                onBirthDateChange(formattedDate)
+                                onBirthDateChange(convertMillisToDate(millis))
                             }
-                            showDatePicker.value = false
+                            onShowDatePickerChange(false)
                         }
                     ) {
                         Text("Confirm")
                     }
                 },
                 dismissButton = {
-                    Button(onClick = { showDatePicker.value = false }) {
+                    Button(onClick = { onShowDatePickerChange(false) }) {
                         Text("Cancel")
                     }
                 }
             )
         }
     }
+}
+
+internal fun parseDateToUtcMillis(dateStr: String?): Long? {
+    if (dateStr.isNullOrBlank()) return null
+    val parts = dateStr.trim().split("/")
+    if (parts.size != 3) return null
+    val month = parts[0].toIntOrNull() ?: return null
+    val day = parts[1].toIntOrNull() ?: return null
+    val year = parts[2].toIntOrNull() ?: return null
+    if (month !in 1..12 || day !in 1..31 || year !in 1900..2100) return null
+    val iso = buildString {
+        append(year.toString().padStart(4, '0'))
+        append('-')
+        append(month.toString().padStart(2, '0'))
+        append('-')
+        append(day.toString().padStart(2, '0'))
+        append("T00:00:00Z")
+    }
+    return runCatching { Instant.parse(iso).toEpochMilliseconds() }.getOrNull()
 }
 
 private fun convertMillisToDate(millis: Long): String {
@@ -992,13 +994,28 @@ fun ProfilePictureSection(
     profileImageBitmap: Bitmap?,
     editMode: Boolean,
     onImageUploaded: (Bitmap) -> Unit,
-    onImageRemoved: (() -> Unit)? = null
+    onImageRemoved: (() -> Unit)? = null,
+    externalBitmapToCrop: Bitmap? = null,
+    onExternalBitmapToCropChange: ((Bitmap?) -> Unit)? = null,
+    onDecodeImage: ((suspend () -> Bitmap, (Bitmap) -> Unit, (String) -> Unit) -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
-    var showActionSheet by remember { mutableStateOf(false) }
-    var showFullScreenViewer by remember { mutableStateOf(false) }
-    var bitmapToCrop by remember { mutableStateOf<Bitmap?>(null) }
-    var imageDecodeError by remember { mutableStateOf<String?>(null) }
+    var showActionSheet by rememberSaveable { mutableStateOf(false) }
+    var showFullScreenViewer by rememberSaveable { mutableStateOf(false) }
+    var localBitmapToCrop by remember { mutableStateOf<Bitmap?>(null) }
+    val bitmapToCrop = if (onExternalBitmapToCropChange != null) {
+        externalBitmapToCrop
+    } else {
+        localBitmapToCrop
+    }
+    val setBitmapToCrop: (Bitmap?) -> Unit = { bmp ->
+        if (onExternalBitmapToCropChange != null) {
+            onExternalBitmapToCropChange(bmp)
+        } else {
+            localBitmapToCrop = bmp
+        }
+    }
+    var imageDecodeError by rememberSaveable { mutableStateOf<String?>(null) }
     val hasExistingPhoto = !profileImageUrl.isNullOrEmpty() || profileImageBitmap != null
 
     Box(
@@ -1011,22 +1028,33 @@ fun ProfilePictureSection(
             type = FileKitType.Image,
         ) { file ->
             if (file != null) {
-                coroutineScope.launch {
-                    try {
-                        val bytes = file.readBytes()
-                        val skiaImage = Image.makeFromEncoded(bytes)
-                        val bitmap = Bitmap().apply {
-                            allocPixels(
-                                ImageInfo.makeN32Premul(
-                                    skiaImage.width,
-                                    skiaImage.height
-                                )
+                val decodeAction: suspend () -> Bitmap = {
+                    val bytes = file.readBytes()
+                    val skiaImage = Image.makeFromEncoded(bytes)
+                    val bitmap = Bitmap().apply {
+                        allocPixels(
+                            ImageInfo.makeN32Premul(
+                                skiaImage.width,
+                                skiaImage.height
                             )
+                        )
+                    }
+                    skiaImage.readPixels(bitmap, 0, 0)
+                    bitmap
+                }
+                if (onDecodeImage != null) {
+                    onDecodeImage(
+                        decodeAction,
+                        { bmp -> setBitmapToCrop(bmp) },
+                        { err -> imageDecodeError = err },
+                    )
+                } else {
+                    coroutineScope.launch {
+                        try {
+                            setBitmapToCrop(decodeAction())
+                        } catch (_: Throwable) {
+                            imageDecodeError = "Could not open this image. Please choose a PNG, JPEG, or WebP photo."
                         }
-                        skiaImage.readPixels(bitmap, 0, 0)
-                        bitmapToCrop = bitmap
-                    } catch (_: Throwable) {
-                        imageDecodeError = "Could not open this image. Please choose a PNG, JPEG, or WebP photo."
                     }
                 }
             }
@@ -1095,7 +1123,7 @@ fun ProfilePictureSection(
                 onCropExisting = {
                     showActionSheet = false
                     if (profileImageBitmap != null) {
-                        bitmapToCrop = profileImageBitmap
+                        setBitmapToCrop(profileImageBitmap)
                     }
                 },
                 onChooseNew = {
@@ -1128,9 +1156,9 @@ fun ProfilePictureSection(
             sourceBitmap = bitmap,
             onCropped = { croppedBitmap ->
                 onImageUploaded(croppedBitmap)
-                bitmapToCrop = null
+                setBitmapToCrop(null)
             },
-            onDismiss = { bitmapToCrop = null }
+            onDismiss = { setBitmapToCrop(null) }
         )
     }
 
@@ -1254,11 +1282,30 @@ private fun FullScreenPhotoViewer(
 @Composable
 fun DeleteAccountSection(
     viewModel: AuthPageViewModel,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    showConfirm: Boolean? = null,
+    onShowConfirmChange: ((Boolean) -> Unit)? = null,
+    confirmText: String? = null,
+    onConfirmTextChange: ((String) -> Unit)? = null,
+    deleteError: String? = null,
+    onDeleteErrorChange: ((String?) -> Unit)? = null,
 ) {
-    var showConfirm by remember { mutableStateOf(false) }
-    var confirmText by remember { mutableStateOf("") }
-    var isDeleting by remember { mutableStateOf(false) }
+    var localShowConfirm by rememberSaveable { mutableStateOf(false) }
+    var localConfirmText by rememberSaveable { mutableStateOf("") }
+    var localDeleteError by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeShowConfirm = showConfirm ?: localShowConfirm
+    val activeConfirmText = confirmText ?: localConfirmText
+    val activeDeleteError = if (onDeleteErrorChange != null) deleteError else localDeleteError
+    val setShowConfirm: (Boolean) -> Unit = { v ->
+        if (onShowConfirmChange != null) onShowConfirmChange(v) else localShowConfirm = v
+    }
+    val setConfirmText: (String) -> Unit = { v ->
+        if (onConfirmTextChange != null) onConfirmTextChange(v) else localConfirmText = v
+    }
+    val setDeleteError: (String?) -> Unit = { v ->
+        if (onDeleteErrorChange != null) onDeleteErrorChange(v) else localDeleteError = v
+    }
+    val isDeleting by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
     val requiredPhrase = "DELETE MY ACCOUNT"
 
     Card(
@@ -1290,9 +1337,13 @@ fun DeleteAccountSection(
             )
             Spacer(Modifier.height(12.dp))
 
-            if (!showConfirm) {
+            if (!activeShowConfirm) {
                 Button(
-                    onClick = { showConfirm = true },
+                    onClick = {
+                        setDeleteError(null)
+                        setShowConfirm(true)
+                    },
+                    enabled = !isDeleting,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF4A2020),
@@ -1310,8 +1361,12 @@ fun DeleteAccountSection(
                 )
                 Spacer(Modifier.height(8.dp))
                 WdwOutlinedTextField(
-                    value = confirmText,
-                    onValueChange = { confirmText = it },
+                    value = activeConfirmText,
+                    onValueChange = {
+                        setConfirmText(it)
+                        setDeleteError(null)
+                    },
+                    enabled = !isDeleting,
                     lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = Color(0xFF1A1A1A),
@@ -1324,6 +1379,21 @@ fun DeleteAccountSection(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (activeDeleteError != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = activeDeleteError,
+                        color = Color(0xFFFF5252),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1331,9 +1401,11 @@ fun DeleteAccountSection(
                 ) {
                     Button(
                         onClick = {
-                            showConfirm = false
-                            confirmText = ""
+                            setShowConfirm(false)
+                            setConfirmText("")
+                            setDeleteError(null)
                         },
+                        enabled = !isDeleting,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.DarkGray,
@@ -1345,15 +1417,20 @@ fun DeleteAccountSection(
                     }
                     Button(
                         onClick = {
-                            isDeleting = true
-                            viewModel.deleteAccount(confirmText) { success ->
-                                isDeleting = false
+                            setDeleteError(null)
+                            viewModel.deleteAccount(activeConfirmText) { success ->
                                 if (success) {
+                                    setShowConfirm(false)
+                                    setConfirmText("")
                                     onLogout()
+                                } else {
+                                    setDeleteError(
+                                        "Could not delete your account. Please check your connection and try again."
+                                    )
                                 }
                             }
                         },
-                        enabled = confirmText == requiredPhrase && !isDeleting,
+                        enabled = activeConfirmText == requiredPhrase && !isDeleting,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color(0xFFFF6B6B),

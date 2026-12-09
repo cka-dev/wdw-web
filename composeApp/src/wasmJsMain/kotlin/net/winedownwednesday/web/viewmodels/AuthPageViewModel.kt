@@ -5,12 +5,13 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import net.winedownwednesday.web.FirebaseBridge
 import net.winedownwednesday.web.FirebaseUser
 import net.winedownwednesday.web.JsStreamUser
@@ -23,6 +24,7 @@ import net.winedownwednesday.web.data.models.EmailPasswordRequest
 import net.winedownwednesday.web.data.models.FcmInstanceRegistrationRequest
 import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.data.models.FirebaseAuthResponse
+import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
 import net.winedownwednesday.web.data.models.UserProfileData
@@ -36,13 +38,50 @@ import net.winedownwednesday.web.awaitWebAuthnBridgeReady
 import net.winedownwednesday.web.myWebAuthnBridge
 import net.winedownwednesday.web.toBase64Url
 import kotlinx.browser.localStorage
-import kotlin.coroutines.resumeWithException
+import org.jetbrains.skia.Bitmap
 
 data class BlockedUserInfo(
     val id: String,
     val name: String,
     val image: String
 )
+
+data class OnboardingDraftState(
+    val currentStep: String = "WELCOME",
+    val name: String = "",
+    val phone: String = "",
+    val profession: String = "",
+    val company: String = "",
+    val interestsText: String = "",
+    val favoriteWinesText: String = "",
+    val profileImageBitmap: Bitmap? = null,
+    val profileImageUrl: String? = null,
+    val removeProfileImage: Boolean = false,
+    val isVerified: Boolean = false,
+    val isPollingVerification: Boolean = false,
+    val saveError: String? = null,
+    val bitmapToCrop: Bitmap? = null,
+    val seededForEmail: String? = null,
+)
+
+data class ProfileEditDraftState(
+    val isEditing: Boolean = false,
+    val name: String = "",
+    val phone: String = "",
+    val aboutMe: String = "",
+    val profileImageBitmap: Bitmap? = null,
+    val profileImageUrl: String? = null,
+    val removeProfileImage: Boolean = false,
+    val birthDate: String? = null,
+    val profession: String = "",
+    val company: String = "",
+    val interestsText: String = "",
+    val favoriteWinesText: String = "",
+    val showDatePicker: Boolean = false,
+    val bitmapToCrop: Bitmap? = null,
+)
+
+private val AUTH_VM_NON_DIGIT_REGEX = Regex("[^0-9]")
 
 class AuthPageViewModel(
     private val repository: AppRepository
@@ -68,11 +107,158 @@ class AuthPageViewModel(
     private var inFlightFcmEmail: String? = null
     private var inFlightProfileEmail: String? = null
     private var sessionEpoch: Long = 0L
+    private val _sessionEpochFlow = MutableStateFlow(0L)
+    val sessionEpochFlow: StateFlow<Long> = _sessionEpochFlow.asStateFlow()
     private var profileFetchSeq: Long = 0L
+    private var profileSaveSeq: Long = 0L
+    private var activeSaveCount: Int = 0
     private var profileFetchJob: Job? = null
     private var initAuthJob: Job? = null
     private var blockedResolveJob: Job? = null
+    private var authJob: Job? = null
     private var authObserverRegistered: Boolean = false
+    private var isSigningIn: Boolean = false
+    private var wasAuthenticated: Boolean = false
+    private var autoOpenedEditForNewUser: Boolean = false
+
+    private fun advanceSessionEpoch(): Long {
+        sessionEpoch++
+        _sessionEpochFlow.value = sessionEpoch
+        return sessionEpoch
+    }
+
+    private fun beginSave() {
+        activeSaveCount++
+        _isSavingProfile.value = true
+    }
+
+    private fun endSave(epoch: Long) {
+        if (epoch != sessionEpoch) return
+        activeSaveCount = (activeSaveCount - 1).coerceAtLeast(0)
+        _isSavingProfile.value = activeSaveCount > 0
+    }
+
+    private val _isOnboardingInProgress = MutableStateFlow(false)
+    val isOnboardingInProgress: StateFlow<Boolean> = _isOnboardingInProgress.asStateFlow()
+
+    private val _onboardingDraft = MutableStateFlow(OnboardingDraftState())
+    val onboardingDraft: StateFlow<OnboardingDraftState> = _onboardingDraft.asStateFlow()
+
+    private val _profileEditDraft = MutableStateFlow(ProfileEditDraftState())
+    val profileEditDraft: StateFlow<ProfileEditDraftState> = _profileEditDraft.asStateFlow()
+
+    private val _isDeletingAccount = MutableStateFlow(false)
+    val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
+    private val _isSendingPasswordReset = MutableStateFlow(false)
+    val isSendingPasswordReset: StateFlow<Boolean> = _isSendingPasswordReset.asStateFlow()
+
+    private val _passwordResetSent = MutableStateFlow(false)
+    val passwordResetSent: StateFlow<Boolean> = _passwordResetSent.asStateFlow()
+
+    private val _passwordResetError = MutableStateFlow<String?>(null)
+    val passwordResetError: StateFlow<String?> = _passwordResetError.asStateFlow()
+
+    fun clearPasswordResetState() {
+        _passwordResetSent.value = false
+        _passwordResetError.value = null
+    }
+
+    fun startOnboardingIfNeeded(profile: UserProfileData?, userEmail: String) {
+        _isOnboardingInProgress.value = true
+        val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
+        val current = _onboardingDraft.value
+        if (current.seededForEmail != null &&
+            (effectiveEmail.isBlank() || current.seededForEmail.equals(effectiveEmail, ignoreCase = true))
+        ) {
+            if (profile?.isVerified == true && !current.isVerified) {
+                _onboardingDraft.update { it.copy(isVerified = true, isPollingVerification = false) }
+            }
+            return
+        }
+        _onboardingDraft.value = OnboardingDraftState(
+            currentStep = "WELCOME",
+            name = profile?.name ?: "",
+            phone = profile?.phone?.replace(AUTH_VM_NON_DIGIT_REGEX, "")?.take(10) ?: "",
+            profession = profile?.profession ?: "",
+            company = profile?.company ?: "",
+            interestsText = profile?.interests?.joinToString(", ") ?: "",
+            favoriteWinesText = profile?.favoriteWines?.joinToString(", ") ?: "",
+            profileImageBitmap = profile?.profileImageBitmap,
+            profileImageUrl = profile?.profileImageUrl,
+            removeProfileImage = false,
+            isVerified = profile?.isVerified == true,
+            isPollingVerification = false,
+            saveError = null,
+            bitmapToCrop = null,
+            seededForEmail = effectiveEmail.ifBlank { "__seeded__" },
+        )
+    }
+
+    fun updateOnboardingDraft(transform: (OnboardingDraftState) -> OnboardingDraftState) {
+        _onboardingDraft.update(transform)
+    }
+
+    fun finishOnboarding() {
+        _isOnboardingInProgress.value = false
+        _onboardingDraft.value = OnboardingDraftState()
+    }
+
+    fun beginProfileEdit(profile: UserProfileData?) {
+        if (_profileEditDraft.value.isEditing) return
+        _profileEditDraft.value = ProfileEditDraftState(
+            isEditing = true,
+            name = profile?.name ?: "",
+            phone = profile?.phone?.replace(AUTH_VM_NON_DIGIT_REGEX, "")?.take(10) ?: "",
+            aboutMe = profile?.aboutMe ?: "",
+            profileImageBitmap = profile?.profileImageBitmap,
+            profileImageUrl = profile?.profileImageUrl,
+            removeProfileImage = false,
+            birthDate = profile?.birthDate,
+            profession = profile?.profession ?: "",
+            company = profile?.company ?: "",
+            interestsText = profile?.interests?.joinToString(", ") ?: "",
+            favoriteWinesText = profile?.favoriteWines?.joinToString(", ") ?: "",
+            showDatePicker = false,
+            bitmapToCrop = null,
+        )
+    }
+
+    fun maybeAutoBeginNewUserEdit(profile: UserProfileData?) {
+        if (autoOpenedEditForNewUser || _profileEditDraft.value.isEditing) return
+        autoOpenedEditForNewUser = true
+        beginProfileEdit(profile)
+    }
+
+    fun updateProfileEditDraft(transform: (ProfileEditDraftState) -> ProfileEditDraftState) {
+        _profileEditDraft.update(transform)
+    }
+
+    fun discardProfileEdit() {
+        _profileEditDraft.value = ProfileEditDraftState()
+    }
+
+    fun launchProfileImageDecode(
+        decode: suspend () -> Bitmap,
+        onSuccess: (Bitmap) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val epoch = sessionEpoch
+        viewModelScope.launch {
+            try {
+                val bitmap = decode()
+                if (epoch == sessionEpoch) {
+                    onSuccess(bitmap)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (epoch == sessionEpoch) {
+                    onError("Could not open this image. Please choose a PNG, JPEG, or WebP photo.")
+                }
+            }
+        }
+    }
 
     private data class PendingRsvpRollback(
         val snapshot: UserProfileData,
@@ -107,9 +293,17 @@ class AuthPageViewModel(
     val showPasskeyPromotion: StateFlow<Boolean> =
         _showPasskeyPromotion.asStateFlow()
 
+    /**
+     * Hides the passkey promotion dialog after successful passkey setup
+     * without permanently persisting dismissal in localStorage.
+     */
+    fun closePasskeyPromotion() {
+        _showPasskeyPromotion.value = false
+    }
+
     fun dismissPasskeyPromotion() {
         _showPasskeyPromotion.value = false
-        markPasskeyPromoDismissed()  // M1: persist "Not now" across sessions
+        markPasskeyPromoDismissed(_email.value) // Scoped per user
     }
 
 
@@ -121,9 +315,9 @@ class AuthPageViewModel(
                 maybeInitFirebaseAuthOnBoot()
             } else if (_uiState.value is LoginUIState.Authenticated) {
                 val currentEmail = _email.value
-                if (currentEmail.isNotBlank() &&
-                    (_profileFetchFailed.value || _profileData.value == null)
-                ) {
+                val shouldRefetch = _profileFetchFailed.value ||
+                    (_profileData.value == null && !_isOnboardingInProgress.value)
+                if (currentEmail.isNotBlank() && shouldRefetch) {
                     fetchProfile(userEmail = currentEmail, force = true)
                 }
             }
@@ -160,7 +354,7 @@ class AuthPageViewModel(
             } else {
                 // Brand-new anonymous visitor: avoid downloading Firebase Auth SDK (64 KiB)
                 // until user actually opens login/sign-up, while still clearing any orphaned caches.
-                sessionEpoch++
+                advanceSessionEpoch()
                 repository.clearUserSessionCaches()
                 LocalCacheStore.clearAllUserCaches()
                 _isAuthReady.value = true
@@ -204,15 +398,22 @@ class AuthPageViewModel(
         FirebaseBridge.observeAuthState { user ->
             viewModelScope.launch {
                 if (user != null) {
+                    if (isSigningIn) {
+                        // signInWithCustomToken owns profile fetch + Authenticated emission
+                        // atomically so observers never race mid-sign-in (AUTH-01).
+                        _isAuthReady.value = true
+                        return@launch
+                    }
                     val firebaseUser = user.toFirebaseUser()
                     val userEmail = firebaseUser.email
                     if (!userEmail.isNullOrBlank()) {
                         val prevEmail = _email.value
-                        val isAccountSwitch = prevEmail.isNotBlank() &&
+                        val isAccountSwitch = wasAuthenticated && prevEmail.isNotBlank() &&
                             !prevEmail.equals(userEmail, ignoreCase = true)
                         if (isAccountSwitch) {
                             clearSessionState()
                         }
+                        wasAuthenticated = true
                         setEmail(userEmail)
                         if (_profileData.value == null &&
                             !inFlightProfileEmail.equals(userEmail, ignoreCase = true)
@@ -225,15 +426,19 @@ class AuthPageViewModel(
                         _uiState.value = LoginUIState.Authenticated
                     }
                 } else {
-                    if (_uiState.value is LoginUIState.Authenticated ||
-                        _profileData.value != null ||
-                        _email.value.isNotBlank()
+                    if (isSigningIn) {
+                        // Explicit sign-in is in flight (e.g. initial null callback fired
+                        // immediately upon registering onAuthStateChanged). Never bump
+                        // sessionEpoch or wipe in-flight sign-in state (AUTH-01).
+                    } else if (wasAuthenticated ||
+                        _uiState.value is LoginUIState.Authenticated ||
+                        _profileData.value != null
                     ) {
                         clearSessionState()
                     } else {
-                        // Even on cold boot from Idle (e.g. session revoked while tab closed),
-                        // wipe any lingering user_profile:* / chat_* PII from IndexedDB.
-                        sessionEpoch++
+                        // Cold boot with no authenticated user: purge any lingering IndexedDB PII
+                        // without wiping an email the user already started typing on LoginScreen
+                        // or aborting an in-flight auth attempt (AUTH-11).
                         repository.clearUserSessionCaches()
                         LocalCacheStore.clearAllUserCaches()
                     }
@@ -306,25 +511,32 @@ class AuthPageViewModel(
         }
     }
 
-    fun saveProfile(userProfileData: UserProfileData, onResult: (Boolean) -> Unit) {
+    fun saveProfile(
+        userProfileData: UserProfileData,
+        skipOptimisticUpdate: Boolean = false,
+        onResult: (Boolean) -> Unit
+    ) {
         val epoch = sessionEpoch
+        val saveSeq = ++profileSaveSeq
         viewModelScope.launch {
             val previousProfile = _profileData.value
             val imageChanged = userProfileData.profileImageBitmap != null ||
                 userProfileData.removeProfileImage == true
+            val shouldOptimisticallyUpdate = !imageChanged && !skipOptimisticUpdate
             val optimisticLocal = userProfileData.copy(
                 profileImageBitmap = null,
                 removeProfileImage = null,
-                profileImageUrl = if (userProfileData.removeProfileImage == true) {
-                    null
-                } else {
-                    userProfileData.profileImageUrl
+                profileImageUrl = when {
+                    userProfileData.removeProfileImage == true -> null
+                    userProfileData.profileImageBitmap != null ->
+                        previousProfile?.profileImageUrl ?: userProfileData.profileImageUrl
+                    else -> userProfileData.profileImageUrl
                 },
             )
-            if (!imageChanged) {
+            if (shouldOptimisticallyUpdate) {
                 _profileData.value = optimisticLocal
             }
-            _isSavingProfile.value = true
+            beginSave()
             try {
                 val success = repository.saveProfileToServer(userProfileData)
                 if (epoch != sessionEpoch) {
@@ -332,15 +544,11 @@ class AuthPageViewModel(
                     return@launch
                 }
                 if (success) {
-                    _profileData.value = optimisticLocal
-                    _profileFetchFailed.value = false
                     val targetEmail = userProfileData.email
                         ?.takeIf { it.isNotBlank() }
                         ?: _email.value
-                    if (targetEmail.isNotBlank()) {
-                        LocalCacheStore.saveUserProfile(targetEmail, optimisticLocal)
-                    }
                     if (imageChanged && targetEmail.isNotBlank()) {
+                        // Avoid flashing null avatar before refreshed URL arrives (AUTH-05).
                         when (val refreshed = repository.fetchProfileResult(targetEmail)) {
                             is ProfileFetchResult.Found -> {
                                 if (epoch == sessionEpoch) {
@@ -349,35 +557,52 @@ class AuthPageViewModel(
                                         removeProfileImage = null,
                                     )
                                     _profileData.value = cleanRefreshed
+                                    _profileFetchFailed.value = false
                                     LocalCacheStore.saveUserProfile(targetEmail, cleanRefreshed)
                                 }
                             }
-                            else -> Unit
+                            else -> {
+                                if (epoch == sessionEpoch) {
+                                    _profileData.value = optimisticLocal
+                                    _profileFetchFailed.value = false
+                                    LocalCacheStore.saveUserProfile(targetEmail, optimisticLocal)
+                                }
+                            }
+                        }
+                    } else {
+                        _profileData.value = optimisticLocal
+                        _profileFetchFailed.value = false
+                        if (targetEmail.isNotBlank()) {
+                            LocalCacheStore.saveUserProfile(targetEmail, optimisticLocal)
                         }
                     }
-                } else if (!imageChanged) {
+                } else if (shouldOptimisticallyUpdate && saveSeq == profileSaveSeq) {
                     _profileData.value = previousProfile
                 }
                 onResult(success)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (epoch == sessionEpoch && !imageChanged) {
+                if (epoch == sessionEpoch &&
+                    shouldOptimisticallyUpdate &&
+                    saveSeq == profileSaveSeq
+                ) {
                     _profileData.value = previousProfile
                 }
                 onResult(false)
             } finally {
-                if (epoch == sessionEpoch) {
-                    _isSavingProfile.value = false
-                }
+                endSave(epoch)
             }
         }
     }
 
     suspend fun signInWithCustomToken(token: String, email: String) {
         if (email.isBlank()) return
-        // Clear any prior user's profile/blocked/IndexedDB caches before signing in
-        clearSessionState()
+        // Clear any prior user's profile/blocked/IndexedDB caches before signing in,
+        // while preserving the typed email so a failure doesn't erase the user's input (AUTH-11),
+        // and without self-cancelling the calling authJob coroutine.
+        clearSessionState(preserveEmail = email, cancelAuthJob = false)
+        isSigningIn = true
         _uiState.value = LoginUIState.Loading
         val epoch = sessionEpoch
         val fetchSeq = ++profileFetchSeq
@@ -394,6 +619,7 @@ class AuthPageViewModel(
 
             FirebaseBridge.signInWithCustomToken(token).await<JsAny?>()
             if (epoch != sessionEpoch) return
+            wasAuthenticated = true
 
             when (val res = repository.fetchProfileResult(email)) {
                 is ProfileFetchResult.Found -> {
@@ -426,26 +652,36 @@ class AuthPageViewModel(
                 _uiState.value = LoginUIState.Error("Sign in failed: ${e.message}")
             }
         } finally {
-            if (epoch == sessionEpoch && fetchSeq == profileFetchSeq) {
-                inFlightProfileEmail = null
+            if (epoch == sessionEpoch) {
+                isSigningIn = false
+            }
+            if (fetchSeq == profileFetchSeq) {
+                if (inFlightProfileEmail.equals(email, ignoreCase = true)) {
+                    inFlightProfileEmail = null
+                }
                 _isFetchingProfile.value = false
             }
         }
     }
 
-    fun registerPasskeyV2(email: String){
+    fun registerPasskeyV2(email: String) {
         if (email.isBlank()) {
             _uiState.value = LoginUIState.Error("Email is required")
             return
         }
-        viewModelScope.launch {
+        if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
+        val epoch = sessionEpoch
+        authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
 
             when (val result = repository.generatePasskeyRegistrationOptions(email)) {
                 is ApiResult.Error -> {
-                    _uiState.value = LoginUIState.Error(result.message)
+                    if (epoch == sessionEpoch) {
+                        _uiState.value = LoginUIState.Error(result.message)
+                    }
                 }
                 is ApiResult.Success -> {
+                    if (epoch != sessionEpoch) return@launch
                     val options = result.data
 
                     try {
@@ -468,24 +704,26 @@ class AuthPageViewModel(
                             userVerification = options.authenticatorSelection.userVerification
                         ).await<PublicKeyCredential>()
 
-                        val registrationResponse = try {
-                            credential.toRegistrationResponse()
-                        } catch (e: Exception) {
-                            throw e
-                        }
+                        if (epoch != sessionEpoch) return@launch
+                        val registrationResponse = credential.toRegistrationResponse()
 
                         val verificationResponse: ApiResult<FirebaseAuthResponse> =
                             repository.verifyPasskeyRegistrationWithToken(
                                 registrationResponse, email)
+                        if (epoch != sessionEpoch) return@launch
                         if (verificationResponse is ApiResult.Success) {
                             signInWithCustomToken(verificationResponse.data.token, email)
                         } else {
                             val msg = (verificationResponse as? ApiResult.Error)?.message ?: "Passkey registration failed"
                             _uiState.value = LoginUIState.Error(msg)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        _uiState.value = LoginUIState.Error(
-                            "Error during registration: ${e.message}")
+                        if (epoch == sessionEpoch) {
+                            _uiState.value = LoginUIState.Error(
+                                "Error during registration: ${e.message}")
+                        }
                     }
                 }
             }
@@ -497,14 +735,19 @@ class AuthPageViewModel(
             _uiState.value = LoginUIState.Error("Email is required")
             return
         }
-        viewModelScope.launch {
+        if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
+        val epoch = sessionEpoch
+        authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
 
             when (val result = repository.generatePasskeyAuthenticationOptions(email)) {
                 is ApiResult.Error -> {
-                    _uiState.value = LoginUIState.Error(result.message)
+                    if (epoch == sessionEpoch) {
+                        _uiState.value = LoginUIState.Error(result.message)
+                    }
                 }
                 is ApiResult.Success -> {
+                    if (epoch != sessionEpoch) return@launch
                     val options = result.data
 
                     try {
@@ -524,24 +767,26 @@ class AuthPageViewModel(
                             allowCredentialIds = allowCredentialIds
                         ).await<PublicKeyCredential>()
 
-                        val authenticationResponse = try {
-                            credential.toAuthenticationResponse()
-                        } catch (e: Exception) {
-                            throw e
-                        }
+                        if (epoch != sessionEpoch) return@launch
+                        val authenticationResponse = credential.toAuthenticationResponse()
 
                         val verificationResponse: ApiResult<FirebaseAuthResponse> =
                             repository.verifyPasskeyAuthenticationWithToken(
                                 authenticationResponse, email)
+                        if (epoch != sessionEpoch) return@launch
                         if (verificationResponse is ApiResult.Success) {
                             signInWithCustomToken(verificationResponse.data.token, email)
                         } else {
                             val msg = (verificationResponse as? ApiResult.Error)?.message ?: "Passkey authentication failed"
                             _uiState.value = LoginUIState.Error(msg)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        _uiState.value = LoginUIState.Error(
-                            "Error during authentication: ${e.message}")
+                        if (epoch == sessionEpoch) {
+                            _uiState.value = LoginUIState.Error(
+                                "Error during authentication: ${e.message}")
+                        }
                     }
                 }
             }
@@ -550,15 +795,26 @@ class AuthPageViewModel(
 
     fun registerWithEmailPassword(email: String, password: String) {
         if (email.isBlank() || password.isBlank()) return
-        viewModelScope.launch {
+        if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
+        val epoch = sessionEpoch
+        authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
-            val result = repository.registerWithEmailPassword(EmailPasswordRequest(email, password))
-            when (result) {
-                is ApiResult.Success -> {
-                    signInWithCustomToken(result.data.token, email)
+            try {
+                val result = repository.registerWithEmailPassword(EmailPasswordRequest(email, password))
+                if (epoch != sessionEpoch) return@launch
+                when (result) {
+                    is ApiResult.Success -> {
+                        signInWithCustomToken(result.data.token, email)
+                    }
+                    is ApiResult.Error -> {
+                        _uiState.value = LoginUIState.Error(result.message)
+                    }
                 }
-                is ApiResult.Error -> {
-                    _uiState.value = LoginUIState.Error(result.message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == sessionEpoch) {
+                    _uiState.value = LoginUIState.Error(e.message ?: "Registration failed")
                 }
             }
         }
@@ -566,44 +822,66 @@ class AuthPageViewModel(
 
     fun signInWithEmailPassword(email: String, password: String) {
         if (email.isBlank() || password.isBlank()) return
-        viewModelScope.launch {
+        if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
+        val epoch = sessionEpoch
+        authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
-            val result = repository.signInWithEmailPassword(EmailPasswordRequest(email, password))
-            when (result) {
-                is ApiResult.Success -> {
-                    signInWithCustomToken(result.data.token, email)
-                    // M3: guard — only promote when sign-in fully succeeded
-                    // M1: skip when user has already dismissed the dialog
-                    if (_uiState.value is LoginUIState.Authenticated) {
-                        val profile = _profileData.value
-                        if (!hasPasskeyPromoDismissed() &&
-                            profile != null &&
-                            profile.passkeyCount == 0 &&
-                            !profile.hasPasskey
-                        ) {
-                            _showPasskeyPromotion.value = true
+            try {
+                val result = repository.signInWithEmailPassword(EmailPasswordRequest(email, password))
+                if (epoch != sessionEpoch) return@launch
+                when (result) {
+                    is ApiResult.Success -> {
+                        signInWithCustomToken(result.data.token, email)
+                        // M3: guard — only promote when sign-in fully succeeded
+                        // M1: skip when user has already dismissed the dialog
+                        if (_uiState.value is LoginUIState.Authenticated) {
+                            val profile = _profileData.value
+                            if (!hasPasskeyPromoDismissed(email) &&
+                                profile != null &&
+                                profile.passkeyCount == 0 &&
+                                !profile.hasPasskey
+                            ) {
+                                _showPasskeyPromotion.value = true
+                            }
                         }
                     }
+                    is ApiResult.Error -> {
+                        _uiState.value = LoginUIState.Error(result.message)
+                    }
                 }
-                is ApiResult.Error -> {
-                    _uiState.value = LoginUIState.Error(result.message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == sessionEpoch) {
+                    _uiState.value = LoginUIState.Error(e.message ?: "Sign in failed")
                 }
             }
         }
     }
 
     fun linkPasswordToAccount(password: String, onResult: (Boolean) -> Unit) {
+        val epoch = sessionEpoch
+        val email = _email.value
+        if (email.isBlank() || password.isBlank()) {
+            onResult(false)
+            return
+        }
         viewModelScope.launch {
-            val email = _email.value
-            if (email.isBlank() || password.isBlank()) {
+            try {
+                val success = repository.linkPasswordToAccount(EmailPasswordRequest(email, password))
+                if (epoch != sessionEpoch) {
+                    onResult(false)
+                    return@launch
+                }
+                if (success) {
+                    fetchProfile(email, force = true)
+                }
+                onResult(success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 onResult(false)
-                return@launch
             }
-            val success = repository.linkPasswordToAccount(EmailPasswordRequest(email, password))
-            if (success) {
-                fetchProfile(email)
-            }
-            onResult(success)
         }
     }
 
@@ -612,41 +890,77 @@ class AuthPageViewModel(
         newPassword: String,
         onResult: (Boolean, String?) -> Unit
     ) {
+        val epoch = sessionEpoch
+        val email = _email.value
+        if (email.isBlank()) {
+            onResult(false, "Unable to identify your account email.")
+            return
+        }
+        if (currentPassword.isNullOrBlank()) {
+            onResult(false, "Current password is required.")
+            return
+        }
+        if (newPassword.length < 6) {
+            onResult(false, "New password must be at least 6 characters.")
+            return
+        }
         viewModelScope.launch {
-            val email = _email.value
-            if (email.isBlank()) {
-                onResult(false, "Unable to identify your account email.")
-                return@launch
-            }
-            if (currentPassword.isNullOrBlank()) {
-                onResult(false, "Current password is required.")
-                return@launch
-            }
-            if (newPassword.length < 6) {
-                onResult(false, "New password must be at least 6 characters.")
-                return@launch
-            }
-            when (val result = repository.changePassword(
-                ChangePasswordRequest(
-                    email = email,
-                    oldPassword = currentPassword,
-                    newPassword = newPassword,
-                )
-            )) {
-                is ApiResult.Success -> onResult(true, null)
-                is ApiResult.Error -> onResult(false, result.message)
+            try {
+                when (val result = repository.changePassword(
+                    ChangePasswordRequest(
+                        email = email,
+                        oldPassword = currentPassword,
+                        newPassword = newPassword,
+                    )
+                )) {
+                    is ApiResult.Success -> {
+                        if (epoch == sessionEpoch) onResult(true, null)
+                        else onResult(false, null)
+                    }
+                    is ApiResult.Error -> {
+                        if (epoch == sessionEpoch) onResult(false, result.message)
+                        else onResult(false, null)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (epoch == sessionEpoch) onResult(false, e.message)
+                else onResult(false, null)
             }
         }
     }
 
-    fun sendPasswordResetEmail(email: String, onResult: (Boolean) -> Unit) {
-        if (email.isBlank()) {
+    fun sendPasswordResetEmail(email: String, onResult: (Boolean) -> Unit = {}) {
+        val trimmed = email.trim()
+        if (trimmed.isBlank()) {
+            _passwordResetError.value = "Please enter your email address."
             onResult(false)
             return
         }
+        if (_isSendingPasswordReset.value) return
         viewModelScope.launch {
-            val success = repository.sendPasswordResetEmail(email)
-            onResult(success)
+            _isSendingPasswordReset.value = true
+            _passwordResetError.value = null
+            _passwordResetSent.value = false
+            try {
+                val success = repository.sendPasswordResetEmail(trimmed)
+                if (success) {
+                    _passwordResetSent.value = true
+                } else {
+                    _passwordResetError.value =
+                        "Could not send reset email. Check the address and your connection."
+                }
+                onResult(success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _passwordResetError.value =
+                    "Could not send reset email. Check the address and your connection."
+                onResult(false)
+            } finally {
+                _isSendingPasswordReset.value = false
+            }
         }
     }
 
@@ -699,7 +1013,9 @@ class AuthPageViewModel(
     }
 
     fun resetToIdle() {
-        _uiState.value = LoginUIState.Idle
+        if (_uiState.value !is LoginUIState.Loading) {
+            _uiState.value = LoginUIState.Idle
+        }
     }
 
     fun checkIsNewUser(isNewUser: Boolean) {
@@ -712,24 +1028,38 @@ class AuthPageViewModel(
         if (isLoggingOut) return
         isLoggingOut = true
         try {
-            try {
-                val currentEmail = email.value
-                val currentToken = fcmToken.value
-                if (!currentEmail.isNullOrBlank() && !currentToken.isNullOrBlank()) {
-                    unRegisterFcmInstanceId(
-                        fcmToken = currentToken,
-                        email = currentEmail
-                    )
-                }
-            } catch (_: Exception) {
-            }
-
-            try {
-                firebaseSignOut()
-            } catch (_: Exception) {
-            }
-
+            // Snapshot email/FCM token and clear local UI/session state immediately so
+            // slow or offline FCM unregistration never leaves the user looking logged in (AUTH-20).
+            val currentEmail = _email.value
+            val currentToken = _fcmToken.value
             clearSessionState()
+            val logoutEpoch = sessionEpoch
+
+            if (NetworkMonitor.isOnline.value &&
+                currentEmail.isNotBlank() &&
+                !currentToken.isNullOrBlank()
+            ) {
+                try {
+                    withTimeoutOrNull(1500L) {
+                        unRegisterFcmInstanceId(
+                            fcmToken = currentToken,
+                            email = currentEmail
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+
+            if (sessionEpoch == logoutEpoch) {
+                try {
+                    firebaseSignOut()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
         } finally {
             isLoggingOut = false
         }
@@ -830,7 +1160,7 @@ class AuthPageViewModel(
         _profileData.value = updatedProfile
         val epoch = sessionEpoch
         viewModelScope.launch {
-            _isSavingProfile.value = true
+            beginSave()
             try {
                 val success = repository.saveProfileToServer(updatedProfile)
                 if (epoch != sessionEpoch) {
@@ -868,9 +1198,7 @@ class AuthPageViewModel(
                 }
                 onResult(false)
             } finally {
-                if (epoch == sessionEpoch) {
-                    _isSavingProfile.value = false
-                }
+                endSave(epoch)
             }
         }
     }
@@ -896,7 +1224,7 @@ class AuthPageViewModel(
         _profileData.value = updatedProfile
         val epoch = sessionEpoch
         viewModelScope.launch {
-            _isSavingProfile.value = true
+            beginSave()
             try {
                 val success = repository.saveProfileToServer(updatedProfile)
                 if (epoch != sessionEpoch) {
@@ -934,25 +1262,26 @@ class AuthPageViewModel(
                 }
                 onResult(false)
             } finally {
-                if (epoch == sessionEpoch) {
-                    _isSavingProfile.value = false
-                }
+                endSave(epoch)
             }
         }
     }
 
     fun requestNotificationPermissionAndGetToken() {
+        val epoch = sessionEpoch
         viewModelScope.launch {
             try {
                 val permissionResultJsAny: JsAny? =
                     FirebaseBridge.requestNotificationPermission().await<JsAny?>()
+                if (epoch != sessionEpoch) return@launch
                 val permissionResult = permissionResultJsAny?.unsafeCast<JsAny>()
 
                 if (permissionResult.toString() == "granted") {
                     getAndRegisterFcmToken()
-                } else {
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
         }
     }
@@ -977,34 +1306,41 @@ class AuthPageViewModel(
 
     private fun getAndRegisterFcmToken(emailOverride: String? = null) {
         val targetEmail = emailOverride?.takeIf { it.isNotBlank() } ?: email.value
+        val epoch = sessionEpoch
         if (targetEmail.isNotBlank()) {
             inFlightFcmEmail = targetEmail
         }
         viewModelScope.launch {
             try {
                 val tokenJsAny: JsAny? = FirebaseBridge.getFcmToken().await<JsAny?>()
+                if (epoch != sessionEpoch) return@launch
                 val token = tokenJsAny?.unsafeCast<JsAny>()
                 val tokenStr = token?.toString()
                 if (token != null && !tokenStr.isNullOrBlank() && tokenStr != "null") {
                     _fcmToken.value = tokenStr
                     val currentEmail = targetEmail.ifBlank { email.value }
-                    if (currentEmail.isNotBlank()) {
+                    if (currentEmail.isNotBlank() && epoch == sessionEpoch) {
                         lastRegisteredFcmEmail = currentEmail
-                        registerFcmInstanceId(tokenStr, currentEmail)
+                        registerFcmInstanceId(tokenStr, currentEmail, epoch)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 println("[AuthVM] FCM token registration failed: ${e.message}")
             } finally {
-                if (inFlightFcmEmail.equals(targetEmail, ignoreCase = true)) {
+                if (epoch == sessionEpoch &&
+                    inFlightFcmEmail.equals(targetEmail, ignoreCase = true)
+                ) {
                     inFlightFcmEmail = null
                 }
             }
         }
     }
 
-    private fun registerFcmInstanceId(token: String, emailAddr: String) {
+    private fun registerFcmInstanceId(token: String, emailAddr: String, epoch: Long) {
         viewModelScope.launch {
+            if (epoch != sessionEpoch) return@launch
             val requestBody = FcmInstanceRegistrationRequest(
                 instanceId = token,
                 email = emailAddr,
@@ -1013,7 +1349,7 @@ class AuthPageViewModel(
                 deviceModel = try { FirebaseBridge.getBrowserName() } catch (_: Exception) { null },
                 osVersion = try { FirebaseBridge.getOsName() } catch (_: Exception) { null },
             )
-            val request= repository.registerFcmInstanceId(requestBody)
+            val request = repository.registerFcmInstanceId(requestBody)
             if (!request) {
                 println("[AuthVM] registerFcmInstanceId returned false")
             }
@@ -1032,39 +1368,70 @@ class AuthPageViewModel(
         }
     }
 
-    private suspend fun firebaseSignOut(): JsAny? = suspendCancellableCoroutine { continuation ->
-        FirebaseBridge.signOut().then(
-            onFulfilled = { result: JsAny? ->
-                continuation.resumeWith(Result.success(result))
-                null
-            },
-            onRejected = { error ->
-                val exception = Exception("Firebase sign out failed: $error")
-                continuation.resumeWithException(exception)
-                null
-            }
-        ).catch { error ->
-            val exception = Exception("Error processing Firebase sign out Promise: $error")
-            continuation.resumeWithException(exception)
-            null
-        }
-
-        continuation.invokeOnCancellation {
-        }
-    }
+    private suspend fun firebaseSignOut(): JsAny? =
+        FirebaseBridge.signOut().await<JsAny?>()
 
     fun sendVerificationEmail(email: String, onResult: (Boolean) -> Unit) {
         if (email.isBlank()) {
             onResult(false)
             return
         }
+        val epoch = sessionEpoch
         viewModelScope.launch {
             try {
                 FirebaseBridge.sendEmailVerification().await<JsAny?>()
-                onResult(true)
-            } catch (e: Exception) {
+                if (epoch == sessionEpoch) onResult(true) else onResult(false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 onResult(false)
             }
+        }
+    }
+
+    /**
+     * Suspends while checking server-side verification status.
+     * Returns `true` if verified, `false` if definitively not verified, or `null`
+     * on network error / session change so callers never revert a verified state (AUTH-15).
+     */
+    suspend fun awaitVerificationStatus(email: String): Boolean? {
+        if (email.isBlank()) return null
+        val epoch = sessionEpoch
+        return try {
+            when (val result = repository.fetchProfileResult(email)) {
+                is ProfileFetchResult.Found -> {
+                    if (epoch != sessionEpoch) return null
+                    _profileData.value = result.profile
+                    _profileFetchFailed.value = false
+                    LocalCacheStore.saveUserProfile(email, result.profile)
+                    val verified = result.profile.isVerified == true
+                    if (verified) {
+                        _onboardingDraft.update {
+                            it.copy(isVerified = true, isPollingVerification = false)
+                        }
+                    }
+                    verified
+                }
+                is ProfileFetchResult.NotFound -> {
+                    if (epoch != sessionEpoch) return null
+                    _profileData.value = null
+                    _profileFetchFailed.value = false
+                    false
+                }
+                is ProfileFetchResult.NetworkError -> {
+                    if (epoch == sessionEpoch) {
+                        _profileFetchFailed.value = (_profileData.value == null)
+                    }
+                    null
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (epoch == sessionEpoch) {
+                _profileFetchFailed.value = (_profileData.value == null)
+            }
+            null
         }
     }
 
@@ -1073,44 +1440,9 @@ class AuthPageViewModel(
             onResult(false)
             return
         }
-        val epoch = sessionEpoch
         viewModelScope.launch {
-            try {
-                when (val result = repository.fetchProfileResult(email)) {
-                    is ProfileFetchResult.Found -> {
-                        if (epoch != sessionEpoch) {
-                            onResult(false)
-                            return@launch
-                        }
-                        _profileData.value = result.profile
-                        _profileFetchFailed.value = false
-                        LocalCacheStore.saveUserProfile(email, result.profile)
-                        onResult(result.profile.isVerified == true)
-                    }
-                    is ProfileFetchResult.NotFound -> {
-                        if (epoch != sessionEpoch) {
-                            onResult(false)
-                            return@launch
-                        }
-                        _profileData.value = null
-                        _profileFetchFailed.value = false
-                        onResult(false)
-                    }
-                    is ProfileFetchResult.NetworkError -> {
-                        if (epoch == sessionEpoch) {
-                            _profileFetchFailed.value = (_profileData.value == null)
-                        }
-                        onResult(false)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                if (epoch == sessionEpoch) {
-                    _profileFetchFailed.value = (_profileData.value == null)
-                }
-                onResult(false)
-            }
+            val verified = awaitVerificationStatus(email)
+            onResult(verified == true)
         }
     }
 
@@ -1154,12 +1486,12 @@ class AuthPageViewModel(
         }
     }
 
-    fun fetchBlockedUsers() {
+    fun fetchBlockedUsers(forceRefresh: Boolean = false) {
         val epoch = sessionEpoch
         viewModelScope.launch {
             _isLoadingBlockedUsers.value = true
             try {
-                val blockedIds = repository.getBlockedUsers()
+                val blockedIds = repository.getBlockedUsers(forceRefresh = forceRefresh)
                 if (epoch != sessionEpoch) return@launch
                 resolveBlockedUsers(blockedIds, epoch)
             } catch (e: CancellationException) {
@@ -1175,6 +1507,10 @@ class AuthPageViewModel(
     }
 
     fun unblockUser(targetId: String, onResult: (Boolean) -> Unit) {
+        if (_isUnblocking.value) {
+            onResult(false)
+            return
+        }
         val epoch = sessionEpoch
         viewModelScope.launch {
             _isUnblocking.value = true
@@ -1183,7 +1519,9 @@ class AuthPageViewModel(
                 if (success && epoch == sessionEpoch) {
                     _blockedUsers.update { list -> list.filter { it.id != targetId } }
                 }
-                onResult(success)
+                if (epoch == sessionEpoch) onResult(success) else onResult(false)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 onResult(false)
             } finally {
@@ -1208,20 +1546,43 @@ class AuthPageViewModel(
      * Called on explicit logout, account switches, and when Firebase Auth
      * detects the user signed out externally.
      */
-    private suspend fun clearSessionState() {
-        sessionEpoch++
+    private suspend fun clearSessionState(
+        preserveEmail: String = "",
+        cancelAuthJob: Boolean = true,
+    ) {
+        advanceSessionEpoch()
         profileFetchSeq++
+        profileSaveSeq++
+        activeSaveCount = 0
+        isSigningIn = false
+        wasAuthenticated = false
+        autoOpenedEditForNewUser = false
+        if (cancelAuthJob) {
+            val activeJob = authJob
+            if (activeJob != null && activeJob != currentCoroutineContext()[Job]) {
+                activeJob.cancel()
+            }
+            authJob = null
+        }
         profileFetchJob?.cancel()
         profileFetchJob = null
         blockedResolveJob?.cancel()
         blockedResolveJob = null
         pendingRsvpRollbacks.clear()
         _uiState.value = LoginUIState.Idle
-        _email.value = ""
+        _isNewUser.value = false
+        _email.value = preserveEmail
         _profileData.value = null
         _profileFetchFailed.value = false
         _isFetchingProfile.value = false
         _isSavingProfile.value = false
+        _isOnboardingInProgress.value = false
+        _onboardingDraft.value = OnboardingDraftState()
+        _profileEditDraft.value = ProfileEditDraftState()
+        _isDeletingAccount.value = false
+        _isSendingPasswordReset.value = false
+        _passwordResetSent.value = false
+        _passwordResetError.value = null
         _blockedUsers.value = emptyList()
         _isLoadingBlockedUsers.value = false
         _isUnblocking.value = false
@@ -1234,6 +1595,7 @@ class AuthPageViewModel(
         _passkeyError.value = null
         _showPasskeyPromotion.value = false
         _isLoadingPasskeys.value = false
+        _isAddingPasskey.value = false
         LocalCacheStore.clearAllUserCaches()
     }
 
@@ -1241,34 +1603,107 @@ class AuthPageViewModel(
         confirmPhrase: String,
         onComplete: (Boolean) -> Unit
     ) {
+        if (_isDeletingAccount.value) return
+        val epoch = sessionEpoch
         viewModelScope.launch {
-            val success = repository.deleteAccount(confirmPhrase)
-            // Caller triggers onLogout() once on success to sign out, disconnect Stream,
-            // and clear all ViewModel caches without invoking logout twice.
-            onComplete(success)
+            _isDeletingAccount.value = true
+            try {
+                val success = repository.deleteAccount(confirmPhrase)
+                if (epoch != sessionEpoch) {
+                    onComplete(false)
+                    return@launch
+                }
+                // Caller triggers onLogout() once on success to sign out, disconnect Stream,
+                // and clear all ViewModel caches without invoking logout twice.
+                onComplete(success)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (epoch == sessionEpoch) onComplete(false)
+            } finally {
+                if (epoch == sessionEpoch) {
+                    _isDeletingAccount.value = false
+                }
+            }
         }
+    }
+
+    private fun applyNotificationPreferenceKey(
+        prefs: NotificationPreferences,
+        key: String,
+        value: Boolean?
+    ): NotificationPreferences = when (key) {
+        "eventReminders" -> prefs.copy(eventReminders = value)
+        "chatMessages" -> prefs.copy(chatMessages = value)
+        "communityUpdates" -> prefs.copy(communityUpdates = value)
+        "rsvpConfirmations" -> prefs.copy(rsvpConfirmations = value)
+        "marketing" -> prefs.copy(marketing = value)
+        else -> prefs
     }
 
     fun updateNotificationPreference(key: String, value: Boolean) {
         val oldProfile = _profileData.value ?: return
-        val currentPrefs = oldProfile.notificationPreferences ?: net.winedownwednesday.web.data.models.NotificationPreferences()
-        
-        val newPrefs = when (key) {
-            "eventReminders" -> currentPrefs.copy(eventReminders = value)
-            "chatMessages" -> currentPrefs.copy(chatMessages = value)
-            "communityUpdates" -> currentPrefs.copy(communityUpdates = value)
-            "rsvpConfirmations" -> currentPrefs.copy(rsvpConfirmations = value)
-            "marketing" -> currentPrefs.copy(marketing = value)
-            else -> currentPrefs
+        val oldPrefs = oldProfile.notificationPreferences ?: NotificationPreferences()
+        val previousValue: Boolean? = when (key) {
+            "eventReminders" -> oldPrefs.eventReminders
+            "chatMessages" -> oldPrefs.chatMessages
+            "communityUpdates" -> oldPrefs.communityUpdates
+            "rsvpConfirmations" -> oldPrefs.rsvpConfirmations
+            "marketing" -> oldPrefs.marketing
+            else -> return
         }
-        
-        val updatedProfile = oldProfile.copy(notificationPreferences = newPrefs)
+        val updatedProfile = oldProfile.copy(
+            notificationPreferences = applyNotificationPreferenceKey(oldPrefs, key, value)
+        )
         _profileData.value = updatedProfile
-        
-        saveProfile(updatedProfile) { success ->
-            if (!success) {
-                // Revert on failure
-                _profileData.value = oldProfile
+        val epoch = sessionEpoch
+        viewModelScope.launch {
+            beginSave()
+            try {
+                val success = repository.saveProfileToServer(updatedProfile)
+                if (epoch != sessionEpoch) return@launch
+                if (success) {
+                    val latest = _profileData.value ?: updatedProfile
+                    val latestPrefs = latest.notificationPreferences ?: NotificationPreferences()
+                    val confirmed = latest.copy(
+                        notificationPreferences = applyNotificationPreferenceKey(latestPrefs, key, value)
+                    )
+                    _profileData.value = confirmed
+                    val targetEmail = confirmed.email?.takeIf { it.isNotBlank() } ?: _email.value
+                    if (targetEmail.isNotBlank()) {
+                        LocalCacheStore.saveUserProfile(targetEmail, confirmed)
+                    }
+                } else {
+                    // Targeted per-key rollback guarded by epoch so logout/account switch
+                    // never restores a previous user's PII (AUTH-02).
+                    _profileData.update { current ->
+                        current?.let { prof ->
+                            val curPrefs = prof.notificationPreferences ?: NotificationPreferences()
+                            prof.copy(
+                                notificationPreferences = applyNotificationPreferenceKey(
+                                    curPrefs, key, previousValue
+                                )
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (epoch == sessionEpoch) {
+                    _profileData.update { current ->
+                        current?.let { prof ->
+                            val curPrefs = prof.notificationPreferences ?: NotificationPreferences()
+                            prof.copy(
+                                notificationPreferences = applyNotificationPreferenceKey(
+                                    curPrefs, key, previousValue
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                endSave(epoch)
             }
         }
     }
@@ -1285,6 +1720,11 @@ class AuthPageViewModel(
     val isLoadingPasskeys: StateFlow<Boolean> =
         _isLoadingPasskeys.asStateFlow()
 
+    private val _isAddingPasskey =
+        MutableStateFlow(false)
+    val isAddingPasskey: StateFlow<Boolean> =
+        _isAddingPasskey.asStateFlow()
+
     // Q2: surface passkey management errors to the UI
     private val _passkeyError = MutableStateFlow<String?>(null)
     val passkeyError: StateFlow<String?> = _passkeyError.asStateFlow()
@@ -1292,9 +1732,9 @@ class AuthPageViewModel(
     /** Clears any outstanding passkey operation error. */
     fun clearPasskeyError() { _passkeyError.value = null }
 
-    fun fetchPasskeys() {
-        // Q3: deduplicate — skip if a fetch is already in flight
-        if (_isLoadingPasskeys.value) return
+    fun fetchPasskeys(force: Boolean = false) {
+        // Q3: deduplicate — skip if a fetch is already in flight unless forced
+        if (!force && _isLoadingPasskeys.value) return
         val epoch = sessionEpoch
         viewModelScope.launch {
             _isLoadingPasskeys.value = true
@@ -1311,6 +1751,8 @@ class AuthPageViewModel(
                         _passkeyError.value = result.message
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } finally {
                 if (epoch == sessionEpoch) {
                     _isLoadingPasskeys.value = false
@@ -1346,7 +1788,7 @@ class AuthPageViewModel(
                         )
                     }
                     // Full server refresh in the background
-                    _email.value.let { fetchProfile(it) }
+                    _email.value.let { fetchProfile(it, force = true) }
                     onResult(true)
                 }
                 is ApiResult.Error -> {
@@ -1405,9 +1847,11 @@ class AuthPageViewModel(
             onResult(false, "Email is required")
             return
         }
+        if (_isAddingPasskey.value) return
         val epoch = sessionEpoch
         viewModelScope.launch {
-            _isLoadingPasskeys.value = true
+            _isAddingPasskey.value = true
+            _passkeyError.value = null
             try {
                 val result = repository.generatePasskeyRegistrationOptions(userEmail)
                 if (epoch != sessionEpoch) {
@@ -1461,10 +1905,11 @@ class AuthPageViewModel(
                         }
                         when (verificationResponse) {
                             is ApiResult.Success -> {
-                                // Refresh profile — the LaunchedEffect
-                                // in SecuritySection auto-fetches passkeys
-                                // when passkeyCount changes.
-                                fetchProfile(userEmail)
+                                // Refresh both profile and passkeys directly so Settings
+                                // always reflects the newly added passkey without racing
+                                // on _isLoadingPasskeys (AUTH-12).
+                                fetchProfile(userEmail, force = true)
+                                fetchPasskeys(force = true)
                                 onResult(true, null)
                             }
                             is ApiResult.Error -> {
@@ -1487,7 +1932,7 @@ class AuthPageViewModel(
                 onResult(false, msg)
             } finally {
                 if (epoch == sessionEpoch) {
-                    _isLoadingPasskeys.value = false
+                    _isAddingPasskey.value = false
                 }
             }
         }
@@ -1495,30 +1940,37 @@ class AuthPageViewModel(
 
     // ─── Passkey promo localStorage helpers ─────────────────────────────
 
-    /**
-     * Returns true if the user has previously tapped "Not now" on the
-     * passkey promotion dialog (persisted in localStorage).
-     */
-    private fun hasPasskeyPromoDismissed(): Boolean =
-        try {
-            localStorage.getItem(PASSKEY_PROMO_DISMISSED_KEY) == "true"
-        } catch (_: Exception) { false }
+    private fun passkeyPromoDismissedKey(email: String): String =
+        "$PASSKEY_PROMO_DISMISSED_PREFIX${email.trim().lowercase()}"
 
     /**
-     * Persists the dismissal choice to localStorage so the dialog
-     * does not appear again on future sign-ins.
+     * Returns true if this specific user has previously tapped "Not now" on the
+     * passkey promotion dialog (persisted per user in localStorage).
      */
-    private fun markPasskeyPromoDismissed() {
+    private fun hasPasskeyPromoDismissed(email: String): Boolean {
+        if (email.isBlank()) return false
+        return try {
+            localStorage.getItem(passkeyPromoDismissedKey(email)) == "true"
+        } catch (_: Exception) { false }
+    }
+
+    /**
+     * Persists the dismissal choice per user to localStorage so the dialog
+     * does not appear again on future sign-ins for this account without
+     * suppressing prompts for other users on a shared browser.
+     */
+    private fun markPasskeyPromoDismissed(email: String) {
+        if (email.isBlank()) return
         try {
             localStorage.setItem(
-                PASSKEY_PROMO_DISMISSED_KEY, "true"
+                passkeyPromoDismissedKey(email), "true"
             )
         } catch (_: Exception) { /* non-critical; ignore */ }
     }
 
     companion object {
-        private const val PASSKEY_PROMO_DISMISSED_KEY =
-            "wdw_passkey_promo_dismissed"
+        private const val PASSKEY_PROMO_DISMISSED_PREFIX =
+            "wdw_passkey_promo_dismissed:"
     }
 
 }

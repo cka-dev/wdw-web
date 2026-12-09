@@ -109,7 +109,7 @@ fun rememberWindowSizeInfo(): WindowSizeInfo {
     val windowInfo = LocalWindowInfo.current
     val density    = LocalDensity.current
 
-    return remember(windowInfo.containerSize) {
+    return remember(windowInfo.containerSize, density) {
         val widthDp  = with(density) { windowInfo.containerSize.width.toDp() }
         val heightDp = with(density) { windowInfo.containerSize.height.toDp() }
 

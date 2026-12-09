@@ -34,18 +34,26 @@ import net.winedownwednesday.web.data.models.WhatsNew
 private val AccentOrange = Color(0xFFFF7F33)
 private const val SEEN_KEY = "wdw_whats_new_seen_version"
 
-/**
- * Returns the last "What's New" version the user has seen
- * (stored in localStorage), or null if never seen.
- */
-fun getSeenWhatsNewVersion(): String? =
-    runCatching { localStorage.getItem(SEEN_KEY) }.getOrNull()
+private fun whatsNewStorageKey(userKey: String?): String {
+    val norm = userKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    return if (norm != null) "${SEEN_KEY}_$norm" else SEEN_KEY
+}
 
 /**
- * Marks the given version as "seen" in localStorage.
+ * Returns the last "What's New" version the user has seen
+ * (stored in localStorage, scoped by userKey when provided), or null if never seen.
  */
-fun markWhatsNewSeen(version: String) {
-    runCatching { localStorage.setItem(SEEN_KEY, version) }
+fun getSeenWhatsNewVersion(userKey: String? = null): String? =
+    runCatching { localStorage.getItem(whatsNewStorageKey(userKey)) }.getOrNull()
+
+/**
+ * Marks the given version as "seen" in localStorage (scoped by userKey when provided).
+ */
+fun markWhatsNewSeen(version: String, userKey: String? = null) {
+    try {
+        localStorage.setItem(whatsNewStorageKey(userKey), version)
+    } catch (_: Throwable) {
+    }
 }
 
 /**
@@ -58,9 +66,10 @@ fun markWhatsNewSeen(version: String) {
 fun WhatsNewDialog(
     whatsNew: WhatsNew,
     onDismiss: () -> Unit,
+    userKey: String? = null,
 ) {
     BasicAlertDialog(onDismissRequest = {
-        markWhatsNewSeen(whatsNew.version)
+        markWhatsNewSeen(whatsNew.version, userKey)
         onDismiss()
     }) {
         Box(
@@ -137,7 +146,7 @@ fun WhatsNewDialog(
                 // ── Dismiss button ──────────────────────────
                 Button(
                     onClick = {
-                        markWhatsNewSeen(whatsNew.version)
+                        markWhatsNewSeen(whatsNew.version, userKey)
                         onDismiss()
                     },
                     colors = ButtonDefaults.buttonColors(

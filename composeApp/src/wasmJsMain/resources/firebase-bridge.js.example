@@ -63,6 +63,7 @@ window.wdwFirebaseBridge = {
     _authReadyPromise: null,
     _authReadyResolve: null,
     _appCheckInitPromise: null,
+    _appCheckLastFailAt: 0,
     _lastAppCheckToken: '',
     _messagingInitPromise: null,
     _foregroundHandlerBound: false,
@@ -73,6 +74,8 @@ window.wdwFirebaseBridge = {
     setPersistenceFunc: null,
     browserLocalPersistence: null,
     _onAuthStateChanged: null,
+    _authUnsubscribe: null,
+    _authRetryTimer: null,
     swRegistration: null,
     _audioCtx: null,
     _audioCloseTimer: null,
@@ -146,6 +149,9 @@ window.wdwFirebaseBridge = {
         if (this._appCheckInitPromise) {
             return this._appCheckInitPromise;
         }
+        if (this._appCheckLastFailAt && (Date.now() - this._appCheckLastFailAt) < 15000) {
+            return null;
+        }
 
         this._appCheckInitPromise = (async () => {
             let initialized = false;
@@ -183,10 +189,17 @@ window.wdwFirebaseBridge = {
                 console.warn("FirebaseBridge: App Check init failed:", e);
                 return null;
             } finally {
-                if (!initialized && typeof navigator !== 'undefined' && navigator.onLine === false) {
-                    // Allow retry once connectivity returns
+                if (!initialized) {
+                    // Always clear cached promise on failure so App Check can retry later
                     this._appCheckInitPromise = null;
+                    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                        this._appCheckLastFailAt = 0;
+                    } else {
+                        this._appCheckLastFailAt = Date.now();
+                        this.appCheckSettled = true;
+                    }
                 } else {
+                    this._appCheckLastFailAt = 0;
                     this.appCheckSettled = true;
                 }
             }
@@ -325,6 +338,7 @@ window.wdwFirebaseBridge = {
                 if (this.messaging && this.onMessageFn && !this._foregroundHandlerBound) {
                     this._foregroundHandlerBound = true;
                     this.onMessageFn(this.messaging, (payload) => {
+                        if (!this.auth || !this.auth.currentUser) return;
                         let title = "New Message";
                         let body = "You have a new message.";
 
@@ -410,17 +424,35 @@ window.wdwFirebaseBridge = {
         return await this.auth.currentUser.getIdToken(!!forceRefresh);
     },
 
-    observeAuthState: function(callback) {
-        if (!this._onAuthStateChanged) {
-            if (this._initFailed) {
-                console.warn("FirebaseBridge: observeAuthState skipped after failed init");
-                return;
-            }
-            console.warn("FirebaseBridge: observeAuthState called before init");
-            setTimeout(() => this.observeAuthState(callback), 100);
-            return;
+    clearAuthObserver: function() {
+        if (this._authRetryTimer) {
+            clearTimeout(this._authRetryTimer);
+            this._authRetryTimer = null;
         }
-        return this._onAuthStateChanged(this.auth, (user) => {
+        if (typeof this._authUnsubscribe === 'function') {
+            try { this._authUnsubscribe(); } catch (_) {}
+        }
+        this._authUnsubscribe = null;
+    },
+
+    observeAuthState: function(callback, attempt = 0) {
+        if (this._authRetryTimer) {
+            clearTimeout(this._authRetryTimer);
+            this._authRetryTimer = null;
+        }
+        if (!this._onAuthStateChanged) {
+            if (this._initFailed || !this._initPromise || attempt >= 150) {
+                console.warn("FirebaseBridge: observeAuthState aborted (init unavailable or timed out)");
+                return null;
+            }
+            this._authRetryTimer = setTimeout(() => {
+                this._authRetryTimer = null;
+                this.observeAuthState(callback, attempt + 1);
+            }, 100);
+            return null;
+        }
+        this.clearAuthObserver();
+        this._authUnsubscribe = this._onAuthStateChanged(this.auth, (user) => {
             try {
                 if (user) {
                     localStorage.setItem('wdw_has_session', '1');
@@ -434,6 +466,7 @@ window.wdwFirebaseBridge = {
             }
             callback(user ? { uid: user.uid, email: user.email } : null);
         });
+        return this._authUnsubscribe;
     },
 
     waitUntilInitialized: async function(timeoutMs = 15000) {

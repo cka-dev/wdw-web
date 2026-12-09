@@ -5,10 +5,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -21,6 +25,7 @@ import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.size.Scale
 import coil3.size.Size
+import net.winedownwednesday.web.data.network.NetworkMonitor
 
 /**
  * Builds a size-capped, cache-key-normalized Coil 3 [ImageRequest] so Wasm/Skia
@@ -93,17 +98,29 @@ fun WdwAsyncImage(
         mutableStateOf(inMemory)
     }
     var hasError by remember(request) { mutableStateOf(false) }
+    var retryNonce by remember(request) { mutableIntStateOf(0) }
+    val reconnectEpoch by NetworkMonitor.reconnectEpoch.collectAsStateWithLifecycle()
+
+    LaunchedEffect(reconnectEpoch) {
+        if (hasError) {
+            hasError = false
+            isLoaded = false
+            retryNonce++
+        }
+    }
 
     Box(modifier = modifier.background(resolvedBg)) {
         if (request != null && !hasError) {
-            AsyncImage(
-                model = request,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                onSuccess = { isLoaded = true },
-                onError = { hasError = true },
-                modifier = Modifier.fillMaxSize(),
-            )
+            key(retryNonce) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    onSuccess = { isLoaded = true },
+                    onError = { hasError = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             if (!isLoaded && showShimmerWhileLoading) {
                 SkeletonBox(
                     modifier = Modifier.fillMaxSize(),

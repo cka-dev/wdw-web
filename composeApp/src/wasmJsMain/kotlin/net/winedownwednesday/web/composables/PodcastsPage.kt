@@ -2,6 +2,7 @@ package net.winedownwednesday.web.composables
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +50,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +78,21 @@ private val YT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{11}$")
 private val YT_SHORT_PATTERN = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
 private val YT_PATH_PATTERN = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
 
+private data class PodcastSearchParams(
+    val query: String,
+    val onQueryChange: (String) -> Unit,
+)
+
+private data class PodcastPlayerParams(
+    val url: String,
+    val isObscured: Boolean,
+    val isPlaying: Boolean,
+    val onPlayingChange: (Boolean) -> Unit,
+)
+
+@JsFun("(iframe, obscured) => { try { if (!iframe) return; if (obscured) { if (iframe.contentWindow) { iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*'); } iframe.style.visibility = 'hidden'; iframe.style.pointerEvents = 'none'; } else { iframe.style.visibility = 'visible'; iframe.style.pointerEvents = 'auto'; } } catch (_) {} }")
+private external fun jsSetYoutubeObscured(iframe: HTMLIFrameElement, obscured: Boolean)
+
 @Composable
 fun PodcastsPage(
     sizeInfo: WindowSizeInfo,
@@ -92,14 +110,19 @@ fun PodcastsPage(
         sortedEpisodes?.filter { it.matchesQuery(searchQuery) }
     }
     val selectedEpisode = viewModel.selectedEpisode.collectAsStateWithLifecycle()
+    val playingEpisodeId by viewModel.playingEpisodeId.collectAsStateWithLifecycle()
     val pendingPodcastId by viewModel.pendingPodcastId.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
-    // Deep-link: auto-select episode by ID
-    LaunchedEffect(episodes, pendingPodcastId) {
+    // Deep-link: auto-select episode by ID; clear unmatched ID once loaded
+    LaunchedEffect(episodes, isLoading, pendingPodcastId) {
         val id = pendingPodcastId ?: return@LaunchedEffect
-        val match = episodes?.firstOrNull { it.id == id }
+        val eps = episodes
+        val match = eps?.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.setSelectedEpisode(match)
+            viewModel.clearPendingPodcastId()
+        } else if (!isLoading && eps != null) {
             viewModel.clearPendingPodcastId()
         }
     }
@@ -109,7 +132,7 @@ fun PodcastsPage(
         val ep = selectedEpisode.value
         if (ep != null) {
             kotlinx.browser.window.history.replaceState(
-                null?.toJsString(), "", "#podcasts?podcastId=${ep.id}"
+                kotlinx.browser.window.history.state, "", "#podcasts?podcastId=${ep.id}"
             )
         }
         onDispose {
@@ -118,16 +141,40 @@ fun PodcastsPage(
                 (cur == "#podcasts" || cur.startsWith("#podcasts?"))
             ) {
                 kotlinx.browser.window.history.replaceState(
-                    null?.toJsString(), "", "#podcasts"
+                    kotlinx.browser.window.history.state, "", "#podcasts"
                 )
             }
         }
     }
 
     val isTouchDevice = LocalIsTouchDevice.current
-    var isRefreshing by remember { mutableStateOf(false) }
+
+    // Hoisted scroll states & movable slots survive Medium <-> Expanded (840dp) transitions
+    val episodeListState = rememberWdwLazyListState()
+    val descriptionScrollState = rememberScrollState()
+    val sharedSearchBar = remember {
+        movableContentOf<PodcastSearchParams> { params ->
+            SearchBar(
+                label = "Search Uncorked Conversations episodes",
+                query = params.query,
+                onQueryChange = params.onQueryChange,
+            )
+        }
+    }
+    val sharedPlayer = remember {
+        movableContentOf<PodcastPlayerParams> { params ->
+            KmpYoutubeVideoPlayer(
+                url = params.url,
+                isObscured = params.isObscured,
+                isPlayingOverride = params.isPlaying,
+                onPlayingChange = params.onPlayingChange,
+            )
+        }
+    }
 
     val podcastContent: @Composable () -> Unit = {
+        val currentSelected = selectedEpisode.value
+        val isCurrentPlaying = currentSelected != null && playingEpisodeId == currentSelected.id
         if (sizeInfo.useCompactNav) {
             // Compact + Medium → stacked card list
             CompactPodcastsScreen(
@@ -135,12 +182,31 @@ fun PodcastsPage(
                 isLoading = isLoading,
                 lastError = lastError,
                 onRetry = { viewModel.refresh {} },
-                selectedEpisode = selectedEpisode.value,
+                selectedEpisode = currentSelected,
                 searchQuery = searchQuery,
                 onSelectedEpisodeChange = { viewModel.setSelectedEpisode(it) },
                 onDismissRequest = { viewModel.clearSelectedEpisode() },
                 onSearchQueryChange = { viewModel.setSearchQuery(it) },
                 isObscured = isObscured,
+                listState = episodeListState,
+                descriptionScrollState = descriptionScrollState,
+                searchBarSlot = {
+                    sharedSearchBar(
+                        PodcastSearchParams(searchQuery) { viewModel.setSearchQuery(it) }
+                    )
+                },
+                playerSlot = { ep ->
+                    sharedPlayer(
+                        PodcastPlayerParams(
+                            url = ep.videoUrl,
+                            isObscured = isObscured,
+                            isPlaying = isCurrentPlaying,
+                            onPlayingChange = { playing ->
+                                viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
+                            },
+                        )
+                    )
+                },
             )
         } else {
             // Expanded / Large / XLarge → side-by-side list + video detail
@@ -160,10 +226,28 @@ fun PodcastsPage(
                 lastError = lastError,
                 onRetry = { viewModel.refresh {} },
                 onEpisodeSelected = { viewModel.setSelectedEpisode(it) },
-                selectedEpisode = selectedEpisode.value,
+                selectedEpisode = currentSelected,
                 listWeight = listWeight,
                 detailWeight = detailWeight,
                 isObscured = isObscured,
+                listState = episodeListState,
+                searchBarSlot = {
+                    sharedSearchBar(
+                        PodcastSearchParams(searchQuery) { viewModel.setSearchQuery(it) }
+                    )
+                },
+                playerSlot = { ep ->
+                    sharedPlayer(
+                        PodcastPlayerParams(
+                            url = ep.videoUrl,
+                            isObscured = isObscured,
+                            isPlaying = isCurrentPlaying,
+                            onPlayingChange = { playing ->
+                                viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
+                            },
+                        )
+                    )
+                },
             )
         }
     }
@@ -172,8 +256,7 @@ fun PodcastsPage(
         WdwPullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
-                isRefreshing = true
-                viewModel.refresh { isRefreshing = false }
+                viewModel.refresh {}
             },
             modifier = Modifier.fillMaxSize()
         ) { podcastContent() }
@@ -197,6 +280,9 @@ fun LargeScreenPodcastPage(
     listWeight: Float = 1f,
     detailWeight: Float = 2f,
     isObscured: Boolean = false,
+    listState: LazyListState = rememberWdwLazyListState(),
+    searchBarSlot: (@Composable () -> Unit)? = null,
+    playerSlot: (@Composable (Episode) -> Unit)? = null,
 ){
     Row(
         modifier = Modifier
@@ -209,11 +295,15 @@ fun LargeScreenPodcastPage(
                 .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            SearchBar(
-                label = "Search Uncorked Conversations episodes",
-                query = searchQuery,
-                onQueryChange = onQueryChange
-            )
+            if (searchBarSlot != null) {
+                searchBarSlot()
+            } else {
+                SearchBar(
+                    label = "Search Uncorked Conversations episodes",
+                    query = searchQuery,
+                    onQueryChange = onQueryChange
+                )
+            }
 
             Card(
                 modifier = Modifier
@@ -229,7 +319,6 @@ fun LargeScreenPodcastPage(
                         .padding(16.dp)
                         .semantics { heading() }
                 )
-                val episodeListState = rememberWdwLazyListState()
                 Box(modifier = Modifier.fillMaxSize()) {
                     when {
                         isLoading && filteredEpisodes == null -> {
@@ -268,7 +357,7 @@ fun LargeScreenPodcastPage(
                         }
                         else -> {
                             LazyColumn(
-                                state          = episodeListState,
+                                state          = listState,
                                 cacheWindow    = WdwListCacheWindow,
                                 modifier       = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(bottom = 120.dp)
@@ -278,10 +367,10 @@ fun LargeScreenPodcastPage(
                                     key = { it.id },
                                     contentType = { "episode_item" },
                                 ) { episode ->
-                                    ScrollReveal(itemKey = "ep_desk_${episode.id}") {
+                                    ScrollReveal(itemKey = "ep_${episode.id}") {
                                         EpisodeListItem(
                                             episode = episode,
-                                            isSelected = selectedEpisode != null && episode == selectedEpisode,
+                                            isSelected = selectedEpisode != null && episode.id == selectedEpisode.id,
                                             onClick = { onEpisodeSelected(episode) }
                                         )
                                     }
@@ -289,7 +378,7 @@ fun LargeScreenPodcastPage(
                                 }
                             }
                             VerticalScrollbar(
-                                adapter  = rememberScrollbarAdapter(episodeListState),
+                                adapter  = rememberScrollbarAdapter(listState),
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
                                     .fillMaxHeight()
@@ -330,6 +419,7 @@ fun LargeScreenPodcastPage(
                     EpisodeVideoDetail(
                         episode = selectedEpisode,
                         isObscured = isObscured,
+                        playerSlot = playerSlot,
                     )
                 }
             }
@@ -409,14 +499,19 @@ fun EpisodeListItem(
 fun EpisodeVideoDetail(
     episode: Episode,
     isObscured: Boolean = false,
+    playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
     // Right panel is dedicated to the video on large screens.
     // Episode title / guest info are shown in the left list — no need to repeat them here.
     Box(modifier = Modifier.fillMaxSize()) {
-        KmpYoutubeVideoPlayer(
-            url = episode.videoUrl,
-            isObscured = isObscured,
-        )
+        if (playerSlot != null) {
+            playerSlot(episode)
+        } else {
+            KmpYoutubeVideoPlayer(
+                url = episode.videoUrl,
+                isObscured = isObscured,
+            )
+        }
     }
 }
 
@@ -426,18 +521,21 @@ fun EpisodeVideoDetail(
 fun KmpYoutubeVideoPlayer(
     url: String,
     isObscured: Boolean = false,
+    isPlayingOverride: Boolean? = null,
+    onPlayingChange: ((Boolean) -> Unit)? = null,
 ) {
     val videoId = remember(url) { extractYouTubeVideoId(url) }
-    var isPlaying by remember(videoId) { mutableStateOf(false) }
+    var localIsPlaying by remember(videoId) { mutableStateOf(false) }
+    val isPlaying = isPlayingOverride ?: localIsPlaying
     var isIframeReady by remember(videoId) { mutableStateOf(false) }
+    var iframeEl by remember(videoId) { mutableStateOf<HTMLIFrameElement?>(null) }
 
-    // Hide the native DOM iframe whenever a Compose modal/drawer opens above it
-    // so dialogs and drawers never render behind the HTML interop layer.
-    LaunchedEffect(isObscured) {
-        if (isObscured && isPlaying) {
-            isPlaying = false
-            isIframeReady = false
-        }
+    // Pause and hide the native DOM iframe via CSS whenever a Compose modal/drawer
+    // opens above it so overlays never render behind the HTML interop layer while
+    // preserving playback state and timestamp when the overlay closes.
+    LaunchedEffect(isObscured, iframeEl) {
+        val iframe = iframeEl ?: return@LaunchedEffect
+        jsSetYoutubeObscured(iframe, isObscured)
     }
 
     // 4s safety fallback to dismiss the loading spinner if iframe onload is blocked.
@@ -461,7 +559,7 @@ fun KmpYoutubeVideoPlayer(
     }
 
     val embedUrl = remember(videoId) {
-        "https://www.youtube-nocookie.com/embed/$videoId?autoplay=1&rel=0&modestbranding=1"
+        "https://www.youtube-nocookie.com/embed/$videoId?autoplay=1&rel=0&modestbranding=1&enablejsapi=1"
     }
 
     Box(
@@ -470,7 +568,7 @@ fun KmpYoutubeVideoPlayer(
             .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        // Keep thumbnail rendered behind the facade / loading iframe (no black flash)
+        // Keep thumbnail rendered behind the facade / loading / obscured iframe (no black flash)
         WdwAsyncImage(
             url = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
             contentDescription = when {
@@ -485,14 +583,18 @@ fun KmpYoutubeVideoPlayer(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (!isPlaying || isObscured) {
+        if (!isPlaying) {
             // Lightweight YouTube Thumbnail Facade — defers iframe + YouTube JS until click.
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(enabled = !isObscured) {
-                        isPlaying = true
+                        if (onPlayingChange != null) {
+                            onPlayingChange(true)
+                        } else {
+                            localIsPlaying = true
+                        }
                         isIframeReady = false
                     },
                 contentAlignment = Alignment.Center,
@@ -530,7 +632,7 @@ fun KmpYoutubeVideoPlayer(
                 }
             }
         } else {
-            if (!isIframeReady) {
+            if (!isIframeReady && !isObscured) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -560,18 +662,22 @@ fun KmpYoutubeVideoPlayer(
                         style.border = "none"
                         style.borderRadius = "8px"
                         style.backgroundColor = "transparent"
+                        jsSetYoutubeObscured(this, isObscured)
                         onload = {
                             isIframeReady = true
                         }
-                    }
+                    }.also { iframeEl = it }
                 },
                 update = { iframe ->
+                    iframeEl = iframe
                     if (iframe.src != embedUrl) {
                         isIframeReady = false
                         iframe.src = embedUrl
                     }
+                    jsSetYoutubeObscured(iframe, isObscured)
                 },
                 onRelease = { iframe ->
+                    if (iframeEl === iframe) iframeEl = null
                     iframe.onload = null
                     iframe.src = "about:blank"
                 },
@@ -625,19 +731,26 @@ fun CompactPodcastsScreen(
     onSearchQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     isObscured: Boolean = false,
+    listState: LazyListState = rememberWdwLazyListState(),
+    descriptionScrollState: ScrollState = rememberScrollState(),
+    searchBarSlot: (@Composable () -> Unit)? = null,
+    playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
 
     Column(
         modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
     ) {
 
-        SearchBar(
-            label = "Search Uncorked Conversations episodes",
-            query = searchQuery,
-            onQueryChange = onSearchQueryChange
-        )
+        if (searchBarSlot != null) {
+            searchBarSlot()
+        } else {
+            SearchBar(
+                label = "Search Uncorked Conversations episodes",
+                query = searchQuery,
+                onQueryChange = onSearchQueryChange
+            )
+        }
 
-        val compactListState = rememberWdwLazyListState()
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -679,7 +792,7 @@ fun CompactPodcastsScreen(
                 }
                 else -> {
                     LazyColumn(
-                        state = compactListState,
+                        state = listState,
                         cacheWindow = WdwListCacheWindow,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 120.dp)
@@ -689,7 +802,7 @@ fun CompactPodcastsScreen(
                             key = { _, ep -> ep.id },
                             contentType = { _, _ -> "episode_card" },
                         ) { index, episode ->
-                            GridItemReveal(index = index, itemKey = "ep_mob_${episode.id}") {
+                            GridItemReveal(index = index, itemKey = "ep_${episode.id}") {
                                 EpisodeCard(
                                     episode = episode,
                                     onClick = { onSelectedEpisodeChange(episode) }
@@ -699,7 +812,7 @@ fun CompactPodcastsScreen(
                     }
 
                     VerticalScrollbar(
-                        adapter  = rememberScrollbarAdapter(compactListState),
+                        adapter  = rememberScrollbarAdapter(listState),
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .fillMaxHeight()
@@ -714,6 +827,8 @@ fun CompactPodcastsScreen(
                     episode = selectedEpisode,
                     onDismissRequest = { onDismissRequest() },
                     isObscured = isObscured,
+                    descriptionScrollState = descriptionScrollState,
+                    playerSlot = playerSlot,
                 )
             }
         }
@@ -784,6 +899,8 @@ fun EpisodeVideoPopup(
     episode: Episode,
     onDismissRequest: () -> Unit,
     isObscured: Boolean = false,
+    descriptionScrollState: ScrollState = rememberScrollState(),
+    playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
     BoxWithConstraints(
         modifier = Modifier
@@ -813,6 +930,8 @@ fun EpisodeVideoPopup(
                 episode = episode,
                 onCloseClick = onDismissRequest,
                 isObscured = isObscured,
+                descriptionScrollState = descriptionScrollState,
+                playerSlot = playerSlot,
             )
         }
     }
@@ -823,6 +942,8 @@ fun EpisodeVideoContent(
     episode: Episode,
     onCloseClick: () -> Unit,
     isObscured: Boolean = false,
+    descriptionScrollState: ScrollState = rememberScrollState(),
+    playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
     // Keep the header and 16:9 YouTube player pinned inside the popup while
     // scrolling ONLY the description below so the DOM iframe can never scroll
@@ -871,10 +992,14 @@ fun EpisodeVideoContent(
                         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        KmpYoutubeVideoPlayer(
-                            url = episode.videoUrl,
-                            isObscured = isObscured,
-                        )
+                        if (playerSlot != null) {
+                            playerSlot(episode)
+                        } else {
+                            KmpYoutubeVideoPlayer(
+                                url = episode.videoUrl,
+                                isObscured = isObscured,
+                            )
+                        }
                     }
                 }
             }
@@ -885,7 +1010,7 @@ fun EpisodeVideoContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(descriptionScrollState)
             ) {
                 Text(
                     text = episode.description,

@@ -20,10 +20,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,12 +55,10 @@ internal const val PRIVACY_POLICY_URL =
 //  Slim desktop / tablet footer  — single-row layout
 // ──────────────────────────────────────────────────────────
 @Composable
-fun Footer(modifier: Modifier = Modifier) {
-    var showContactForm by remember { mutableStateOf(false) }
-    if (showContactForm) {
-        ContactFormDialog(onDismiss = { showContactForm = false })
-    }
-
+fun Footer(
+    modifier: Modifier = Modifier,
+    onContactClick: () -> Unit = {},
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -123,7 +118,7 @@ fun Footer(modifier: Modifier = Modifier) {
                         tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
                             .size(24.dp)
-                            .clickable { showContactForm = true }
+                            .clickable { onContactClick() }
                     )
                     Icon(
                         imageVector = androidx.compose.material.icons.Icons.Default.Phone,
@@ -207,11 +202,10 @@ private fun FooterLabel(text: String) {
 //  Slim compact footer — above bottom nav bar on mobile
 // ──────────────────────────────────────────────────────────
 @Composable
-fun CompactFooter(modifier: Modifier = Modifier) {
-    var showContactForm by remember { mutableStateOf(false) }
-    if (showContactForm) {
-        ContactFormDialog(onDismiss = { showContactForm = false })
-    }
+fun CompactFooter(
+    modifier: Modifier = Modifier,
+    onContactClick: () -> Unit = {},
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -258,7 +252,7 @@ fun CompactFooter(modifier: Modifier = Modifier) {
                     tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .size(20.dp)
-                        .clickable { showContactForm = true }
+                        .clickable { onContactClick() }
                 )
             }
 

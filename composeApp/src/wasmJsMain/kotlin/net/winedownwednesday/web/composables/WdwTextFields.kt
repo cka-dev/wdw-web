@@ -20,11 +20,14 @@ import androidx.compose.material3.TextFieldLabelScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -34,6 +37,70 @@ import net.winedownwednesday.web.NON_DIGIT_REGEX
 import net.winedownwednesday.web.NanpInputTransformation
 import net.winedownwednesday.web.NanpOutputTransformation
 import net.winedownwednesday.web.ui.icons.WdwIcons
+
+/**
+ * Synchronizes a state-based [TextFieldState] with hoisted `externalValue` /
+ * `onValueChange` without clobbering faster subsequent keystrokes or jumping
+ * the cursor on lagging state echoes.
+ */
+@Composable
+internal fun SyncExternalTextFieldState(
+    state: TextFieldState,
+    externalValue: String,
+    onValueChange: (String) -> Unit,
+    normalizeExternal: (String) -> String = { it },
+) {
+    val normalizedExternal = normalizeExternal(externalValue)
+    val latestExternal by rememberUpdatedState(normalizedExternal)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val pendingEmitted = remember(state) { ArrayDeque<String>() }
+    var pendingVersion by remember(state) { mutableIntStateOf(0) }
+
+    LaunchedEffect(normalizedExternal) {
+        val echoIdx = pendingEmitted.indexOf(normalizedExternal)
+        if (echoIdx >= 0) {
+            repeat(echoIdx + 1) { pendingEmitted.removeFirst() }
+        } else {
+            pendingEmitted.clear()
+            if (state.text.toString() != normalizedExternal) {
+                state.setTextAndPlaceCursorAtEnd(normalizedExternal)
+            }
+        }
+    }
+
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }
+            .distinctUntilChanged()
+            .collect { current ->
+                val lastKnown = pendingEmitted.lastOrNull() ?: latestExternal
+                if (current != lastKnown) {
+                    if (pendingEmitted.size >= 32) {
+                        pendingEmitted.removeFirst()
+                    }
+                    pendingEmitted.addLast(current)
+                    pendingVersion += 1
+                    latestOnValueChange(current)
+                }
+            }
+    }
+
+    // Clear stale coalesced entries once a frame settles back at normalizedExternal
+    // (e.g. rapid "" -> "a" -> "" where StateFlow conflates "a") so a future
+    // programmatic set to "a" is never misclassified as a lagging echo.
+    LaunchedEffect(pendingVersion, normalizedExternal) {
+        if (pendingEmitted.isNotEmpty() &&
+            state.text.toString() == normalizedExternal &&
+            pendingEmitted.lastOrNull() == normalizedExternal
+        ) {
+            withFrameNanos { }
+            if (state.text.toString() == latestExternal &&
+                pendingEmitted.lastOrNull() == latestExternal
+            ) {
+                pendingEmitted.clear()
+            }
+        }
+    }
+}
 
 /**
  * State-based Material 3 [OutlinedSecureTextField] with built-in show/hide
@@ -51,7 +118,7 @@ fun WdwSecurePasswordField(
     onKeyboardAction: KeyboardActionHandler? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
-    var passwordVisible by remember { mutableStateOf(false) }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
     OutlinedSecureTextField(
         state = state,
@@ -113,27 +180,13 @@ fun WdwPhoneOutlinedTextField(
         phone.replace(NON_DIGIT_REGEX, "").take(10)
     }
     val state = rememberTextFieldState(initialText = sanitizedInitial)
-    val latestPhone by rememberUpdatedState(phone)
-    val latestOnPhoneChange by rememberUpdatedState(onPhoneChange)
 
-    // Sync external updates (e.g. profile load or reset) into TextFieldState
-    LaunchedEffect(phone) {
-        val externalDigits = phone.replace(NON_DIGIT_REGEX, "").take(10)
-        if (state.text.toString() != externalDigits) {
-            state.setTextAndPlaceCursorAtEnd(externalDigits)
-        }
-    }
-
-    // Emit user edits back to caller
-    LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }
-            .distinctUntilChanged()
-            .collect { digits ->
-                if (digits != latestPhone) {
-                    latestOnPhoneChange(digits)
-                }
-            }
-    }
+    SyncExternalTextFieldState(
+        state = state,
+        externalValue = phone,
+        onValueChange = onPhoneChange,
+        normalizeExternal = { it.replace(NON_DIGIT_REGEX, "").take(10) },
+    )
 
     OutlinedTextField(
         state = state,
@@ -175,24 +228,11 @@ fun WdwOutlinedTextField(
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
     val state = rememberTextFieldState(initialText = value)
-    val latestValue by rememberUpdatedState(value)
-    val latestOnValueChange by rememberUpdatedState(onValueChange)
-
-    LaunchedEffect(value) {
-        if (state.text.toString() != value) {
-            state.setTextAndPlaceCursorAtEnd(value)
-        }
-    }
-
-    LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }
-            .distinctUntilChanged()
-            .collect { current ->
-                if (current != latestValue) {
-                    latestOnValueChange(current)
-                }
-            }
-    }
+    SyncExternalTextFieldState(
+        state = state,
+        externalValue = value,
+        onValueChange = onValueChange,
+    )
 
     OutlinedTextField(
         state = state,

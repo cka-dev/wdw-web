@@ -80,9 +80,6 @@ class AppRepository (
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val _profileData = MutableStateFlow<UserProfileData?>(null)
-    val profileData: StateFlow<UserProfileData?> = _profileData.asStateFlow()
-
     private val _initialLoadComplete = MutableStateFlow(false)
     val initialLoadComplete: StateFlow<Boolean> = _initialLoadComplete.asStateFlow()
 
@@ -126,6 +123,8 @@ class AppRepository (
 
     private var blockedUsersFetchedAtMs: Long = 0L
     private var inFlightBlockedUsers: CompletableDeferred<List<String>>? = null
+    private var inFlightBlockedUsersForced: Boolean = false
+    private var blockedUsersFetchSeq: Long = 0L
     private var sessionGeneration: Long = 0L
 
     fun clearFcmRegistration() {
@@ -137,11 +136,13 @@ class AppRepository (
      * Clears the cached blocked-user list and its loading/error state.
      */
     fun clearBlockedUsersCache() {
+        blockedUsersFetchSeq++
         applyBlockedUsersState(clearBlockedUsersState())
         _isLoadingBlockedUsers.value = false
         blockedUsersFetchedAtMs = 0L
         inFlightBlockedUsers?.complete(emptyList())
         inFlightBlockedUsers = null
+        inFlightBlockedUsersForced = false
     }
 
     private fun currentBlockedUsersState(): BlockedUsersState = BlockedUsersState(
@@ -241,70 +242,88 @@ class AppRepository (
         }
         val deferred = CompletableDeferred<Unit>()
         inFlightRefresh = deferred
-        _isRefreshing.value = true
-        try {
-            if (!NetworkMonitor.isOnline.value) {
-                if (!_hasLoadedInitialData.value) {
-                    _lastError.value =
-                        "You're offline. Connect to the internet to load Wine Down Wednesday."
-                }
-                return
-            }
-
-            // Primary: single batch call with conditional ETag support
-            val conditionalEtag = if (_hasLoadedInitialData.value) cachedInitialDataEtag else null
-            when (val result = remoteDataSource.fetchInitialDataConditional(
-                ifNoneMatch = conditionalEtag,
-            )) {
-                is InitialDataFetchResult.Fresh -> {
-                    applyInitialData(result.data)
-                    cachedInitialDataEtag = result.etag
-                    _isShowingCachedData.value = false
-                    _lastError.value = null
-                    _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
-                    LocalCacheStore.saveInitialData(result.rawJson, result.etag)
-                }
-                is InitialDataFetchResult.NotModified -> {
+        repositoryScope.launch {
+            _isRefreshing.value = true
+            var completedNormally = false
+            try {
+                if (!NetworkMonitor.isOnline.value) {
                     if (!_hasLoadedInitialData.value) {
-                        // Guard against orphaned ETag / 304 blank-app loop: clear ETag + cache
-                        // and refetch unconditionally.
-                        cachedInitialDataEtag = null
-                        LocalCacheStore.removeKey(LocalCacheStore.KEY_INITIAL_DATA)
-                        when (val retry = remoteDataSource.fetchInitialDataConditional(
-                            ifNoneMatch = null,
-                        )) {
-                            is InitialDataFetchResult.Fresh -> {
-                                applyInitialData(retry.data)
-                                cachedInitialDataEtag = retry.etag
-                                _isShowingCachedData.value = false
-                                _lastError.value = null
-                                _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
-                                LocalCacheStore.saveInitialData(retry.rawJson, retry.etag)
-                            }
-                            else -> fallbackToIndividualEndpoints()
-                        }
-                    } else {
-                        cachedInitialDataEtag = result.etag ?: cachedInitialDataEtag
+                        _lastError.value =
+                            "You're offline. Connect to the internet to load Wine Down Wednesday."
+                    }
+                    completedNormally = true
+                    return@launch
+                }
+
+                // Primary: single batch call with conditional ETag support
+                val conditionalEtag = if (_hasLoadedInitialData.value) cachedInitialDataEtag else null
+                when (val result = remoteDataSource.fetchInitialDataConditional(
+                    ifNoneMatch = conditionalEtag,
+                )) {
+                    is InitialDataFetchResult.Fresh -> {
+                        applyInitialData(result.data)
+                        cachedInitialDataEtag = result.etag
                         _isShowingCachedData.value = false
                         _lastError.value = null
                         _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
-                        LocalCacheStore.touchInitialDataTimestamp(cachedInitialDataEtag)
+                        LocalCacheStore.saveInitialData(result.rawJson, result.etag)
+                    }
+                    is InitialDataFetchResult.NotModified -> {
+                        if (!_hasLoadedInitialData.value) {
+                            // Guard against orphaned ETag / 304 blank-app loop: clear ETag + cache
+                            // and refetch unconditionally.
+                            cachedInitialDataEtag = null
+                            LocalCacheStore.removeKey(LocalCacheStore.KEY_INITIAL_DATA)
+                            when (val retry = remoteDataSource.fetchInitialDataConditional(
+                                ifNoneMatch = null,
+                            )) {
+                                is InitialDataFetchResult.Fresh -> {
+                                    applyInitialData(retry.data)
+                                    cachedInitialDataEtag = retry.etag
+                                    _isShowingCachedData.value = false
+                                    _lastError.value = null
+                                    _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
+                                    LocalCacheStore.saveInitialData(retry.rawJson, retry.etag)
+                                }
+                                else -> fallbackToIndividualEndpoints()
+                            }
+                        } else {
+                            cachedInitialDataEtag = result.etag ?: cachedInitialDataEtag
+                            _isShowingCachedData.value = false
+                            _lastError.value = null
+                            _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
+                            LocalCacheStore.touchInitialDataTimestamp(cachedInitialDataEtag)
+                        }
+                    }
+                    is InitialDataFetchResult.Failed -> {
+                        fallbackToIndividualEndpoints()
                     }
                 }
-                is InitialDataFetchResult.Failed -> {
-                    fallbackToIndividualEndpoints()
+                completedNormally = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (!_hasLoadedInitialData.value) {
+                    _lastError.value =
+                        "Unable to load content right now. Check your connection and retry."
+                }
+                completedNormally = true
+            } finally {
+                if (completedNormally) {
+                    _initialLoadComplete.value = true
+                }
+                _isRefreshing.value = false
+                if (inFlightRefresh === deferred) {
+                    inFlightRefresh = null
+                }
+                deferred.complete(Unit)
+                if (pendingReconnectRefresh) {
+                    pendingReconnectRefresh = false
+                    repositoryScope.launch { refreshAll() }
                 }
             }
-        } finally {
-            _initialLoadComplete.value = true
-            _isRefreshing.value = false
-            inFlightRefresh = null
-            deferred.complete(Unit)
-            if (pendingReconnectRefresh) {
-                pendingReconnectRefresh = false
-                repositoryScope.launch { refreshAll() }
-            }
         }
+        deferred.await()
     }
 
     private suspend fun fallbackToIndividualEndpoints() {
@@ -346,7 +365,9 @@ class AppRepository (
                 _members.value = remoteMemberList
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -358,7 +379,9 @@ class AppRepository (
                 _events.value = remoteEventList
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -370,7 +393,9 @@ class AppRepository (
                 _blogPosts.value = remoteBlogPostsResponse.posts
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -382,7 +407,9 @@ class AppRepository (
                 _episodes.value = remoteEpisodeList
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -394,7 +421,9 @@ class AppRepository (
                 _aboutItems.value = remoteAboutItemList
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -406,7 +435,9 @@ class AppRepository (
                 _wineList.value = remoteWineList
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -418,7 +449,9 @@ class AppRepository (
                 _memberSpotlight.value = members
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -430,7 +463,9 @@ class AppRepository (
                 _featuredWinesResponse.value = featuredWines
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             false
         }
     }
@@ -517,6 +552,7 @@ class AppRepository (
     }
 
     suspend fun registerFcmInstanceId(request: FcmInstanceRegistrationRequest): Boolean {
+        val gen = sessionGeneration
         val key = "${request.email.trim().lowercase()}:${request.instanceId}"
         if (registeredFcmKey == key || inFlightFcmKey == key) {
             return true
@@ -524,7 +560,7 @@ class AppRepository (
         inFlightFcmKey = key
         return try {
             val ok = remoteDataSource.registerFcmInstanceId(request)
-            if (ok) {
+            if (ok && gen == sessionGeneration) {
                 registeredFcmKey = key
             }
             ok
@@ -651,73 +687,79 @@ class AppRepository (
             return emptyList()
         }
         inFlightBlockedUsers?.let { existing ->
-            return existing.await()
+            if (!forceRefresh || inFlightBlockedUsersForced) {
+                return existing.await()
+            }
         }
         val deferred = CompletableDeferred<List<String>>()
+        val seq = ++blockedUsersFetchSeq
         inFlightBlockedUsers = deferred
-        _isLoadingBlockedUsers.value = true
-        _blockedUsersError.value = null
-        return try {
-            when (val result = remoteDataSource.getBlockedUsers()) {
-                is ApiResult.Success -> {
-                    val fresh = result.data
+        inFlightBlockedUsersForced = forceRefresh
+        repositoryScope.launch {
+            _isLoadingBlockedUsers.value = true
+            _blockedUsersError.value = null
+            try {
+                when (val result = remoteDataSource.getBlockedUsers()) {
+                    is ApiResult.Success -> {
+                        val fresh = result.data
+                        if (gen == sessionGeneration && seq == blockedUsersFetchSeq) {
+                            val next = reduceBlockedUsersFetch(
+                                current = currentBlockedUsersState(),
+                                result = result,
+                                isOnline = NetworkMonitor.isOnline.value,
+                            )
+                            applyBlockedUsersState(next)
+                            blockedUsersFetchedAtMs = Clock.System.now().toEpochMilliseconds()
+                            deferred.complete(fresh)
+                        } else {
+                            deferred.complete(
+                                if (gen == sessionGeneration) _blockedUsers.value ?: fresh else emptyList()
+                            )
+                        }
+                    }
+                    is ApiResult.Error -> {
+                        // Never poison cache on transient/offline errors; surface error state
+                        val fallback = if (gen == sessionGeneration && seq == blockedUsersFetchSeq) {
+                            val next = reduceBlockedUsersFetch(
+                                current = currentBlockedUsersState(),
+                                result = result,
+                                isOnline = NetworkMonitor.isOnline.value,
+                            )
+                            applyBlockedUsersState(next)
+                            next.users ?: emptyList()
+                        } else {
+                            if (gen == sessionGeneration) _blockedUsers.value ?: emptyList() else emptyList()
+                        }
+                        deferred.complete(fallback)
+                    }
+                }
+            } catch (e: CancellationException) {
+                deferred.cancel(e)
+                throw e
+            } catch (t: Throwable) {
+                val fallback = if (gen == sessionGeneration && seq == blockedUsersFetchSeq) {
+                    val next = reduceBlockedUsersFetch(
+                        current = currentBlockedUsersState(),
+                        result = ApiResult.Error(t.message ?: ""),
+                        isOnline = NetworkMonitor.isOnline.value,
+                    )
+                    applyBlockedUsersState(next)
+                    next.users ?: emptyList()
+                } else {
+                    if (gen == sessionGeneration) _blockedUsers.value ?: emptyList() else emptyList()
+                }
+                deferred.complete(fallback)
+            } finally {
+                if (inFlightBlockedUsers === deferred) {
+                    inFlightBlockedUsers = null
+                    inFlightBlockedUsersForced = false
                     if (gen == sessionGeneration) {
-                        val next = reduceBlockedUsersFetch(
-                            current = currentBlockedUsersState(),
-                            result = result,
-                            isOnline = NetworkMonitor.isOnline.value,
-                        )
-                        applyBlockedUsersState(next)
-                        blockedUsersFetchedAtMs = Clock.System.now().toEpochMilliseconds()
-                        deferred.complete(fresh)
-                        fresh
-                    } else {
-                        deferred.complete(emptyList())
-                        emptyList()
+                        _isLoadingBlockedUsers.value = false
                     }
-                }
-                is ApiResult.Error -> {
-                    // Never poison cache on transient/offline errors; surface error state
-                    val fallback = if (gen == sessionGeneration) {
-                        val next = reduceBlockedUsersFetch(
-                            current = currentBlockedUsersState(),
-                            result = result,
-                            isOnline = NetworkMonitor.isOnline.value,
-                        )
-                        applyBlockedUsersState(next)
-                        next.users ?: emptyList()
-                    } else {
-                        emptyList()
-                    }
-                    deferred.complete(fallback)
-                    fallback
-                }
-            }
-        } catch (e: CancellationException) {
-            deferred.cancel(e)
-            throw e
-        } catch (e: Exception) {
-            val fallback = if (gen == sessionGeneration) {
-                val next = reduceBlockedUsersFetch(
-                    current = currentBlockedUsersState(),
-                    result = ApiResult.Error(e.message ?: ""),
-                    isOnline = NetworkMonitor.isOnline.value,
-                )
-                applyBlockedUsersState(next)
-                next.users ?: emptyList()
-            } else {
-                emptyList()
-            }
-            deferred.complete(fallback)
-            fallback
-        } finally {
-            if (inFlightBlockedUsers === deferred) {
-                inFlightBlockedUsers = null
-                if (gen == sessionGeneration) {
-                    _isLoadingBlockedUsers.value = false
                 }
             }
         }
+        return deferred.await()
     }
 
     suspend fun deleteAccount(confirmPhrase: String): Boolean {

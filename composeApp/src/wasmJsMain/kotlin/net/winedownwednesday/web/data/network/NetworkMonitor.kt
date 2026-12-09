@@ -38,6 +38,9 @@ object NetworkMonitor {
     private val _isOnline = MutableStateFlow(jsIsNavigatorOnline())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val _reconnectEpoch = MutableStateFlow(0)
+    val reconnectEpoch: StateFlow<Int> = _reconnectEpoch.asStateFlow()
+
     private val reconnectCallbacks = mutableListOf<() -> Unit>()
     private val resumeCallbacks = mutableListOf<() -> Unit>()
     private var started = false
@@ -56,6 +59,7 @@ object NetworkMonitor {
                 val wasOffline = !_isOnline.value
                 _isOnline.value = true
                 if (wasOffline) {
+                    _reconnectEpoch.value += 1
                     reconnectCallbacks.toList().forEach { cb ->
                         try { cb() } catch (_: Exception) { }
                     }
@@ -70,6 +74,7 @@ object NetworkMonitor {
                 _isOnline.value = isNowOnline
                 if (isNowOnline) {
                     if (shouldFireReconnectOnVisible(wasOnline = wasOnline, isNowOnline = true)) {
+                        _reconnectEpoch.value += 1
                         reconnectCallbacks.toList().forEach { cb ->
                             try { cb() } catch (_: Exception) { }
                         }
@@ -82,11 +87,13 @@ object NetworkMonitor {
         )
     }
 
-    fun onReconnect(callback: () -> Unit) {
+    fun onReconnect(callback: () -> Unit): () -> Unit {
         reconnectCallbacks.add(callback)
+        return { reconnectCallbacks.remove(callback) }
     }
 
-    fun onTabVisible(callback: () -> Unit) {
+    fun onTabVisible(callback: () -> Unit): () -> Unit {
         resumeCallbacks.add(callback)
+        return { resumeCallbacks.remove(callback) }
     }
 }

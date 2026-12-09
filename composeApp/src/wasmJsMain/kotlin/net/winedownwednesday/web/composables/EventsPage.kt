@@ -73,16 +73,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -143,6 +148,23 @@ private val EVENTS_WHITESPACE_REGEX = Regex("\\s+")
 private val EVENTS_NON_DIGIT_REGEX = Regex("[^0-9]")
 private val EVENTS_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
+@JsFun("(video, sec) => { try { if (!video || !(sec > 0)) return; const apply = () => { if (!isFinite(video.duration) || sec < video.duration) video.currentTime = sec; }; if (video.readyState >= 1) apply(); else video.addEventListener('loadedmetadata', apply, { once: true }); } catch (_) {} }")
+private external fun jsRestoreVideoTime(video: HTMLVideoElement, sec: Double)
+
+private data class RsvpFieldParams(
+    val value: String,
+    val error: String,
+    val onValueChange: (String) -> Unit,
+    val modifier: Modifier,
+)
+
+private data class RsvpGuestsParams(
+    val guestsCount: Int,
+    val guestsCountText: String,
+    val guestsError: String,
+    val onGuestsCountChange: (String) -> Unit,
+)
+
 @Composable
 fun EventsPage(
     sizeInfo: WindowSizeInfo,
@@ -161,17 +183,29 @@ fun EventsPage(
     val showUpcoming by viewModel.showUpcoming.collectAsStateWithLifecycle()
 
     val selectedEvent by viewModel.selectedEvent.collectAsStateWithLifecycle()
+    val galleryOpen by viewModel.galleryOpen.collectAsStateWithLifecycle()
+    val galleryPageIndex by viewModel.galleryPageIndex.collectAsStateWithLifecycle()
+    val showDetailQrDialog by viewModel.showDetailQrDialog.collectAsStateWithLifecycle()
+    val eventForRsvp by viewModel.eventForRsvp.collectAsStateWithLifecycle()
+    val isSubmittingRsvp by viewModel.isSubmittingRsvp.collectAsStateWithLifecycle()
+    val eventForCancelRsvp by viewModel.eventForCancelRsvp.collectAsStateWithLifecycle()
+    val cancellingEventIds by viewModel.cancellingEventIds.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
+
     val userProfileData by authPageViewModel.profileData.collectAsStateWithLifecycle()
     val isFetchingProfile by authPageViewModel.isFetchingProfile.collectAsStateWithLifecycle()
     val profileFetchFailed by authPageViewModel.profileFetchFailed.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
     val isUserAuthenticated = uiState is LoginUIState.Authenticated
-    val pageScope = rememberCoroutineScope()
 
-    var eventForRsvp by remember { mutableStateOf<Event?>(null) }
-    var isSubmittingRsvp by remember { mutableStateOf(false) }
-    var rsvpSuccessToast by remember { mutableStateOf<String?>(null) }
-    var rsvpErrorToast by remember { mutableStateOf<String?>(null) }
+    // Dismiss auth-gated RSVP/cancel modals immediately on sign-out
+    LaunchedEffect(isUserAuthenticated) {
+        if (!isUserAuthenticated) {
+            viewModel.setEventForRsvp(null)
+            viewModel.setEventForCancelRsvp(null)
+        }
+    }
 
     val attemptOpenRsvp: (Event) -> Unit = { targetEvent ->
         if (!isSubmittingRsvp) {
@@ -208,14 +242,16 @@ fun EventsPage(
                     )
                 }
                 else -> {
-                    eventForRsvp = targetEvent
+                    viewModel.setEventForRsvp(targetEvent)
                 }
             }
         }
     }
 
-    // Auto-select an event by name when navigated from a Vino card
-    androidx.compose.runtime.LaunchedEffect(upcomingEvents, pastEvents, pendingEventName) {
+    // Auto-select an event by name when navigated from a Vino card; clear if unmatched once loaded
+    androidx.compose.runtime.LaunchedEffect(
+        upcomingEvents, pastEvents, isLoadingEvents, pendingEventName
+    ) {
         val name = pendingEventName ?: return@LaunchedEffect
         val allEventsFlat = (upcomingEvents ?: emptyList()) + (pastEvents ?: emptyList())
         val match = allEventsFlat.firstOrNull { it.name.equals(name, ignoreCase = true) }
@@ -224,11 +260,15 @@ fun EventsPage(
             viewModel.setShowUpcoming((upcomingEvents ?: emptyList()).contains(match))
             viewModel.setSelectedEvent(match)
             viewModel.clearPendingEventName()
+        } else if (!isLoadingEvents && upcomingEvents != null && pastEvents != null) {
+            viewModel.clearPendingEventName()
         }
     }
 
-    // Auto-select an event by ID when navigated from a shared deep link
-    androidx.compose.runtime.LaunchedEffect(upcomingEvents, pastEvents, pendingEventId) {
+    // Auto-select an event by ID when navigated from a shared deep link; clear if unmatched once loaded
+    androidx.compose.runtime.LaunchedEffect(
+        upcomingEvents, pastEvents, isLoadingEvents, pendingEventId
+    ) {
         val id = pendingEventId ?: return@LaunchedEffect
         val allEventsFlat = (upcomingEvents ?: emptyList()) + (pastEvents ?: emptyList())
         val match = allEventsFlat.firstOrNull { it.id == id }
@@ -236,11 +276,15 @@ fun EventsPage(
             viewModel.setShowUpcoming((upcomingEvents ?: emptyList()).contains(match))
             viewModel.setSelectedEvent(match)
             viewModel.clearPendingEventId()
+        } else if (!isLoadingEvents && upcomingEvents != null && pastEvents != null) {
+            viewModel.clearPendingEventId()
         }
     }
 
     val isTouchDevice = LocalIsTouchDevice.current
-    var isRefreshing by remember { mutableStateOf(false) }
+    // Independent scroll states for Upcoming vs Past Events tabs
+    val upcomingGridState = rememberWdwLazyGridState()
+    val pastGridState = rememberWdwLazyGridState()
 
     val eventsContent: @Composable () -> Unit = {
     Column(
@@ -282,7 +326,7 @@ fun EventsPage(
             WidthClass.Large    -> 380.dp
             WidthClass.XLarge   -> 420.dp
         }
-        val gridState = rememberWdwLazyGridState()
+        val activeGridState = if (showUpcoming) upcomingGridState else pastGridState
         Box(modifier = Modifier.fillMaxSize()) {
             if (isLoadingEvents && eventsToDisplay.isNullOrEmpty()) {
                 ShimmerHost {
@@ -340,26 +384,24 @@ fun EventsPage(
                     }
                 }
             } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = colMinSize),
-                state = gridState,
-                contentPadding = PaddingValues(
-                    start = 16.dp, end = 16.dp,
-                    top = 16.dp, bottom = 120.dp
-                ),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-            ) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = colMinSize),
+                    state = activeGridState,
+                    contentPadding = PaddingValues(
+                        start = 16.dp, end = 16.dp,
+                        top = 16.dp, bottom = 120.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                ) {
                     itemsIndexed(
                         items = eventsToDisplay,
                         key = { _, event -> event.id },
                         contentType = { _, _ -> "event_card" },
                     ) { index, event ->
-                        val userHasRsvped = remember(userProfileData, event.id) {
-                            authPageViewModel.hasUserRsvped(event.id)
-                        }
+                        val userHasRsvped = userProfileData?.eventRsvps?.containsKey(event.id) == true
                         GridItemReveal(
                             index = index,
                             animationKey = showUpcoming,
@@ -370,28 +412,29 @@ fun EventsPage(
                                 onEventSelectedChange = {
                                     viewModel.setSelectedEvent(it)
                                 },
-                                viewModel = viewModel,
-                                authPageViewModel = authPageViewModel,
                                 showUpcoming = showUpcoming,
                                 userHasRsvped = userHasRsvped,
-                                userEmail = userProfileData?.email,
+                                isCancelling = cancellingEventIds.contains(event.id),
                                 isSelected = selectedEvent?.id == event.id,
                                 onRsvpClick = {
                                     attemptOpenRsvp(event)
+                                },
+                                onCancelRsvpClick = {
+                                    viewModel.setEventForCancelRsvp(event)
                                 },
                             )
                         }
                     }
                 }
+                VerticalScrollbar(
+                    adapter  = rememberScrollbarAdapter(activeGridState),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .padding(end = 4.dp),
+                    style = wdwScrollbarStyle()
+                )
             }
-            VerticalScrollbar(
-                adapter  = rememberScrollbarAdapter(gridState),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .padding(end = 4.dp),
-                style = wdwScrollbarStyle()
-            )
         }
     }
     }
@@ -401,8 +444,7 @@ fun EventsPage(
             WdwPullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = {
-                    isRefreshing = true
-                    viewModel.refresh { isRefreshing = false }
+                    viewModel.refresh {}
                 },
                 modifier = Modifier.fillMaxSize()
             ) { eventsContent() }
@@ -411,8 +453,10 @@ fun EventsPage(
         }
 
         var lastSelectedEvent by remember { mutableStateOf<Event?>(null) }
-        if (selectedEvent != null) {
-            lastSelectedEvent = selectedEvent
+        SideEffect {
+            if (selectedEvent != null) {
+                lastSelectedEvent = selectedEvent
+            }
         }
         AnimatedVisibility(
             visible = selectedEvent != null,
@@ -423,22 +467,138 @@ fun EventsPage(
             val event = selectedEvent ?: lastSelectedEvent
             if (event != null) {
                 val isDetailVisible = selectedEvent != null
-                if (sizeInfo.useCompactNav) {
-                    CompactScreenEventDetailPopup(
-                        event = event,
-                        isDetailVisible = isDetailVisible,
-                        onDismissRequest = { viewModel.setSelectedEvent(null) },
-                        onRsvpClick = { attemptOpenRsvp(event) },
-                        userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
+                val detailHasRsvped = userProfileData?.eventRsvps?.containsKey(event.id) == true
+                EventDetailPopup(
+                    event = event,
+                    isCompactScreen = sizeInfo.useCompactNav,
+                    isDetailVisible = isDetailVisible,
+                    onDismissRequest = { viewModel.setSelectedEvent(null) },
+                    onRsvpClick = { attemptOpenRsvp(event) },
+                    userHasRsvped = detailHasRsvped,
+                    galleryOpen = galleryOpen,
+                    galleryPageIndex = galleryPageIndex,
+                    onOpenGallery = { idx -> viewModel.openGallery(idx) },
+                    onGalleryPageChange = { idx -> viewModel.setGalleryPageIndex(idx) },
+                    onCloseGallery = { viewModel.closeGallery() },
+                    showQrDialog = showDetailQrDialog,
+                    onShowQrDialogChange = { viewModel.setShowDetailQrDialog(it) },
+                )
+            }
+        }
+    }
+
+    // Hoisted Cancel RSVP confirmation dialog so optimistic updates, scrolls, or tab switches
+    // never dismiss the confirmation or lose cancellation feedback toasts.
+    val cancelTarget = eventForCancelRsvp
+    if (cancelTarget != null) {
+        val isCancellingTarget = cancellingEventIds.contains(cancelTarget.id)
+        Dialog(onDismissRequest = {
+            if (!isCancellingTarget) viewModel.setEventForCancelRsvp(null)
+        }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.padding(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Cancel Registration?",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                } else {
-                    LargeScreenEventDetailPopup(
-                        selectedEvent = event,
-                        isDetailVisible = isDetailVisible,
-                        onDismissRequest = { viewModel.setSelectedEvent(null) },
-                        onRsvpClick = { attemptOpenRsvp(event) },
-                        userHasRsvped = authPageViewModel.hasUserRsvped(event.id),
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Are you sure you want to cancel your registration for " +
+                            "\"${cancelTarget.name}\"?",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { viewModel.setEventForCancelRsvp(null) },
+                            enabled = !isCancellingTarget,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Keep")
+                        }
+                        Button(
+                            enabled = !isCancellingTarget,
+                            onClick = {
+                                val email = userProfileData?.email ?: authPageViewModel.email.value
+                                if (email.isBlank()) {
+                                    viewModel.setEventForCancelRsvp(null)
+                                    viewModel.showToast(
+                                        "Unable to cancel. Please try again.",
+                                        isError = true,
+                                    )
+                                    return@Button
+                                }
+                                if (!NetworkMonitor.isOnline.value) {
+                                    viewModel.setEventForCancelRsvp(null)
+                                    viewModel.showToast(
+                                        "You're offline. Reconnect to cancel your RSVP.",
+                                        isError = true,
+                                    )
+                                    return@Button
+                                }
+                                val targetId = cancelTarget.id
+                                viewModel.setEventForCancelRsvp(null)
+                                viewModel.markCancellingEvent(targetId, true)
+                                val prevSnapshot = authPageViewModel
+                                    .applyOptimisticCancelRsvp(targetId)
+                                viewModel.cancelRsvpForEvent(targetId, email) { serverOk ->
+                                    if (serverOk) {
+                                        authPageViewModel.removeRsvpFromProfile(targetId) { profileOk ->
+                                            viewModel.markCancellingEvent(targetId, false)
+                                            if (!profileOk) {
+                                                authPageViewModel.fetchProfile(email, force = true)
+                                            }
+                                            hapticVibrate(
+                                                HapticDuration.MEDIUM,
+                                                HapticCategory.ALERTS
+                                            )
+                                            viewModel.showToast(
+                                                "Registration cancelled.",
+                                                isError = false,
+                                            )
+                                        }
+                                    } else {
+                                        viewModel.markCancellingEvent(targetId, false)
+                                        authPageViewModel.restoreProfileSnapshot(prevSnapshot)
+                                        hapticVibrate(
+                                            HapticDuration.HEAVY,
+                                            HapticCategory.ALERTS
+                                        )
+                                        viewModel.showToast(
+                                            "Failed to cancel. Please try again.",
+                                            isError = true,
+                                        )
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFE53935),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Yes, Cancel")
+                        }
+                    }
                 }
             }
         }
@@ -447,14 +607,14 @@ fun EventsPage(
     // Hoisted RSVP modal at page level so deep-link and EventPromoDialog CTAs work even for off-screen cards
     val rsvpTarget = eventForRsvp
     if (rsvpTarget != null) {
-        val targetHasRsvped = authPageViewModel.hasUserRsvped(rsvpTarget.id)
+        val targetHasRsvped = userProfileData?.eventRsvps?.containsKey(rsvpTarget.id) == true
         RSVPComponent(
             onDismissRequest = {
-                if (!isSubmittingRsvp) eventForRsvp = null
+                if (!isSubmittingRsvp) viewModel.setEventForRsvp(null)
             },
             event = rsvpTarget,
             existingRsvp = if (targetHasRsvped) {
-                authPageViewModel.getRsvpForEvent(rsvpTarget.id)
+                userProfileData?.eventRsvps?.get(rsvpTarget.id)
             } else null,
             isCompactScreen = sizeInfo.useCompactNav,
             uiState = uiState,
@@ -464,22 +624,21 @@ fun EventsPage(
                 if (isSubmittingRsvp) return@RSVPComponent
                 if (!NetworkMonitor.isOnline.value) {
                     hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
-                    rsvpErrorToast = "You're offline. Reconnect to submit your RSVP."
-                    pageScope.launch {
-                        delay(3500)
-                        rsvpErrorToast = null
-                    }
+                    viewModel.showToast(
+                        "You're offline. Reconnect to submit your RSVP.",
+                        isError = true,
+                    )
                     return@RSVPComponent
                 }
-                isSubmittingRsvp = true
+                viewModel.setSubmittingRsvp(true)
                 val prevProfileSnapshot = authPageViewModel.applyOptimisticRsvp(rsvpRequest)
                 // Close immediately for snappy optimistic feedback; revert if server rejects
-                eventForRsvp = null
+                viewModel.setEventForRsvp(null)
                 viewModel.addRsvpToEvent(rsvpRequest) { result ->
                     when (result) {
                         is ApiResult.Success -> {
                             authPageViewModel.saveRsvpInProfile(rsvpRequest) { profileOk ->
-                                isSubmittingRsvp = false
+                                viewModel.setSubmittingRsvp(false)
                                 if (!profileOk) {
                                     val emailToRefresh = userProfileData?.email ?: rsvpRequest.email
                                     if (emailToRefresh.isNotBlank()) {
@@ -487,22 +646,20 @@ fun EventsPage(
                                     }
                                 }
                                 hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-                                rsvpSuccessToast = "RSVP submitted successfully!"
-                                pageScope.launch {
-                                    delay(2500)
-                                    rsvpSuccessToast = null
-                                }
+                                viewModel.showToast(
+                                    "RSVP submitted successfully!",
+                                    isError = false,
+                                )
                             }
                         }
                         is ApiResult.Error -> {
-                            isSubmittingRsvp = false
+                            viewModel.setSubmittingRsvp(false)
                             authPageViewModel.restoreProfileSnapshot(prevProfileSnapshot)
                             hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
-                            rsvpErrorToast = result.message
-                            pageScope.launch {
-                                delay(3500)
-                                rsvpErrorToast = null
-                            }
+                            viewModel.showToast(
+                                result.message,
+                                isError = true,
+                            )
                         }
                     }
                 }
@@ -510,20 +667,26 @@ fun EventsPage(
         )
     }
 
-    rsvpSuccessToast?.let { msg -> Toast(message = msg) }
-    rsvpErrorToast?.let { msg -> Toast(message = msg) }
+    toastMessage?.let { toast ->
+        key(toast.id) {
+            Toast(
+                message = toast.message,
+                isError = toast.isError,
+                onDismiss = { viewModel.dismissToast(toast.id) },
+            )
+        }
+    }
 }
 
 @Composable
 fun EventCard(
     event: Event,
     onEventSelectedChange: (Event) -> Unit = {},
-    viewModel: EventsPageViewModel,
-    authPageViewModel: AuthPageViewModel,
     showUpcoming: Boolean,
     userHasRsvped: Boolean,
-    userEmail: String?,
     onRsvpClick: () -> Unit,
+    onCancelRsvpClick: () -> Unit = {},
+    isCancelling: Boolean = false,
     isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -532,17 +695,8 @@ fun EventCard(
         else -> "RSVP"
     }
 
-    val showSuccessToast = remember { mutableStateOf(false) }
-    val showErrorToast = remember { mutableStateOf(false) }
-    val successToastMessage = remember { mutableStateOf("RSVP submitted successfully!") }
-    val errorToastMessage = remember {
-        mutableStateOf("Failed to submit RSVP. Please try again.")
-    }
-
-    val coroutineScope = rememberCoroutineScope()
-
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 250.dp)
             .hoverScale()
@@ -663,14 +817,11 @@ fun EventCard(
             {
                 val flags = LocalFeatureFlags.current
 
-                // Cancel RSVP button (only when RSVPd + flag on)
+                // Cancel RSVP button (only when RSVPd + flag on; confirmation hoisted to EventsPage)
                 if (userHasRsvped && flags.rsvpCancellation && showUpcoming) {
-                    var showCancelConfirm by remember { mutableStateOf(false) }
-                    var isCancelling by remember { mutableStateOf(false) }
-
                     Button(
                         enabled = !isCancelling,
-                        onClick = { showCancelConfirm = true },
+                        onClick = onCancelRsvpClick,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.Transparent,
                             contentColor = Color(0xFFE53935)
@@ -685,157 +836,6 @@ fun EventCard(
                             text = if (isCancelling) "Cancelling…"
                                    else "Cancel RSVP"
                         )
-                    }
-
-                    if (showCancelConfirm) {
-                        Dialog(onDismissRequest = { showCancelConfirm = false }) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.padding(16.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = "Cancel Registration?",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Text(
-                                        text = "Are you sure you want to cancel " +
-                                            "your registration for " +
-                                            "\"${event.name}\"?",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                            .copy(alpha = 0.7f),
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Spacer(modifier = Modifier.height(20.dp))
-                                    Row(
-                                        horizontalArrangement =
-                                            Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Button(
-                                            onClick = {
-                                                showCancelConfirm = false
-                                            },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme
-                                                    .colorScheme.surfaceVariant,
-                                                contentColor = MaterialTheme
-                                                    .colorScheme.onSurface
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Keep")
-                                        }
-                                        Button(
-                                            onClick = {
-                                                val email = userEmail
-                                                if (email.isNullOrBlank()) {
-                                                    showCancelConfirm = false
-                                                    errorToastMessage.value =
-                                                        "Unable to cancel. " +
-                                                        "Please try again."
-                                                    showErrorToast.value = true
-                                                    coroutineScope.launch {
-                                                        delay(2000)
-                                                        showErrorToast.value =
-                                                            false
-                                                    }
-                                                    return@Button
-                                                }
-                                                if (!NetworkMonitor.isOnline.value) {
-                                                    showCancelConfirm = false
-                                                    errorToastMessage.value =
-                                                        "You're offline. Reconnect to cancel your RSVP."
-                                                    showErrorToast.value = true
-                                                    coroutineScope.launch {
-                                                        delay(2500)
-                                                        showErrorToast.value = false
-                                                    }
-                                                    return@Button
-                                                }
-                                                showCancelConfirm = false
-                                                isCancelling = true
-                                                val prevSnapshot = authPageViewModel
-                                                    .applyOptimisticCancelRsvp(event.id)
-                                                viewModel.cancelRsvpForEvent(
-                                                    event.id, email
-                                                ) { serverOk ->
-                                                    if (serverOk) {
-                                                        authPageViewModel
-                                                            .removeRsvpFromProfile(
-                                                                event.id
-                                                            ) { profileOk ->
-                                                            isCancelling = false
-                                                            if (!profileOk) {
-                                                                authPageViewModel.fetchProfile(
-                                                                    email,
-                                                                    force = true
-                                                                )
-                                                            }
-                                                            hapticVibrate(
-                                                                HapticDuration
-                                                                    .MEDIUM,
-                                                                HapticCategory
-                                                                    .ALERTS
-                                                            )
-                                                            successToastMessage
-                                                                .value =
-                                                                "Registration " +
-                                                                "cancelled."
-                                                            showSuccessToast
-                                                                .value = true
-                                                            coroutineScope
-                                                                .launch {
-                                                                delay(2000)
-                                                                showSuccessToast
-                                                                    .value =
-                                                                    false
-                                                            }
-                                                        }
-                                                    } else {
-                                                        isCancelling = false
-                                                        authPageViewModel
-                                                            .restoreProfileSnapshot(prevSnapshot)
-                                                        hapticVibrate(
-                                                            HapticDuration.HEAVY,
-                                                            HapticCategory.ALERTS
-                                                        )
-                                                        errorToastMessage
-                                                            .value =
-                                                            "Failed to cancel. " +
-                                                            "Please try again."
-                                                        showErrorToast
-                                                            .value = true
-                                                        coroutineScope.launch {
-                                                            delay(2000)
-                                                            showErrorToast
-                                                                .value = false
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor =
-                                                    Color(0xFFE53935),
-                                                contentColor = Color.White
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("Yes, Cancel")
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -855,27 +855,27 @@ fun EventCard(
             }
         }
     }
-
-    // Toasts for cancel RSVP flow
-    if (showSuccessToast.value) {
-        Toast(message = successToastMessage.value)
-    }
-    if (showErrorToast.value) {
-        Toast(message = errorToastMessage.value)
-    }
 }
 
 @Composable
-fun LargeScreenEventDetailPopup(
-    selectedEvent: Event,
+fun EventDetailPopup(
+    event: Event,
+    isCompactScreen: Boolean,
     onDismissRequest: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
     isDetailVisible: Boolean = true,
+    galleryOpen: Boolean? = null,
+    galleryPageIndex: Int = 0,
+    onOpenGallery: ((Int) -> Unit)? = null,
+    onGalleryPageChange: ((Int) -> Unit)? = null,
+    onCloseGallery: (() -> Unit)? = null,
+    showQrDialog: Boolean? = null,
+    onShowQrDialogChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f))
             .clickable(
@@ -884,57 +884,19 @@ fun LargeScreenEventDetailPopup(
                 onClick = onDismissRequest,
             )
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .align(Alignment.Center)
+        val surfaceSizeModifier = if (isCompactScreen) {
+            Modifier.fillMaxWidth(0.92f)
+        } else {
+            Modifier
                 .widthIn(min = 480.dp, max = 620.dp)
                 .fillMaxWidth(0.9f)
-                .fillMaxHeight(0.86f)
-                .padding(16.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { /* consume click so it doesn't reach dismissing background */ }
-        ) {
-            EventDetailContent(
-                event = selectedEvent,
-                onCloseClick = onDismissRequest,
-                onRsvpClick = onRsvpClick,
-                userHasRsvped = userHasRsvped,
-                isDetailVisible = isDetailVisible,
-                modifier = Modifier.fillMaxSize()
-            )
         }
-    }
-}
-
-@Composable
-fun CompactScreenEventDetailPopup(
-    event: Event,
-    onDismissRequest: () -> Unit,
-    onRsvpClick: () -> Unit,
-    userHasRsvped: Boolean = false,
-    isDetailVisible: Boolean = true,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismissRequest,
-            )
-    ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(0.92f)
+                .then(surfaceSizeModifier)
                 .fillMaxHeight(0.86f)
                 .padding(16.dp)
                 .clickable(
@@ -948,10 +910,57 @@ fun CompactScreenEventDetailPopup(
                 onRsvpClick = onRsvpClick,
                 userHasRsvped = userHasRsvped,
                 isDetailVisible = isDetailVisible,
+                galleryOpen = galleryOpen,
+                galleryPageIndex = galleryPageIndex,
+                onOpenGallery = onOpenGallery,
+                onGalleryPageChange = onGalleryPageChange,
+                onCloseGallery = onCloseGallery,
+                showQrDialogOverride = showQrDialog,
+                onShowQrDialogChange = onShowQrDialogChange,
                 modifier = Modifier.fillMaxSize()
             )
         }
     }
+}
+
+@Composable
+fun LargeScreenEventDetailPopup(
+    selectedEvent: Event,
+    onDismissRequest: () -> Unit,
+    onRsvpClick: () -> Unit,
+    userHasRsvped: Boolean = false,
+    isDetailVisible: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    EventDetailPopup(
+        event = selectedEvent,
+        isCompactScreen = false,
+        onDismissRequest = onDismissRequest,
+        onRsvpClick = onRsvpClick,
+        userHasRsvped = userHasRsvped,
+        isDetailVisible = isDetailVisible,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun CompactScreenEventDetailPopup(
+    event: Event,
+    onDismissRequest: () -> Unit,
+    onRsvpClick: () -> Unit,
+    userHasRsvped: Boolean = false,
+    isDetailVisible: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    EventDetailPopup(
+        event = event,
+        isCompactScreen = true,
+        onDismissRequest = onDismissRequest,
+        onRsvpClick = onRsvpClick,
+        userHasRsvped = userHasRsvped,
+        isDetailVisible = isDetailVisible,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -961,22 +970,34 @@ fun EventDetailContent(
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
     isDetailVisible: Boolean = true,
+    galleryOpen: Boolean? = null,
+    galleryPageIndex: Int = 0,
+    onOpenGallery: ((Int) -> Unit)? = null,
+    onGalleryPageChange: ((Int) -> Unit)? = null,
+    onCloseGallery: (() -> Unit)? = null,
+    showQrDialogOverride: Boolean? = null,
+    onShowQrDialogChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
 
-    var shareConfirmation by remember { mutableStateOf<String?>(null) }
-    var showQrDialog by remember { mutableStateOf(false) }
-    var showCalendarMenu by remember { mutableStateOf(false) }
+    var shareConfirmation by remember(event.id) { mutableStateOf<String?>(null) }
+    var localShowQrDialog by rememberSaveable(event.id) { mutableStateOf(false) }
+    val showQrDialog = showQrDialogOverride ?: localShowQrDialog
+    val setShowQrDialog: (Boolean) -> Unit = { value ->
+        if (onShowQrDialogChange != null) onShowQrDialogChange(value)
+        else localShowQrDialog = value
+    }
+    var showCalendarMenu by remember(event.id) { mutableStateOf(false) }
 
     // URL sync: update hash while popup is open without clobbering newly navigated routes
     DisposableEffect(event.id) {
         val hash = "#events?eventId=${event.id}"
-        window.history.replaceState(null?.toJsString(), "", hash)
+        window.history.replaceState(window.history.state, "", hash)
         onDispose {
             val cur = window.location.hash
             if (cur == "#events" || cur.startsWith("#events?")) {
                 window.history.replaceState(
-                    null?.toJsString(), "", "#events"
+                    window.history.state, "", "#events"
                 )
             }
         }
@@ -1092,7 +1113,7 @@ fun EventDetailContent(
                         },
                         onClick = {
                             showCalendarMenu = false
-                            showQrDialog = true
+                            setShowQrDialog(true)
                         }
                     )
                 }
@@ -1219,7 +1240,14 @@ fun EventDetailContent(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 DisableSelection {
-                    MediaGallery(mediaItems = event.gallery)
+                    MediaGallery(
+                        mediaItems = event.gallery,
+                        galleryOpenOverride = galleryOpen,
+                        galleryPageIndexOverride = galleryPageIndex,
+                        onOpenGallery = onOpenGallery,
+                        onGalleryPageChange = onGalleryPageChange,
+                        onCloseGallery = onCloseGallery,
+                    )
                 }
             }
         }
@@ -1239,7 +1267,7 @@ fun EventDetailContent(
         QrCodeDialog(
             url = shareUrl,
             title = event.name,
-            onDismiss = { showQrDialog = false }
+            onDismiss = { setShowQrDialog(false) }
         )
     }
 }
@@ -1293,11 +1321,19 @@ fun EventDetailRow(
 @Composable
 fun MediaGallery(
     mediaItems: List<MediaItem>,
+    galleryOpenOverride: Boolean? = null,
+    galleryPageIndexOverride: Int? = null,
+    onOpenGallery: ((Int) -> Unit)? = null,
+    onGalleryPageChange: ((Int) -> Unit)? = null,
+    onCloseGallery: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (mediaItems.isEmpty()) return
-    var showGallery by remember { mutableStateOf(false) }
-    var selectedIndex by remember { mutableIntStateOf(0) }
+    var localShowGallery by rememberSaveable { mutableStateOf(false) }
+    var localSelectedIndex by rememberSaveable { mutableStateOf(0) }
+    val showGallery = galleryOpenOverride ?: localShowGallery
+    val selectedIndex = (galleryPageIndexOverride ?: localSelectedIndex)
+        .coerceIn(0, mediaItems.lastIndex)
     val carouselState = rememberCarouselState { mediaItems.size }
 
     HorizontalMultiBrowseCarousel(
@@ -1317,8 +1353,12 @@ fun MediaGallery(
                 .fillMaxSize()
                 .maskClip(RoundedCornerShape(14.dp)),
             onClick = {
-                showGallery = true
-                selectedIndex = index
+                if (onOpenGallery != null) {
+                    onOpenGallery(index)
+                } else {
+                    localSelectedIndex = index
+                    localShowGallery = true
+                }
             }
         )
     }
@@ -1327,7 +1367,20 @@ fun MediaGallery(
         GalleryViewer(
             mediaItems = mediaItems,
             initialPage = selectedIndex,
-            onDismissRequest = { showGallery = false }
+            onPageChange = { page ->
+                if (onGalleryPageChange != null) {
+                    onGalleryPageChange(page)
+                } else {
+                    localSelectedIndex = page
+                }
+            },
+            onDismissRequest = {
+                if (onCloseGallery != null) {
+                    onCloseGallery()
+                } else {
+                    localShowGallery = false
+                }
+            }
         )
     }
 }
@@ -1337,13 +1390,25 @@ fun GalleryViewer(
     mediaItems: List<MediaItem>,
     initialPage: Int,
     onDismissRequest: () -> Unit,
+    onPageChange: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val safeInitial = if (mediaItems.isEmpty()) 0 else initialPage.coerceIn(0, mediaItems.lastIndex)
     val pagerState = rememberPagerState(
-        initialPage = initialPage,
+        initialPage = safeInitial,
         pageCount = { mediaItems.size }
     )
     val coroutineScope = rememberCoroutineScope()
+    val latestMediaItems by rememberUpdatedState(mediaItems)
+    val latestOnDismiss by rememberUpdatedState(onDismissRequest)
+    val latestOnPageChange by rememberUpdatedState(onPageChange)
+
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .collect { page ->
+                latestOnPageChange?.invoke(page)
+            }
+    }
 
     // Keyboard navigation: left/right arrows + Escape
     DisposableEffect(Unit) {
@@ -1360,7 +1425,7 @@ fun GalleryViewer(
                 }
                 "ArrowRight" -> {
                     keyEvent.preventDefault()
-                    if (pagerState.currentPage < mediaItems.size - 1) {
+                    if (pagerState.currentPage < latestMediaItems.size - 1) {
                         coroutineScope.launch {
                             pagerState.animateScrollToPage(pagerState.currentPage + 1)
                         }
@@ -1368,7 +1433,7 @@ fun GalleryViewer(
                 }
                 "Escape" -> {
                     keyEvent.preventDefault()
-                    onDismissRequest()
+                    latestOnDismiss()
                 }
             }
         }
@@ -1609,10 +1674,16 @@ fun KmpVideoPlayer(
 ) {
     var isInViewport by remember { mutableStateOf(true) }
     var videoEl by remember { mutableStateOf<HTMLVideoElement?>(null) }
+    var savedTimeSec by rememberSaveable(url) { mutableStateOf(0.0) }
 
     LaunchedEffect(isInViewport, isVisible) {
         if (!isInViewport || !isVisible) {
-            videoEl?.pause()
+            videoEl?.let { video ->
+                if (video.currentTime > 0.0) {
+                    savedTimeSec = video.currentTime
+                }
+                video.pause()
+            }
         }
     }
 
@@ -1640,15 +1711,20 @@ fun KmpVideoPlayer(
                         style.objectFit = "contain"
                         style.backgroundColor = "#000000"
                         src = url
+                        jsRestoreVideoTime(this, savedTimeSec)
                     }.also { videoEl = it }
                 },
                 update = { video ->
                     videoEl = video
                     if (video.src != url) {
+                        savedTimeSec = 0.0
                         video.src = url
                     }
                 },
                 onRelease = { video ->
+                    if (video.currentTime > 0.0) {
+                        savedTimeSec = video.currentTime
+                    }
                     if (videoEl === video) videoEl = null
                     video.pause()
                     video.removeAttribute("src")
@@ -1680,17 +1756,18 @@ fun RSVPComponent(
     }
 
     val numericRegex = EVENTS_NON_DIGIT_REGEX
+    val formKey = "${event.id}_${userProfileData?.email.orEmpty()}"
 
-    var firstName by rememberSaveable(event.id) {
+    var firstName by rememberSaveable(formKey) {
         mutableStateOf(existingRsvp?.firstName ?: profileDataFirstName)
     }
-    var lastName by rememberSaveable(event.id) {
+    var lastName by rememberSaveable(formKey) {
         mutableStateOf(existingRsvp?.lastName ?: profileDataLastName)
     }
-    var email by rememberSaveable(event.id) {
+    var email by rememberSaveable(formKey) {
         mutableStateOf(existingRsvp?.email ?: userProfileData?.email)
     }
-    var phoneNumber by rememberSaveable(event.id) {
+    var phoneNumber by rememberSaveable(formKey) {
         mutableStateOf(
             existingRsvp?.phoneNumber?.replace(
                 numericRegex, ""
@@ -1700,21 +1777,21 @@ fun RSVPComponent(
                 )?.take(10) ?: ""
         )
     }
-    var guestsCount by rememberSaveable(event.id) {
+    var guestsCount by rememberSaveable(formKey) {
         mutableStateOf(existingRsvp?.guestsCount ?: 0)
     }
-    var allowUpdates by rememberSaveable(event.id) {
+    var allowUpdates by rememberSaveable(formKey) {
         mutableStateOf(existingRsvp?.allowUpdates ?: true)
     }
-    var guestsCountText by rememberSaveable(event.id) {
+    var guestsCountText by rememberSaveable(formKey) {
         mutableStateOf(existingRsvp?.guestsCount?.toString() ?: "0")
     }
 
-    var firstNameError by rememberSaveable(event.id) { mutableStateOf("") }
-    var lastNameError by rememberSaveable(event.id) { mutableStateOf("") }
-    var emailError by rememberSaveable(event.id) { mutableStateOf("") }
-    var phoneError by rememberSaveable(event.id) { mutableStateOf("") }
-    var guestsError by rememberSaveable(event.id) { mutableStateOf("") }
+    var firstNameError by rememberSaveable(formKey) { mutableStateOf("") }
+    var lastNameError by rememberSaveable(formKey) { mutableStateOf("") }
+    var emailError by rememberSaveable(formKey) { mutableStateOf("") }
+    var phoneError by rememberSaveable(formKey) { mutableStateOf("") }
+    var guestsError by rememberSaveable(formKey) { mutableStateOf("") }
 
     fun validateAndSubmit() {
         var valid = true
@@ -1765,560 +1842,85 @@ fun RSVPComponent(
         )
     }
 
-    Dialog(onDismissRequest = onDismissRequest) {
-        Column {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-                    if (!isCompactScreen) {
-                        NonCompactReservationFields(
-                            event = event,
-                            firstName = firstName,
-                            onFirstNameChange = {
-                                firstName = it
-                                firstNameError = ""
-                            },
-                            lastName = lastName,
-                            onLastNameChange = {
-                                lastName = it
-                                lastNameError = ""
-                            },
-                            email = email,
-                            onEmailChange = {
-                                email = it
-                                emailError = ""
-                            },
-                            phoneNumber = phoneNumber,
-                            onPhoneNumberChange = {
-                                val stripped = numericRegex.replace(it, "")
-                                phoneNumber = stripped.take(10)
-                                phoneError = ""
-                            },
-                            guestsCountText = guestsCountText,
-                            guestCount = guestsCount,
-                            onGuestsCountChange = { newVal ->
-                                guestsError = ""
-                                if (newVal.isEmpty()) {
-                                    guestsCountText = ""
-                                    guestsCount = 0
-                                } else {
-                                    newVal.toIntOrNull()?.let { parsed ->
-                                        if (parsed in 0..10) {
-                                            guestsCountText = newVal
-                                            guestsCount = parsed
-                                        }
-                                    }
-                                }
-                            },
-                            allowUpdates = allowUpdates,
-                            onAllowUpdatesToggle = { allowUpdates = it },
-                            firstNameError = firstNameError,
-                            lastNameError = lastNameError,
-                            emailError = emailError,
-                            phoneError = phoneError,
-                            guestsError = guestsError,
-                            onSubmit = { validateAndSubmit() },
-                            uiState = uiState,
-                            showProgressBar = showProgressBar
-                        )
-
-                    } else {
-                        CompactScreenReservationFields(
-                            event = event,
-                            firstName = firstName,
-                            onFirstNameChange = {
-                                firstName = it
-                                firstNameError = ""
-                            },
-                            lastName = lastName,
-                            onLastNameChange = {
-                                lastName = it
-                                lastNameError = ""
-                            },
-                            email = email,
-                            onEmailChange = {
-                                email = it
-                                emailError = ""
-                            },
-                            phoneNumber = phoneNumber,
-                            onPhoneNumberChange = {
-                                val stripped = numericRegex.replace(it, "")
-                                phoneNumber = stripped.take(10)
-                                phoneError = ""
-                            },
-                            guestsCountText = guestsCountText,
-                            onGuestsCountChange = { newVal ->
-                                guestsError = ""
-                                if (newVal.isEmpty()) {
-                                    guestsCountText = ""
-                                    guestsCount = 0
-                                } else {
-                                    newVal.toIntOrNull()?.let { parsed ->
-                                        if (parsed in 0..10) {
-                                            guestsCountText = newVal
-                                            guestsCount = parsed
-                                        }
-                                    }
-                                }
-                            },
-                            allowUpdates = allowUpdates,
-                            onAllowUpdatesToggle = { allowUpdates = it },
-                            firstNameError = firstNameError,
-                            lastNameError = lastNameError,
-                            emailError = emailError,
-                            phoneError = phoneError,
-                            guestCount = guestsCount,
-                            guestsError = guestsError,
-                            onSubmit = { validateAndSubmit() },
-                            showProgressBar = showProgressBar
-                        )
-                    }
-                    AnimatedVisibility(showProgressBar) {
-                        LinearProgressBar()
-                    }
-                }
-            }
-        }
-    }
-
-
-}
-
-@Composable
-fun CompactScreenReservationFields(
-    event: Event,
-    firstName: String?,
-    onFirstNameChange: (String) -> Unit,
-    lastName: String?,
-    onLastNameChange: (String) -> Unit,
-    email: String?,
-    onEmailChange: (String) -> Unit,
-    phoneNumber: String?,
-    onPhoneNumberChange: (String) -> Unit,
-    guestsCountText: String,
-    onGuestsCountChange: (String) -> Unit,
-    allowUpdates: Boolean,
-    onAllowUpdatesToggle: (Boolean) -> Unit,
-    firstNameError: String,
-    lastNameError: String,
-    emailError: String,
-    phoneError: String,
-    guestCount: Int,
-    guestsError: String,
-    showProgressBar: Boolean = false,
-    onSubmit: () -> Unit
-) {
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        item {
-            Card(
-                elevation = CardDefaults.elevatedCardElevation(4.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    WdwAsyncImage(
-                        url = event.imageUrl,
-                        contentDescription = "${event.name}'s picture",
-                        decodeWidthPx = 800,
-                        decodeHeightPx = 450,
-                        cacheTag = "card800x450",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-        }
-
-        item {
-            Text(
-                text = "RSVP for ${event.name}",
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier
-                    .padding(8.dp)
-                    .fillMaxWidth()
-            )
-        }
-
-        item {
-            Text(
-                text = "Your contact information",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-            )
-        }
-
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = allowUpdates,
-                        onValueChange = onAllowUpdatesToggle,
-                        role = Role.Checkbox
-                    )
-                    .padding(horizontal = 8.dp)
-                    .height(56.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(
-                    checked = allowUpdates,
-                    onCheckedChange = onAllowUpdatesToggle
-                )
-                Text(
-                    text = "Keep me updated on WDW events",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-        }
-
-        item {
+    val listState = rememberWdwLazyListState()
+    val firstNameField = remember(formKey) {
+        movableContentOf<RsvpFieldParams> { p ->
             WdwOutlinedTextField(
-                value = firstName ?: "",
-                onValueChange = {
-                    onFirstNameChange(it)
-                },
+                value = p.value,
+                onValueChange = p.onValueChange,
                 label = { Text("First Name", color = MaterialTheme.colorScheme.onSurface) },
-                isError = firstNameError.isNotEmpty(),
+                isError = p.error.isNotEmpty(),
                 supportingText = {
-                    if (firstNameError.isNotEmpty()) {
-                        Text(text = firstNameError, color = MaterialTheme.colorScheme.error)
+                    if (p.error.isNotEmpty()) {
+                        Text(text = p.error, color = MaterialTheme.colorScheme.error)
                     }
                 },
                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth()
+                modifier = p.modifier,
             )
-        }
-
-        item {
-            WdwOutlinedTextField(
-                value = lastName ?: "",
-                onValueChange = {
-                    onLastNameChange(it)
-                },
-                label = { Text("Last Name", color = MaterialTheme.colorScheme.onSurface) },
-                isError = lastNameError.isNotEmpty(),
-                supportingText = {
-                    if (lastNameError.isNotEmpty()) {
-                        Text(text = lastNameError, color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        item {
-            WdwOutlinedTextField(
-                value = email ?: "",
-                onValueChange = {
-                    onEmailChange(it)
-                },
-                label = { Text("Email", color = MaterialTheme.colorScheme.onSurface) },
-                isError = emailError.isNotEmpty(),
-                supportingText = {
-                    if (emailError.isNotEmpty()) {
-                        Text(text = emailError, color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        item {
-            WdwPhoneOutlinedTextField(
-                phone = phoneNumber ?: "",
-                onPhoneChange = { onPhoneNumberChange(it) },
-                label = { Text("Phone number", color = MaterialTheme.colorScheme.onSurface) },
-                isError = phoneError.isNotEmpty(),
-                supportingText = {
-                    if (phoneError.isNotEmpty()) {
-                        Text(text = phoneError, color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        item {
-            Column(
-            ) {
-                Text("Number of guests: ", style = MaterialTheme.typography.bodyLarge)
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                        elevation = CardDefaults.cardElevation(4.dp),
-                        modifier = Modifier.clickable {
-                            if (guestCount > 0) {
-                                onGuestsCountChange((guestCount - 1).toString())
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = WdwIcons.Remove,
-                            contentDescription = "Decrease guests count",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    WdwOutlinedTextField(
-                        value = guestsCountText,
-                        onValueChange = onGuestsCountChange,
-                        label = { Text("Guests") },
-                        isError = guestsError.isNotEmpty(),
-                        supportingText = {
-                            if (guestsError.isNotEmpty()) {
-                                Text(guestsError, color = MaterialTheme.colorScheme.error)
-                            }
-                        },
-                        lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.width(80.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                        elevation = CardDefaults.elevatedCardElevation(4.dp),
-                        modifier = Modifier.clickable {
-                            if (guestCount < 10) {
-                                onGuestsCountChange((guestCount + 1).toString())
-                            }
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Increase guests count",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-            Button(
-                onClick = onSubmit,
-                enabled = !showProgressBar,
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFFF7F33),
-                    contentColor = Color.White
-                )
-            ) {
-                if (showProgressBar) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = Color.White
-                    )
-                } else {
-                    Text("Submit")
-                }
-            }
         }
     }
-}
-
-@Composable
-fun NonCompactReservationFields(
-    event: Event,
-    firstName: String?,
-    onFirstNameChange: (String) -> Unit,
-    lastName: String?,
-    onLastNameChange: (String) -> Unit,
-    email: String?,
-    onEmailChange: (String) -> Unit,
-    phoneNumber: String?,
-    onPhoneNumberChange: (String) -> Unit,
-    guestCount: Int,
-    guestsCountText: String,
-    onGuestsCountChange: (String) -> Unit,
-    allowUpdates: Boolean,
-    onAllowUpdatesToggle: (Boolean) -> Unit,
-    firstNameError: String,
-    lastNameError: String,
-    emailError: String,
-    phoneError: String,
-    guestsError: String,
-    showProgressBar: Boolean = false,
-    onSubmit: () -> Unit,
-    uiState: LoginUIState,
-    modifier: Modifier = Modifier
-) {
-    LazyColumn {
-        item {
-            Card(
-                elevation = CardDefaults.elevatedCardElevation(4.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(200.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    WdwAsyncImage(
-                        url = event.imageUrl,
-                        contentDescription = "${event.name}'s picture",
-                        decodeWidthPx = 800,
-                        decodeHeightPx = 450,
-                        cacheTag = "card800x450",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-        }
-
-        item {
-            Text(
-                text = "RSVP for ${event.name}",
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier
-                    .padding(8.dp)
-                    .fillMaxWidth()
+    val lastNameField = remember(formKey) {
+        movableContentOf<RsvpFieldParams> { p ->
+            WdwOutlinedTextField(
+                value = p.value,
+                onValueChange = p.onValueChange,
+                label = { Text("Last Name", color = MaterialTheme.colorScheme.onSurface) },
+                isError = p.error.isNotEmpty(),
+                supportingText = {
+                    if (p.error.isNotEmpty()) {
+                        Text(text = p.error, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+                modifier = p.modifier,
             )
         }
-
-        item {
-            Text(
-                text = "Your contact information",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+    }
+    val emailField = remember(formKey) {
+        movableContentOf<RsvpFieldParams> { p ->
+            WdwOutlinedTextField(
+                value = p.value,
+                onValueChange = p.onValueChange,
+                label = { Text("Email", color = MaterialTheme.colorScheme.onSurface) },
+                isError = p.error.isNotEmpty(),
+                supportingText = {
+                    if (p.error.isNotEmpty()) {
+                        Text(text = p.error, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+                modifier = p.modifier,
             )
         }
-
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = allowUpdates,
-                        onValueChange = onAllowUpdatesToggle,
-                        role = Role.Checkbox
-                    )
-                    .padding(horizontal = 8.dp)
-                    .height(56.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Checkbox(
-                    checked = allowUpdates,
-                    onCheckedChange = onAllowUpdatesToggle
-                )
-                Text(
-                    text = "Keep me updated on WDW events",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
+    }
+    val phoneField = remember(formKey) {
+        movableContentOf<RsvpFieldParams> { p ->
+            WdwPhoneOutlinedTextField(
+                phone = p.value,
+                onPhoneChange = p.onValueChange,
+                label = { Text("Phone Number", color = MaterialTheme.colorScheme.onSurface) },
+                isError = p.error.isNotEmpty(),
+                supportingText = {
+                    if (p.error.isNotEmpty()) {
+                        Text(text = p.error, color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                modifier = p.modifier,
+            )
         }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                WdwOutlinedTextField(
-                    value = firstName ?: "",
-                    onValueChange = { onFirstNameChange(it) },
-                    label = { Text("First Name", color = MaterialTheme.colorScheme.onSurface) },
-                    isError = firstNameError.isNotEmpty(),
-                    supportingText = {
-                        if (firstNameError.isNotEmpty()) {
-                            Text(firstNameError, color = MaterialTheme.colorScheme.error)
-                        }
-                    },
-                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                    modifier = Modifier.weight(1f)
-                )
-                WdwOutlinedTextField(
-                    value = lastName ?: "",
-                    onValueChange = { onLastNameChange(it) },
-                    label = { Text("Last Name", color = MaterialTheme.colorScheme.onSurface) },
-                    isError = lastNameError.isNotEmpty(),
-                    supportingText = {
-                        if (lastNameError.isNotEmpty()) {
-                            Text(lastNameError, color = MaterialTheme.colorScheme.error)
-                        }
-                    },
-                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                WdwOutlinedTextField(
-                    value = email ?: "",
-                    onValueChange = { onEmailChange(it) },
-                    label = { Text("Email", color = MaterialTheme.colorScheme.onSurface) },
-                    isError = emailError.isNotEmpty(),
-                    supportingText = {
-                        if (emailError.isNotEmpty()) {
-                            Text(emailError, color = MaterialTheme.colorScheme.error)
-                        }
-                    },
-                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                    modifier = Modifier.weight(1f)
-                )
-                WdwPhoneOutlinedTextField(
-                    phone = phoneNumber ?: "",
-                    onPhoneChange = { onPhoneNumberChange(it) },
-                    label = { Text("Phone Number", color = MaterialTheme.colorScheme.onSurface) },
-                    isError = phoneError.isNotEmpty(),
-                    supportingText = {
-                        if (phoneError.isNotEmpty()) {
-                            Text(phoneError, color = MaterialTheme.colorScheme.error)
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        item {
+    }
+    val guestsStepperSlot = remember(formKey) {
+        movableContentOf<RsvpGuestsParams> { p ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Number of guests: ", style = MaterialTheme.typography.bodyLarge)
-                Spacer(modifier = Modifier.width(8.dp))
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     ),
                     elevation = CardDefaults.cardElevation(4.dp),
                     modifier = Modifier.clickable {
-                        if (guestCount > 0) {
-                            onGuestsCountChange((guestCount - 1).toString())
+                        if (p.guestsCount > 0) {
+                            p.onGuestsCountChange((p.guestsCount - 1).toString())
                         }
                     }
                 ) {
@@ -2330,13 +1932,13 @@ fun NonCompactReservationFields(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 WdwOutlinedTextField(
-                    value = guestsCountText,
-                    onValueChange = onGuestsCountChange,
+                    value = p.guestsCountText,
+                    onValueChange = p.onGuestsCountChange,
                     label = { Text("Guests") },
-                    isError = guestsError.isNotEmpty(),
+                    isError = p.guestsError.isNotEmpty(),
                     supportingText = {
-                        if (guestsError.isNotEmpty()) {
-                            Text(guestsError, color = MaterialTheme.colorScheme.error)
+                        if (p.guestsError.isNotEmpty()) {
+                            Text(p.guestsError, color = MaterialTheme.colorScheme.error)
                         }
                     },
                     lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
@@ -2350,8 +1952,8 @@ fun NonCompactReservationFields(
                     ),
                     elevation = CardDefaults.elevatedCardElevation(4.dp),
                     modifier = Modifier.clickable {
-                        if (guestCount < 10) {
-                            onGuestsCountChange((guestCount + 1).toString())
+                        if (p.guestsCount < 10) {
+                            p.onGuestsCountChange((p.guestsCount + 1).toString())
                         }
                     }
                 ) {
@@ -2363,29 +1965,244 @@ fun NonCompactReservationFields(
                 }
             }
         }
+    }
 
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-
-        item {
-            Button(
-                onClick = onSubmit,
-                enabled = !showProgressBar && uiState is LoginUIState.Authenticated,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFFFF7F33),
-                    contentColor = Color.White
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text =
-                        if (uiState is LoginUIState.Authenticated) "Submit" else "Log in to RSVP"
-                )
+    val onGuestsCountChange: (String) -> Unit = { newVal ->
+        guestsError = ""
+        if (newVal.isEmpty()) {
+            guestsCountText = ""
+            guestsCount = 0
+        } else {
+            newVal.toIntOrNull()?.let { parsed ->
+                if (parsed in 0..10) {
+                    guestsCountText = newVal
+                    guestsCount = parsed
+                }
             }
         }
     }
 
+    Dialog(onDismissRequest = onDismissRequest) {
+        Column(modifier = modifier) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        item(key = "rsvp_image") {
+                            Card(
+                                elevation = CardDefaults.elevatedCardElevation(4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(200.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    WdwAsyncImage(
+                                        url = event.imageUrl,
+                                        contentDescription = "${event.name}'s picture",
+                                        decodeWidthPx = 800,
+                                        decodeHeightPx = 450,
+                                        cacheTag = "card800x450",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "rsvp_title") {
+                            Text(
+                                text = "RSVP for ${event.name}",
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier
+                                    .padding(8.dp)
+                                    .fillMaxWidth()
+                            )
+                        }
+
+                        item(key = "rsvp_contact_heading") {
+                            Text(
+                                text = "Your contact information",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                            )
+                        }
+
+                        item(key = "rsvp_updates_toggle") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .toggleable(
+                                        value = allowUpdates,
+                                        onValueChange = { allowUpdates = it },
+                                        role = Role.Checkbox
+                                    )
+                                    .padding(horizontal = 8.dp)
+                                    .height(56.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = allowUpdates,
+                                    onCheckedChange = { allowUpdates = it }
+                                )
+                                Text(
+                                    text = "Keep me updated on WDW events",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        }
+
+                        item(key = "rsvp_names") {
+                            val firstParams = RsvpFieldParams(
+                                value = firstName,
+                                error = firstNameError,
+                                onValueChange = {
+                                    firstName = it
+                                    firstNameError = ""
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val lastParams = RsvpFieldParams(
+                                value = lastName,
+                                error = lastNameError,
+                                onValueChange = {
+                                    lastName = it
+                                    lastNameError = ""
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (isCompactScreen) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    firstNameField(firstParams)
+                                    lastNameField(lastParams)
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    firstNameField(firstParams.copy(modifier = Modifier.weight(1f)))
+                                    lastNameField(lastParams.copy(modifier = Modifier.weight(1f)))
+                                }
+                            }
+                        }
+
+                        item(key = "rsvp_contact_fields") {
+                            val emailParams = RsvpFieldParams(
+                                value = email ?: "",
+                                error = emailError,
+                                onValueChange = {
+                                    email = it
+                                    emailError = ""
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val phoneParams = RsvpFieldParams(
+                                value = phoneNumber,
+                                error = phoneError,
+                                onValueChange = {
+                                    val stripped = numericRegex.replace(it, "")
+                                    phoneNumber = stripped.take(10)
+                                    phoneError = ""
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (isCompactScreen) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    emailField(emailParams)
+                                    phoneField(phoneParams)
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    emailField(emailParams.copy(modifier = Modifier.weight(1f)))
+                                    phoneField(phoneParams.copy(modifier = Modifier.weight(1f)))
+                                }
+                            }
+                        }
+
+                        item(key = "rsvp_guests") {
+                            val guestsParams = RsvpGuestsParams(
+                                guestsCount = guestsCount,
+                                guestsCountText = guestsCountText,
+                                guestsError = guestsError,
+                                onGuestsCountChange = onGuestsCountChange,
+                            )
+                            if (isCompactScreen) {
+                                Column {
+                                    Text("Number of guests: ", style = MaterialTheme.typography.bodyLarge)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    guestsStepperSlot(guestsParams)
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Number of guests: ", style = MaterialTheme.typography.bodyLarge)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    guestsStepperSlot(guestsParams)
+                                }
+                            }
+                        }
+
+                        item(key = "rsvp_submit") {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(
+                                onClick = { validateAndSubmit() },
+                                enabled = !showProgressBar && uiState is LoginUIState.Authenticated,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFFF7F33),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                if (showProgressBar) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (uiState is LoginUIState.Authenticated) {
+                                            "Submit"
+                                        } else {
+                                            "Log in to RSVP"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(showProgressBar) {
+                        LinearProgressBar()
+                    }
+                }
+            }
+        }
+    }
 }
 
 

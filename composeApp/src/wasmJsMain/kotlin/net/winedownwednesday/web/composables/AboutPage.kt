@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,12 @@ import wdw_web.composeapp.generated.resources.wdw_web_carousel_2
 import wdw_web.composeapp.generated.resources.wdw_web_carousel_3
 
 
+private val ABOUT_CAROUSEL_IMAGES = listOf(
+    Res.drawable.wdw_web_carousel_1,
+    Res.drawable.wdw_web_carousel_2,
+    Res.drawable.wdw_web_carousel_3,
+)
+
 @Composable
 fun AboutPage(
     sizeInfo: WindowSizeInfo
@@ -77,9 +84,10 @@ fun AboutPage(
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
     val selectedSection by viewModel.selectedSection.collectAsStateWithLifecycle()
+    val carouselIndex by viewModel.carouselIndex.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
     val isTouchDevice = LocalIsTouchDevice.current
-    var isRefreshing by remember { mutableStateOf(false) }
 
     val aboutListState = rememberWdwLazyListState()
 
@@ -101,13 +109,11 @@ fun AboutPage(
                     contentAlignment = Alignment.Center
                 ) {
                     AutoScrollingImageCarousel(
-                        imagePaths = listOf(
-                            Res.drawable.wdw_web_carousel_1,
-                            Res.drawable.wdw_web_carousel_2,
-                            Res.drawable.wdw_web_carousel_3
-                        ),
+                        imagePaths = ABOUT_CAROUSEL_IMAGES,
                         intervalMillis = 4000L,
-                        sizeInfo = sizeInfo
+                        sizeInfo = sizeInfo,
+                        savedIndex = carouselIndex,
+                        onIndexChange = { viewModel.setCarouselIndex(it) },
                     ) {
                         SelectionContainer {
                             Column(
@@ -165,43 +171,40 @@ fun AboutPage(
                         onRetry = { viewModel.refresh {} },
                     )
                 }
-            } else if (sizeInfo.isCompact) {
-                // Compact: single-column stacked cards
-                itemsIndexed(
-                    items = aboutSections,
-                    key = { idx, section -> "${section.title}_$idx" },
-                    contentType = { _, _ -> "about_compact" },
-                ) { index, aboutSection ->
-                    GridItemReveal(index = index, itemKey = "about_mob_${aboutSection.title}") {
-                        CompactScreenAboutCard(
-                            section = aboutSection,
-                            onClick = { viewModel.selectSection(aboutSection) }
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
             } else {
-                // Medium, Expanded, Large, XLarge: Compose 1.13 2-column Grid
+                // Unified Grid item across Compact (1-column) and Medium+ (2-column) so
+                // resizing across 600dp preserves LazyColumn indices and GridItemReveal keys.
                 item(key = "about_sections_grid", contentType = "about_grid") {
                     Grid(
                         config = {
                             column(minmax(0.dp, 1.fr))
-                            column(minmax(0.dp, 1.fr))
+                            if (!sizeInfo.isCompact) {
+                                column(minmax(0.dp, 1.fr))
+                            }
                             gap(row = 16.dp, column = 16.dp)
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = sizeInfo.horizontalPadding),
+                            .padding(
+                                horizontal = if (sizeInfo.isCompact) 0.dp else sizeInfo.horizontalPadding
+                            ),
                     ) {
                         aboutSections.forEachIndexed { index, section ->
                             GridItemReveal(
                                 index = index,
                                 itemKey = "about_card_${section.title}_$index",
                             ) {
-                                LSAboutCard(
-                                    section = section,
-                                    onClick = { viewModel.selectSection(section) },
-                                )
+                                if (sizeInfo.isCompact) {
+                                    CompactScreenAboutCard(
+                                        section = section,
+                                        onClick = { viewModel.selectSection(section) },
+                                    )
+                                } else {
+                                    LSAboutCard(
+                                        section = section,
+                                        onClick = { viewModel.selectSection(section) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -225,8 +228,7 @@ fun AboutPage(
         WdwPullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
-                isRefreshing = true
-                viewModel.refresh { isRefreshing = false }
+                viewModel.refresh {}
             },
             modifier = Modifier.fillMaxSize()
         ) { aboutContent() }
@@ -423,17 +425,28 @@ fun AutoScrollingImageCarousel(
     imagePaths: List<DrawableResource>,
     intervalMillis: Long = 3000L,
     sizeInfo: WindowSizeInfo,
+    savedIndex: Int = 0,
+    onIndexChange: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {}
 ) {
-    var currentIndex by remember { mutableIntStateOf(0) }
+    var currentIndex by remember {
+        mutableIntStateOf(
+            if (imagePaths.isEmpty()) 0 else savedIndex.coerceIn(0, imagePaths.lastIndex)
+        )
+    }
     var isCarouselVisible by remember { mutableStateOf(true) }
+    val latestOnIndexChange by rememberUpdatedState(onIndexChange)
 
     LaunchedEffect(key1 = imagePaths, key2 = isCarouselVisible) {
-        if (imagePaths.isNotEmpty() && isCarouselVisible) {
-            while (true) {
-                delay(intervalMillis)
-                currentIndex = (currentIndex + 1) % imagePaths.size
+        if (imagePaths.isNotEmpty()) {
+            currentIndex = currentIndex.coerceIn(0, imagePaths.lastIndex)
+            if (isCarouselVisible) {
+                while (true) {
+                    delay(intervalMillis)
+                    currentIndex = (currentIndex + 1) % imagePaths.size
+                    latestOnIndexChange?.invoke(currentIndex)
+                }
             }
         }
     }
@@ -463,16 +476,18 @@ fun AutoScrollingImageCarousel(
             contentAlignment = Alignment.Center
         ) {
             Crossfade(
-                targetState  = currentIndex,
+                targetState  = if (imagePaths.isEmpty()) 0 else currentIndex.coerceIn(0, imagePaths.lastIndex),
                 animationSpec = tween(durationMillis = 600),
                 label        = "carouselCrossfade"
             ) { index ->
-                Image(
-                    painter = painterResource(imagePaths[index]),
-                    contentDescription = "Carousel Image",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (imagePaths.isNotEmpty()) {
+                    Image(
+                        painter = painterResource(imagePaths[index.coerceIn(0, imagePaths.lastIndex)]),
+                        contentDescription = "Carousel Image",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
         Box(

@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -173,10 +175,9 @@ private const val MAX_REVEALED_KEYS = 500
 
 private fun markItemRevealed(key: Any) {
     if (revealedItemKeys.size >= MAX_REVEALED_KEYS) {
-        val iterator = revealedItemKeys.iterator()
-        if (iterator.hasNext()) {
-            iterator.next()
-            iterator.remove()
+        val oldest = revealedItemKeys.firstOrNull()
+        if (oldest != null) {
+            revealedItemKeys.remove(oldest)
         }
     }
     revealedItemKeys.add(key)
@@ -493,19 +494,18 @@ fun MarqueeText(
         }
     }
 
-    var scrollRunning by remember { mutableStateOf(false) }
+    var lastScrolledText by remember { mutableStateOf(text) }
 
-    // Reset horizontal offset when displayed text changes
-    LaunchedEffect(text) {
-        if (scrollState.value != 0) {
-            scrollState.scrollTo(0)
+    // Single unified scroll driver keyed on text, layout width, and enabled state:
+    // avoids stale maxScroll on resize and avoids cancelling animateScrollTo when text changes.
+    LaunchedEffect(text, containerWidthPx, textWidthPx, enabled) {
+        if (lastScrolledText != text) {
+            lastScrolledText = text
+            if (scrollState.value != 0) {
+                scrollState.scrollTo(0)
+            }
         }
-    }
-
-    // Auto-start after delay when overflow is detected and marquee is enabled
-    LaunchedEffect(isOverflowing, enabled) {
         if (!isOverflowing) {
-            scrollRunning = false
             if (scrollState.value != 0) {
                 scrollState.scrollTo(0)
             }
@@ -514,29 +514,28 @@ fun MarqueeText(
         if (!enabled) {
             // Pause in place without snapping back to x=0 so outgoing carousel
             // slides keep their scroll offset while sliding out; disposal resets.
-            scrollRunning = false
             return@LaunchedEffect
         }
-        delay(autoStartDelayMs.toLong())
-        scrollRunning = true
-    }
 
-    // Drive the scroll cycle only while active and enabled
-    LaunchedEffect(scrollRunning, enabled) {
-        if (!scrollRunning || !enabled) return@LaunchedEffect
-        // Small delay for scroll state to compute maxValue
-        delay(50)
-        val maxScroll = scrollState.maxValue
-        if (maxScroll <= 0) return@LaunchedEffect
+        delay(autoStartDelayMs.toLong())
+        val initialMaxScroll = if (scrollState.maxValue > 0) {
+            scrollState.maxValue
+        } else {
+            snapshotFlow { scrollState.maxValue }.first { it > 0 }
+        }
+        if (initialMaxScroll <= 0) return@LaunchedEffect
 
         val speedPx = with(density) {
             scrollSpeedDpPerSec.dp.toPx()
-        }
-        val scrollDurationMs = (
-            (maxScroll.toFloat() / speedPx) * 1000
-        ).toInt().coerceIn(800, 8000)
+        }.coerceAtLeast(1f)
 
         while (isActive) {
+            val maxScroll = scrollState.maxValue
+            if (maxScroll <= 0) break
+            val scrollDurationMs = (
+                (maxScroll.toFloat() / speedPx) * 1000
+            ).toInt().coerceIn(800, 8000)
+
             // Phase 1: initial pause
             delay(initialDelayMs.toLong())
 

@@ -57,10 +57,10 @@ external object StreamBridge {
         parentMessageId: String
     ): Promise<JsArray<JsChatMessage>>
     fun deleteMessage(messageId: String): Promise<JsBoolean>
-    fun editMessage(messageId: String, newText: String): Promise<JsBoolean>
+    fun editMessage(channelId: String, messageId: String, newText: String): Promise<JsBoolean>
     fun isAdmin(): Boolean
-    fun addReaction(messageId: String, reactionType: String): Promise<JsBoolean>
-    fun removeReaction(messageId: String, reactionType: String): Promise<JsBoolean>
+    fun addReaction(channelId: String, messageId: String, reactionType: String): Promise<JsBoolean>
+    fun removeReaction(channelId: String, messageId: String, reactionType: String): Promise<JsBoolean>
     fun startTyping(channelId: String): Promise<JsBoolean>
     fun stopTyping(channelId: String): Promise<JsBoolean>
     fun markRead(channelId: String): Promise<JsBoolean>

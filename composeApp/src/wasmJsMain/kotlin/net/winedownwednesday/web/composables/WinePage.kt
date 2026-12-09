@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -53,8 +55,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,6 +82,11 @@ import net.winedownwednesday.web.viewmodels.matchesQuery
 import org.koin.compose.koinInject
 
 
+private data class WineSearchParams(
+    val query: String,
+    val onQueryChange: (String) -> Unit,
+)
+
 @Composable
 fun WinePage(
     sizeInfo: WindowSizeInfo,
@@ -97,41 +106,130 @@ fun WinePage(
     val isWinesLoaded = !isLoadingWines
 
     val recPanelExpanded by viewModel.recPanelExpanded.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
+
+    // Hoisted modal/draft state — survives Medium <-> Expanded resizes & tab switches
+    val reviewDraft by viewModel.reviewDraft.collectAsStateWithLifecycle()
+    val flagDraft by viewModel.flagDraft.collectAsStateWithLifecycle()
+    val deleteConfirmWineId by viewModel.deleteConfirmWineId.collectAsStateWithLifecycle()
+    val qrDialogWineId by viewModel.qrDialogWineId.collectAsStateWithLifecycle()
+    val isSubmittingReview by viewModel.isSubmittingReview.collectAsStateWithLifecycle()
+    val reviewSubmitError by viewModel.reviewSubmitError.collectAsStateWithLifecycle()
+    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsStateWithLifecycle()
+    val isFlaggingReview by viewModel.isFlaggingReview.collectAsStateWithLifecycle()
+    val flagSuccess by viewModel.flagSuccess.collectAsStateWithLifecycle()
+    val flagError by viewModel.flagError.collectAsStateWithLifecycle()
 
     val filteredWines = remember(wines, searchQuery) {
         wines?.filter { it.matchesQuery(searchQuery) } ?: emptyList()
     }
 
-    // Auto-select a wine by name when navigated from a Vino card
-    LaunchedEffect(wines, pendingWineName) {
+    // Auto-select a wine by name when navigated from a Vino card; clear if unmatched once loaded
+    LaunchedEffect(wines, isLoadingWines, pendingWineName) {
         val name = pendingWineName ?: return@LaunchedEffect
-        val match = wines?.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        val list = wines
+        val match = list?.firstOrNull { it.name.equals(name, ignoreCase = true) }
         if (match != null) {
             viewModel.setSelectedWine(match)
+            viewModel.clearPendingWineName()
+        } else if (!isLoadingWines && list != null) {
             viewModel.clearPendingWineName()
         }
     }
 
-    // Auto-select a wine by ID from a shared deep link
+    // Auto-select a wine by ID from a shared deep link; clear if unmatched once loaded
     val pendingWineId by viewModel.pendingWineId.collectAsStateWithLifecycle()
-    LaunchedEffect(wines, pendingWineId) {
+    LaunchedEffect(wines, isLoadingWines, pendingWineId) {
         val id = pendingWineId ?: return@LaunchedEffect
-        val match = wines?.firstOrNull { it.id == id }
+        val list = wines
+        val match = list?.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.setSelectedWine(match)
+            viewModel.clearPendingWineId()
+        } else if (!isLoadingWines && list != null) {
             viewModel.clearPendingWineId()
         }
     }
 
-    // Silently fetch recommendations when user logs in — show panel only if results arrive
+    // Silently fetch recommendations when user logs in, and dismiss auth-gated dialogs on logout
     LaunchedEffect(isLoggedIn) {
-        if (isLoggedIn && recommendations.isEmpty() && !isFetchingRecs) {
-            viewModel.fetchVinoRecommendations()
+        if (isLoggedIn) {
+            if (recommendations.isEmpty() && !isFetchingRecs) {
+                viewModel.fetchVinoRecommendations()
+            }
+        } else {
+            viewModel.closeWriteReview()
+            viewModel.closeFlagReview()
+            viewModel.closeDeleteConfirm()
+        }
+    }
+
+    // Load user's review when signing in while a wine is already selected
+    LaunchedEffect(isLoggedIn, selectedWine?.id) {
+        val wineId = selectedWine?.id ?: return@LaunchedEffect
+        if (isLoggedIn) {
+            viewModel.loadMyReview(wineId)
+        }
+    }
+
+    // Clear one-shot review submit success feedback after closing dialog
+    LaunchedEffect(reviewSubmitSuccess) {
+        if (reviewSubmitSuccess) {
+            viewModel.closeWriteReview()
+        }
+    }
+
+    // Single page-level URL sync (avoids AnimatedContent 160ms fadeOut hash clobbering & resize thrash)
+    DisposableEffect(selectedWine?.id) {
+        val wine = selectedWine
+        if (wine != null) {
+            val hash = "#wines?wineId=${wine.id}"
+            kotlinx.browser.window.history.replaceState(
+                kotlinx.browser.window.history.state, "", hash
+            )
+        }
+        onDispose {
+            val cur = kotlinx.browser.window.location.hash
+            if (viewModel.selectedWine.value == null &&
+                (cur == "#wines" || cur.startsWith("#wines?"))
+            ) {
+                kotlinx.browser.window.history.replaceState(
+                    kotlinx.browser.window.history.state, "", "#wines"
+                )
+            }
+        }
+    }
+
+    // Hoisted scroll states & movable SearchBar survive Medium <-> Expanded & empty search results
+    val wineListState = rememberWdwLazyListState()
+    val wineDetailScrollState = rememberScrollState()
+    var lastDetailWineId by rememberSaveable { mutableStateOf<Long?>(selectedWine?.id) }
+    LaunchedEffect(selectedWine?.id) {
+        val currentId = selectedWine?.id
+        if (currentId != null && lastDetailWineId != null && currentId != lastDetailWineId) {
+            wineDetailScrollState.scrollTo(0)
+        }
+        lastDetailWineId = currentId
+    }
+    val sharedSearchBar = remember {
+        movableContentOf<WineSearchParams> { params ->
+            SearchBar(
+                label = "Search our wine list",
+                query = params.query,
+                onQueryChange = params.onQueryChange,
+            )
+        }
+    }
+    val selectRecommendedWine: (String) -> Unit = { name ->
+        val match = (wines ?: filteredWines).firstOrNull {
+            it.name.equals(name, ignoreCase = true)
+        }
+        if (match != null) {
+            viewModel.setSelectedWine(match)
         }
     }
 
     val isTouchDevice = LocalIsTouchDevice.current
-    var isRefreshing by remember { mutableStateOf(false) }
 
     val wineContent: @Composable () -> Unit = {
         if (sizeInfo.useCompactNav) {
@@ -148,7 +246,13 @@ fun WinePage(
                 lastError = winesLastError,
                 onRetry = { viewModel.refresh {} },
                 recPanelExpanded = recPanelExpanded,
-                onRecPanelExpandedChange = { viewModel.setRecPanelExpanded(it) }
+                onRecPanelExpandedChange = { viewModel.setRecPanelExpanded(it) },
+                listState = wineListState,
+                detailScrollState = wineDetailScrollState,
+                searchBarSlot = {
+                    sharedSearchBar(WineSearchParams(searchQuery) { viewModel.setSearchQuery(it) })
+                },
+                onRecommendationWineClick = selectRecommendedWine,
             )
         } else {
             val listFraction = when (sizeInfo.widthClass) {
@@ -169,7 +273,13 @@ fun WinePage(
                 lastError = winesLastError,
                 onRetry = { viewModel.refresh {} },
                 recPanelExpanded = recPanelExpanded,
-                onRecPanelExpandedChange = { viewModel.setRecPanelExpanded(it) }
+                onRecPanelExpandedChange = { viewModel.setRecPanelExpanded(it) },
+                listState = wineListState,
+                detailScrollState = wineDetailScrollState,
+                searchBarSlot = {
+                    sharedSearchBar(WineSearchParams(searchQuery) { viewModel.setSearchQuery(it) })
+                },
+                onRecommendationWineClick = selectRecommendedWine,
             )
         }
     }
@@ -178,13 +288,74 @@ fun WinePage(
         WdwPullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
-                isRefreshing = true
-                viewModel.refresh { isRefreshing = false }
+                viewModel.refresh {}
             },
             modifier = Modifier.fillMaxSize()
         ) { wineContent() }
     } else {
         wineContent()
+    }
+
+    // Hoisted dialogs above sizeInfo.useCompactNav so resizing across 840dp never loses drafts
+    val activeDraft = reviewDraft
+    if (activeDraft != null && isLoggedIn) {
+        val draftWineName = selectedWine?.takeIf { it.id == activeDraft.wineId }?.name
+            ?: wines?.firstOrNull { it.id == activeDraft.wineId }?.name
+            ?: "Wine"
+        WriteReviewDialog(
+            wineName = draftWineName,
+            initialRating = activeDraft.rating,
+            initialReviewText = activeDraft.reviewText,
+            isEditing = activeDraft.isEditing,
+            isSubmitting = isSubmittingReview,
+            errorMsg = reviewSubmitError,
+            onDismiss = { viewModel.closeWriteReview() },
+            onSubmit = { rating, text ->
+                viewModel.submitReview(activeDraft.wineId, rating, text, userName)
+            },
+            ratingOverride = activeDraft.rating,
+            onRatingChange = { viewModel.updateReviewDraftRating(it) },
+            onReviewTextChange = { viewModel.updateReviewDraftText(it) },
+        )
+    }
+
+    val activeFlag = flagDraft
+    if (activeFlag != null && isLoggedIn) {
+        FlagReviewDialog(
+            isFlagging = isFlaggingReview,
+            flagSuccess = flagSuccess,
+            flagError = flagError,
+            onDismiss = { viewModel.closeFlagReview() },
+            onSubmit = { reason ->
+                viewModel.flagReview(activeFlag.wineId, activeFlag.reviewerEmail, reason)
+            },
+            initialReason = activeFlag.reason,
+            onReasonChange = { viewModel.updateFlagDraftReason(it) },
+        )
+    }
+
+    val deleteWineId = deleteConfirmWineId
+    if (deleteWineId != null && isLoggedIn) {
+        DeleteReviewConfirmDialog(
+            onDismiss = { viewModel.closeDeleteConfirm() },
+            onConfirm = {
+                viewModel.closeDeleteConfirm()
+                viewModel.deleteMyReview(deleteWineId)
+            },
+        )
+    }
+
+    val activeQrWineId = qrDialogWineId
+    if (activeQrWineId != null) {
+        val qrWine = selectedWine?.takeIf { it.id == activeQrWineId }
+            ?: wines?.firstOrNull { it.id == activeQrWineId }
+        if (qrWine != null) {
+            QrCodeDialog(
+                url = buildShareUrl("wine", qrWine.id.toString()),
+                title = qrWine.name,
+                onDismiss = { viewModel.setQrDialogWineId(null) },
+            )
+        }
     }
 }
 
@@ -292,52 +463,26 @@ fun WineDetail(
     viewModel: WinePageViewModel,
     isLoggedIn: Boolean,
     userName: String?,
-    userEmail: String?
+    userEmail: String?,
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
     val myReview by viewModel.myReviewForSelectedWine.collectAsStateWithLifecycle()
     val isLoadingReviews by viewModel.isLoadingReviews.collectAsStateWithLifecycle()
     val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsStateWithLifecycle()
-    val isSubmittingReview by viewModel.isSubmittingReview.collectAsStateWithLifecycle()
     val isDeletingReview by viewModel.isDeletingReview.collectAsStateWithLifecycle()
-    val reviewSubmitError by viewModel.reviewSubmitError.collectAsStateWithLifecycle()
     val reviewDeleteError by viewModel.reviewDeleteError.collectAsStateWithLifecycle()
     val isFlaggingReview by viewModel.isFlaggingReview.collectAsStateWithLifecycle()
     val flagSuccess by viewModel.flagSuccess.collectAsStateWithLifecycle()
     val flagError by viewModel.flagError.collectAsStateWithLifecycle()
-    var showWriteReview by rememberSaveable { mutableStateOf(false) }
-
-    // URL sync on wide-screen wine selection without clobbering newly navigated routes
-    DisposableEffect(wine.id) {
-        val hash = "#wines?wineId=${wine.id}"
-        kotlinx.browser.window.history.replaceState(
-            null?.toJsString(), "", hash
-        )
-        onDispose {
-            val cur = kotlinx.browser.window.location.hash
-            if (cur == "#wines" || cur.startsWith("#wines?")) {
-                kotlinx.browser.window.history.replaceState(
-                    null?.toJsString(), "", "#wines"
-                )
-            }
-        }
-    }
-
-    // Close dialog when success
-    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsStateWithLifecycle()
-    LaunchedEffect(reviewSubmitSuccess) {
-        if (reviewSubmitSuccess) {
-            showWriteReview = false
-            viewModel.clearReviewFeedback()
-        }
-    }
+    val expandedReviewKeys by viewModel.expandedReviewKeys.collectAsStateWithLifecycle()
 
     SelectionContainer {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
     ) {
         DisableSelection {
             WineRatingBadge(averageRating = wine.averageRating, reviewCount = wine.reviewCount)
@@ -354,7 +499,6 @@ fun WineDetail(
 
         // Expressive SplitButton (Share + QR Code) — parity with mobile detail view
         var shareConfirmation by remember(wine.id) { mutableStateOf<String?>(null) }
-        var showQrDialog by remember(wine.id) { mutableStateOf(false) }
         var showShareMenu by remember(wine.id) { mutableStateOf(false) }
         val shareUrl = buildShareUrl("wine", wine.id.toString())
         val shareOrCopy = rememberShareOrCopy()
@@ -382,7 +526,7 @@ fun WineDetail(
                 },
                 onClick = {
                     showShareMenu = false
-                    showQrDialog = true
+                    viewModel.setQrDialogWineId(wine.id)
                 },
             )
         }
@@ -392,13 +536,6 @@ fun WineDetail(
                 kotlinx.coroutines.delay(1500)
                 shareConfirmation = null
             }
-        }
-        if (showQrDialog) {
-            QrCodeDialog(
-                url = shareUrl,
-                title = wine.name,
-                onDismiss = { showQrDialog = false }
-            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -463,8 +600,8 @@ fun WineDetail(
             isFlaggingReview = isFlaggingReview,
             flagSuccess = flagSuccess,
             flagError = flagError,
-            onWriteReviewClick = { showWriteReview = true },
-            onEditReviewClick = { showWriteReview = true },
+            onWriteReviewClick = { viewModel.openWriteReview(wine.id, myReview) },
+            onEditReviewClick = { viewModel.openWriteReview(wine.id, myReview) },
             onDeleteReview = { viewModel.deleteMyReview(it) },
             onFlagReview = { email, reason -> viewModel.flagReview(wine.id, email, reason) },
             onClearFlagFeedback = { viewModel.clearFlagFeedback() },
@@ -473,27 +610,13 @@ fun WineDetail(
                 if (isLoggedIn) {
                     viewModel.loadMyReview(wine.id)
                 }
-            }
-        )
-    }
-    }
-
-    if (showWriteReview) {
-        WriteReviewDialog(
-            wineName = wine.name,
-            initialRating = myReview?.rating ?: 0,
-            initialReviewText = myReview?.reviewText ?: "",
-            isEditing = myReview != null,
-            isSubmitting = isSubmittingReview,
-            errorMsg = reviewSubmitError,
-            onDismiss = {
-                showWriteReview = false
-                viewModel.clearReviewFeedback()
             },
-            onSubmit = { rating, text ->
-                viewModel.submitReview(wine.id, rating, text, userName)
-            }
+            expandedReviewKeys = expandedReviewKeys,
+            onToggleReviewExpanded = { viewModel.toggleReviewExpanded(it) },
+            onRequestDeleteConfirm = { viewModel.openDeleteConfirm(wine.id) },
+            onRequestFlagReview = { email -> viewModel.openFlagReview(wine.id, email) },
         )
+    }
     }
 }
 
@@ -581,6 +704,7 @@ fun WineDetailPopup(
     userName: String?,
     userEmail: String?,
     isDetailVisible: Boolean = true,
+    scrollState: ScrollState = rememberScrollState(),
     onDismissRequest: () -> Unit
 ) {
     Box(
@@ -610,6 +734,7 @@ fun WineDetailPopup(
                 userName = userName,
                 userEmail = userEmail,
                 isDetailVisible = isDetailVisible,
+                scrollState = scrollState,
                 onCloseClick = onDismissRequest,
             )
         }
@@ -624,55 +749,28 @@ fun WineDetailContent(
     userName: String?,
     userEmail: String?,
     isDetailVisible: Boolean = true,
+    scrollState: ScrollState = rememberScrollState(),
     onCloseClick: () -> Unit
 ) {
     val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
     val myReview by viewModel.myReviewForSelectedWine.collectAsStateWithLifecycle()
     val isLoadingReviews by viewModel.isLoadingReviews.collectAsStateWithLifecycle()
     val hasFetchedReviews by viewModel.hasFetchedReviews.collectAsStateWithLifecycle()
-    val isSubmittingReview by viewModel.isSubmittingReview.collectAsStateWithLifecycle()
     val isDeletingReview by viewModel.isDeletingReview.collectAsStateWithLifecycle()
-    val reviewSubmitError by viewModel.reviewSubmitError.collectAsStateWithLifecycle()
     val reviewDeleteError by viewModel.reviewDeleteError.collectAsStateWithLifecycle()
     val isFlaggingReview by viewModel.isFlaggingReview.collectAsStateWithLifecycle()
     val flagSuccess by viewModel.flagSuccess.collectAsStateWithLifecycle()
     val flagError by viewModel.flagError.collectAsStateWithLifecycle()
-    var showWriteReview by rememberSaveable { mutableStateOf(false) }
-    var shareConfirmation by remember { mutableStateOf<String?>(null) }
-    var showQrDialog by remember { mutableStateOf(false) }
+    val expandedReviewKeys by viewModel.expandedReviewKeys.collectAsStateWithLifecycle()
+    var shareConfirmation by remember(wine.id) { mutableStateOf<String?>(null) }
 
     val shareUrl = buildShareUrl("wine", wine.id.toString())
-
-    // URL sync while wine detail is open without clobbering newly navigated routes
-    DisposableEffect(wine.id) {
-        val hash = "#wines?wineId=${wine.id}"
-        kotlinx.browser.window.history.replaceState(
-            null?.toJsString(), "", hash
-        )
-        onDispose {
-            val cur = kotlinx.browser.window.location.hash
-            if (cur == "#wines" || cur.startsWith("#wines?")) {
-                kotlinx.browser.window.history.replaceState(
-                    null?.toJsString(), "", "#wines"
-                )
-            }
-        }
-    }
-
-    // Close dialog when success
-    val reviewSubmitSuccess by viewModel.reviewSubmitSuccess.collectAsStateWithLifecycle()
-    LaunchedEffect(reviewSubmitSuccess) {
-        if (reviewSubmitSuccess) {
-            showWriteReview = false
-            viewModel.clearReviewFeedback()
-        }
-    }
 
     SelectionContainer {
     Column(
         modifier = Modifier
             .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(scrollState),
         verticalArrangement = Arrangement.Top
     ) {
         Row(
@@ -705,7 +803,7 @@ fun WineDetailContent(
 
         // Action buttons row — Expressive SplitButton (Share + QR Code)
         val shareOrCopy = rememberShareOrCopy()
-        var showShareMenu by remember { mutableStateOf(false) }
+        var showShareMenu by remember(wine.id) { mutableStateOf(false) }
         DisableSelection {
         WdwSplitActionButton(
             label = if (shareConfirmation != null) "Copied!" else "Share",
@@ -730,7 +828,7 @@ fun WineDetailContent(
                 },
                 onClick = {
                     showShareMenu = false
-                    showQrDialog = true
+                    viewModel.setQrDialogWineId(wine.id)
                 },
             )
         }
@@ -808,8 +906,8 @@ fun WineDetailContent(
             isFlaggingReview = isFlaggingReview,
             flagSuccess = flagSuccess,
             flagError = flagError,
-            onWriteReviewClick = { showWriteReview = true },
-            onEditReviewClick = { showWriteReview = true },
+            onWriteReviewClick = { viewModel.openWriteReview(wine.id, myReview) },
+            onEditReviewClick = { viewModel.openWriteReview(wine.id, myReview) },
             onDeleteReview = { viewModel.deleteMyReview(it) },
             onFlagReview = { email, reason -> viewModel.flagReview(wine.id, email, reason) },
             onClearFlagFeedback = { viewModel.clearFlagFeedback() },
@@ -818,35 +916,13 @@ fun WineDetailContent(
                 if (isLoggedIn) {
                     viewModel.loadMyReview(wine.id)
                 }
-            }
-        )
-    }
-    }
-
-    if (showWriteReview) {
-        WriteReviewDialog(
-            wineName = wine.name,
-            initialRating = myReview?.rating ?: 0,
-            initialReviewText = myReview?.reviewText ?: "",
-            isEditing = myReview != null,
-            isSubmitting = isSubmittingReview,
-            errorMsg = reviewSubmitError,
-            onDismiss = {
-                showWriteReview = false
-                viewModel.clearReviewFeedback()
             },
-            onSubmit = { rating, text ->
-                viewModel.submitReview(wine.id, rating, text, userName)
-            }
+            expandedReviewKeys = expandedReviewKeys,
+            onToggleReviewExpanded = { viewModel.toggleReviewExpanded(it) },
+            onRequestDeleteConfirm = { viewModel.openDeleteConfirm(wine.id) },
+            onRequestFlagReview = { email -> viewModel.openFlagReview(wine.id, email) },
         )
     }
-
-    if (showQrDialog) {
-        QrCodeDialog(
-            url = shareUrl,
-            title = wine.name,
-            onDismiss = { showQrDialog = false }
-        )
     }
 }
 
@@ -902,24 +978,33 @@ fun CompactScreenWinePage(
     lastError: String? = null,
     onRetry: (() -> Unit)? = null,
     recPanelExpanded: Boolean = false,
-    onRecPanelExpandedChange: (Boolean) -> Unit = {}
+    onRecPanelExpandedChange: (Boolean) -> Unit = {},
+    listState: LazyListState = rememberWdwLazyListState(),
+    detailScrollState: ScrollState = rememberScrollState(),
+    searchBarSlot: (@Composable () -> Unit)? = null,
+    onRecommendationWineClick: ((String) -> Unit)? = null,
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     Box(modifier = modifier.fillMaxSize()) {
     ShimmerHost(active = !isLoaded && favoriteWines.isEmpty()) {
         LazyColumn(
+            state = listState,
             cacheWindow = WdwListCacheWindow,
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
             item(key = "wine_compact_search", contentType = "search") {
-                SearchBar(
-                    label = "Search our wine list",
-                    query = searchQuery,
-                    onQueryChange = { viewModel.setSearchQuery(it) }
-                )
+                if (searchBarSlot != null) {
+                    searchBarSlot()
+                } else {
+                    SearchBar(
+                        label = "Search our wine list",
+                        query = searchQuery,
+                        onQueryChange = { viewModel.setSearchQuery(it) }
+                    )
+                }
             }
 
             // Only show panel if there are results or a fetch is in flight
@@ -931,11 +1016,15 @@ fun CompactScreenWinePage(
                         expanded = recPanelExpanded,
                         onExpandedChange = onRecPanelExpandedChange,
                         onWineClick = { name ->
-                            val match = favoriteWines.firstOrNull {
-                                it.name.equals(name, ignoreCase = true)
-                            }
-                            if (match != null) {
-                                viewModel.setSelectedWine(match)
+                            if (onRecommendationWineClick != null) {
+                                onRecommendationWineClick(name)
+                            } else {
+                                val match = favoriteWines.firstOrNull {
+                                    it.name.equals(name, ignoreCase = true)
+                                }
+                                if (match != null) {
+                                    viewModel.setSelectedWine(match)
+                                }
                             }
                         }
                     )
@@ -982,7 +1071,7 @@ fun CompactScreenWinePage(
                     key = { _, wine -> wine.id },
                     contentType = { _, _ -> "wine_card" },
                 ) { index, wine ->
-                    GridItemReveal(index = index, itemKey = "wine_mob_${wine.id}") {
+                    GridItemReveal(index = index, itemKey = "wine_${wine.id}") {
                         WineCard(
                             wine = wine,
                             isFavorite = true,
@@ -999,8 +1088,10 @@ fun CompactScreenWinePage(
     }
 
     var lastSelectedWine by remember { mutableStateOf<Wine?>(null) }
-    if (selectedWine != null) {
-        lastSelectedWine = selectedWine
+    SideEffect {
+        if (selectedWine != null) {
+            lastSelectedWine = selectedWine
+        }
     }
     AnimatedVisibility(
         visible = selectedWine != null,
@@ -1016,6 +1107,7 @@ fun CompactScreenWinePage(
                 userName = userName,
                 userEmail = userEmail,
                 isDetailVisible = selectedWine != null,
+                scrollState = detailScrollState,
                 onDismissRequest = {
                     viewModel.clearSelectedWine()
                 },
@@ -1040,7 +1132,11 @@ fun LargeScreenWinePage(
     lastError: String? = null,
     onRetry: (() -> Unit)? = null,
     recPanelExpanded: Boolean = false,
-    onRecPanelExpandedChange: (Boolean) -> Unit = {}
+    onRecPanelExpandedChange: (Boolean) -> Unit = {},
+    listState: LazyListState = rememberWdwLazyListState(),
+    detailScrollState: ScrollState = rememberScrollState(),
+    searchBarSlot: (@Composable () -> Unit)? = null,
+    onRecommendationWineClick: ((String) -> Unit)? = null,
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
@@ -1052,11 +1148,15 @@ fun LargeScreenWinePage(
                 .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            SearchBar(
-                label = "Search our wine list",
-                query = searchQuery,
-                onQueryChange = { viewModel.setSearchQuery(it) }
-            )
+            if (searchBarSlot != null) {
+                searchBarSlot()
+            } else {
+                SearchBar(
+                    label = "Search our wine list",
+                    query = searchQuery,
+                    onQueryChange = { viewModel.setSearchQuery(it) }
+                )
+            }
 
             if (!isLoaded && filteredWines.isEmpty()) {
                 ShimmerHost {
@@ -1100,10 +1200,9 @@ fun LargeScreenWinePage(
                             .padding(16.dp)
                             .semantics { heading() }
                     )
-                    val wineListState = rememberWdwLazyListState()
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
-                            state          = wineListState,
+                            state          = listState,
                             cacheWindow    = WdwListCacheWindow,
                             modifier       = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 120.dp)
@@ -1113,10 +1212,10 @@ fun LargeScreenWinePage(
                                 key = { it.id },
                                 contentType = { "wine_list_item" },
                             ) { wine ->
-                                ScrollReveal(itemKey = "wine_desk_${wine.id}") {
+                                ScrollReveal(itemKey = "wine_${wine.id}") {
                                     WineListItem(
                                         wine = wine,
-                                        isSelected = (wine == selectedWine),
+                                        isSelected = (wine.id == selectedWine?.id),
                                         onClick = { viewModel.setSelectedWine(wine) }
                                     )
                                 }
@@ -1124,7 +1223,7 @@ fun LargeScreenWinePage(
                             }
                         }
                         VerticalScrollbar(
-                            adapter  = rememberScrollbarAdapter(wineListState),
+                            adapter  = rememberScrollbarAdapter(listState),
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .fillMaxHeight()
@@ -1150,11 +1249,16 @@ fun LargeScreenWinePage(
                     expanded = recPanelExpanded,
                     onExpandedChange = onRecPanelExpandedChange,
                     onWineClick = { name ->
-                        viewModel.setSelectedWine(
-                            filteredWines.firstOrNull {
+                        if (onRecommendationWineClick != null) {
+                            onRecommendationWineClick(name)
+                        } else {
+                            val match = filteredWines.firstOrNull {
                                 it.name.equals(name, ignoreCase = true)
                             }
-                        )
+                            if (match != null) {
+                                viewModel.setSelectedWine(match)
+                            }
+                        }
                     }
                 )
             }
@@ -1188,7 +1292,8 @@ fun LargeScreenWinePage(
                             viewModel = viewModel,
                             isLoggedIn = isLoggedIn,
                             userName = userName,
-                            userEmail = userEmail
+                            userEmail = userEmail,
+                            scrollState = detailScrollState,
                         )
                     }
                 }

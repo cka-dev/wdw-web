@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +53,7 @@ import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailDefaults
 import androidx.compose.material3.WideNavigationRailItem
 import androidx.compose.material3.WideNavigationRailItemDefaults
+import androidx.compose.material3.WideNavigationRailState
 import androidx.compose.material3.WideNavigationRailValue
 import androidx.compose.material3.rememberWideNavigationRailState
 import androidx.compose.material3.FloatingActionButton
@@ -76,9 +75,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -99,7 +99,6 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.LoginUIState
@@ -443,10 +442,10 @@ fun WdwTabletNavigationRail(
     onThemeToggle: () -> Unit,
     onNavigate: (Route) -> Unit,
     modifier: Modifier = Modifier,
-) {
-    val railState = rememberWideNavigationRailState(
+    railState: WideNavigationRailState = rememberWideNavigationRailState(
         initialValue = WideNavigationRailValue.Collapsed,
-    )
+    ),
+) {
     val railExpanded = railState.targetValue == WideNavigationRailValue.Expanded
     val scope = rememberCoroutineScope()
 
@@ -623,13 +622,9 @@ fun NavDrawerContent(
     currentRoute: Route,
     isDarkTheme: Boolean = true,
     onThemeToggle: () -> Unit = {},
+    onContactClick: () -> Unit = {},
     onNavigate: (Route) -> Unit
 ) {
-    var showContactForm by remember { mutableStateOf(false) }
-    if (showContactForm) {
-        ContactFormDialog(onDismiss = { showContactForm = false })
-    }
-
     val drawerItems = listOf(
         Triple("Our Story",     Icons.Default.Info,  Route.About),
         Triple("Members",       WdwIcons.People,     Route.Members),
@@ -690,7 +685,7 @@ fun NavDrawerContent(
                 .fillMaxWidth()
                 .clickable {
                     hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
-                    showContactForm = true
+                    onContactClick()
                 }
                 .padding(vertical = 12.dp, horizontal = 12.dp)
         ) {
@@ -867,24 +862,11 @@ fun SearchBar(
     modifier: Modifier = Modifier
 ) {
     val state = rememberTextFieldState(initialText = query)
-    val latestQuery by rememberUpdatedState(query)
-    val latestOnQueryChange by rememberUpdatedState(onQueryChange)
-
-    LaunchedEffect(query) {
-        if (state.text.toString() != query) {
-            state.setTextAndPlaceCursorAtEnd(query)
-        }
-    }
-
-    LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }
-            .distinctUntilChanged()
-            .collect { current ->
-                if (current != latestQuery) {
-                    latestOnQueryChange(current)
-                }
-            }
-    }
+    SyncExternalTextFieldState(
+        state = state,
+        externalValue = query,
+        onValueChange = onQueryChange,
+    )
 
     val isDark = LocalIsDarkTheme.current
     val searchShape = RoundedCornerShape(12.dp)
@@ -939,36 +921,41 @@ fun SearchBar(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Toast(message: String) {
+fun Toast(
+    message: String,
+    isError: Boolean = false,
+    onDismiss: (() -> Unit)? = null,
+) {
     var showToast by remember { mutableStateOf(true) }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
     LaunchedEffect(key1 = message) {
+        showToast = true
         delay(3000)
         showToast = false
+        latestOnDismiss?.invoke()
     }
 
     if (showToast) {
-        BasicAlertDialog(
-            onDismissRequest = { showToast = false },
+        Popup(
+            alignment = Alignment.BottomCenter,
+            properties = PopupProperties(focusable = false),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                contentAlignment = Alignment.BottomCenter
+            Surface(
+                color = if (isError) Color(0xFFD32F2F) else Color(0xE61A1A1A),
+                shape = RoundedCornerShape(12.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.8f))
-                        .padding(16.dp)
-                ) {
-                    Text(text = message, color = Color.White)
-                }
+                Text(
+                    text = message,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
             }
         }
-
     }
 }
 

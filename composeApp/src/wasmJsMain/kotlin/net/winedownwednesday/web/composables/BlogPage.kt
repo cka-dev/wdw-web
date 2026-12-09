@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,14 +89,25 @@ fun BlogPage(
     val postBodyError by viewModel.postBodyError.collectAsStateWithLifecycle()
     val showTldr by viewModel.showTldr.collectAsStateWithLifecycle()
 
-    // Deep-link: auto-select a blog post by ID
+    // Deep-link: auto-select a blog post by ID; clear unmatched ID once loaded
     val pendingPostId by viewModel.pendingPostId.collectAsStateWithLifecycle()
-    LaunchedEffect(blogPosts, pendingPostId) {
+    LaunchedEffect(blogPosts, isLoading, pendingPostId) {
         val id = pendingPostId ?: return@LaunchedEffect
-        val match = blogPosts?.firstOrNull { it.id == id }
+        val posts = blogPosts
+        val match = posts?.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.selectPost(match)
             viewModel.clearPendingPostId()
+        } else if (!isLoading && posts != null) {
+            viewModel.clearPendingPostId()
+        }
+    }
+
+    // Hydrate cached TL;DR summary if user signs in while viewing an article
+    LaunchedEffect(isLoggedIn, selectedPost?.id) {
+        val postId = selectedPost?.id ?: return@LaunchedEffect
+        if (isLoggedIn) {
+            viewModel.hydrateSummaryIfCached(postId)
         }
     }
 
@@ -105,25 +117,21 @@ fun BlogPage(
         if (post != null) {
             val hash = "#blog?postId=${post.id}"
             kotlinx.browser.window.history.replaceState(
-                null?.toJsString(), "", hash
+                kotlinx.browser.window.history.state, "", hash
             )
         }
         onDispose {
             val cur = kotlinx.browser.window.location.hash
             if (selectedPost == null && (cur == "#blog" || cur.startsWith("#blog?"))) {
                 kotlinx.browser.window.history.replaceState(
-                    null?.toJsString(), "", "#blog"
+                    kotlinx.browser.window.history.state, "", "#blog"
                 )
             }
         }
     }
 
-    // On-demand TL;DR: collapse when switching posts (no eager LLM call on article open)
-    LaunchedEffect(selectedPost?.id) {
-        viewModel.setShowTldr(false)
-    }
-
     val isLoadingPostBody by viewModel.isLoadingPostBody.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
     val padding = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> 16.dp
@@ -134,7 +142,9 @@ fun BlogPage(
     }
 
     val isTouchDevice = LocalIsTouchDevice.current
-    var isRefreshing by remember { mutableStateOf(false) }
+    // Hoist list scroll state above AnimatedContent & loading branch so opening an
+    // article and pressing "Back to Posts" restores the user's exact scroll position.
+    val blogListState = rememberWdwLazyListState()
 
     val blogContent: @Composable () -> Unit = {
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.TopCenter) {
@@ -189,7 +199,7 @@ fun BlogPage(
                 val detailListState = rememberWdwLazyListState()
                 val detailScope = rememberCoroutineScope()
                 var shareConfirmation by remember(post.id) { mutableStateOf<String?>(null) }
-                var showQrDialog by remember(post.id) { mutableStateOf(false) }
+                var showQrDialog by rememberSaveable(post.id) { mutableStateOf(false) }
                 val shareUrl = buildShareUrl("blog", post.id)
                 val shareOrCopy = rememberShareOrCopy()
                 val bodyText = remember(post.id, post.content) {
@@ -208,8 +218,8 @@ fun BlogPage(
                 val summary = summaries[postId]
                 val isSummarizing = summarizing.contains(postId)
                 val summaryError = summaryErrors[postId]
-                val canSummarize = summary != null || isSummarizing ||
-                    (isLoggedIn && bodyText.length >= 50)
+                val canSummarize = isLoggedIn &&
+                    (summary != null || isSummarizing || bodyText.length >= 50)
 
                 LaunchedEffect(shareConfirmation) {
                     if (shareConfirmation != null) {
@@ -223,9 +233,6 @@ fun BlogPage(
                         title = post.title,
                         onDismiss = { showQrDialog = false }
                     )
-                }
-                LaunchedEffect(post.id) {
-                    detailListState.scrollToItem(0)
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
@@ -609,8 +616,7 @@ fun BlogPage(
                     )
                 }
             } else {
-                // List View - Grid or Centered List
-                val blogListState = rememberWdwLazyListState()
+                // List View - Grid or Centered List (uses hoisted blogListState)
                 Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state               = blogListState,
@@ -699,8 +705,7 @@ fun BlogPage(
         WdwPullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
-                isRefreshing = true
-                viewModel.refresh { isRefreshing = false }
+                viewModel.refresh {}
             },
             modifier = Modifier.fillMaxSize()
         ) { blogContent() }

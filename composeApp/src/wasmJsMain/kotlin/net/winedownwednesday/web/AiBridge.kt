@@ -133,6 +133,11 @@ external object AiBridge {
         idToken: String,
         functionUrl: String
     ): Promise<JsString>
+
+    /**
+     * Destroys all cached on-device handles (session, detector, translators).
+     */
+    fun destroy()
 }
 
 // Extension: generic authenticated POST for recommendation endpoints

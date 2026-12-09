@@ -1,5 +1,6 @@
 package net.winedownwednesday.web.viewmodels
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -69,26 +71,126 @@ class WinePageViewModel(
     private val _recPanelExpanded = MutableStateFlow(false)
     val recPanelExpanded: StateFlow<Boolean> = _recPanelExpanded.asStateFlow()
 
+    private val _isManualRefreshing = MutableStateFlow(false)
+    val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
+
+    // Hoisted dialog & draft state (survives Medium <-> Expanded resizes and tab switches)
+    private val _reviewDraft = MutableStateFlow<WineReviewDraft?>(null)
+    val reviewDraft: StateFlow<WineReviewDraft?> = _reviewDraft.asStateFlow()
+
+    private val _flagDraft = MutableStateFlow<FlagReviewDraft?>(null)
+    val flagDraft: StateFlow<FlagReviewDraft?> = _flagDraft.asStateFlow()
+
+    private val _deleteConfirmWineId = MutableStateFlow<Long?>(null)
+    val deleteConfirmWineId: StateFlow<Long?> = _deleteConfirmWineId.asStateFlow()
+
+    private val _qrDialogWineId = MutableStateFlow<Long?>(null)
+    val qrDialogWineId: StateFlow<Long?> = _qrDialogWineId.asStateFlow()
+
+    private val _expandedReviewKeys = MutableStateFlow<Set<String>>(emptySet())
+    val expandedReviewKeys: StateFlow<Set<String>> = _expandedReviewKeys.asStateFlow()
+
     fun setSearchQuery(query: String) { _searchQuery.value = query }
     fun setRecPanelExpanded(expanded: Boolean) { _recPanelExpanded.value = expanded }
+
+    fun openWriteReview(wineId: Long, existingReview: WineReview?) {
+        clearReviewFeedback()
+        val current = _reviewDraft.value
+        if (current != null && current.wineId == wineId) return
+        _reviewDraft.value = WineReviewDraft(
+            wineId = wineId,
+            rating = existingReview?.rating ?: 0,
+            reviewText = existingReview?.reviewText ?: "",
+            isEditing = existingReview != null,
+        )
+    }
+
+    fun updateReviewDraftRating(rating: Int) {
+        _reviewDraft.update { it?.copy(rating = rating) }
+    }
+
+    fun updateReviewDraftText(text: String) {
+        _reviewDraft.update { it?.copy(reviewText = text) }
+    }
+
+    fun closeWriteReview() {
+        _reviewDraft.value = null
+        clearReviewFeedback()
+    }
+
+    fun openFlagReview(wineId: Long, reviewerEmail: String) {
+        clearFlagFeedback()
+        _flagDraft.value = FlagReviewDraft(
+            wineId = wineId,
+            reviewerEmail = reviewerEmail,
+            reason = "",
+        )
+    }
+
+    fun updateFlagDraftReason(reason: String) {
+        _flagDraft.update { it?.copy(reason = reason) }
+    }
+
+    fun closeFlagReview() {
+        _flagDraft.value = null
+        clearFlagFeedback()
+    }
+
+    fun openDeleteConfirm(wineId: Long) {
+        _deleteConfirmWineId.value = wineId
+    }
+
+    fun closeDeleteConfirm() {
+        _deleteConfirmWineId.value = null
+    }
+
+    fun setQrDialogWineId(wineId: Long?) {
+        _qrDialogWineId.value = wineId
+    }
+
+    fun toggleReviewExpanded(reviewKey: String) {
+        _expandedReviewKeys.update { current ->
+            if (reviewKey in current) current - reviewKey else current + reviewKey
+        }
+    }
 
     // Per-wine in-memory review cache + active job cancellation for snappy wine switching
     private val reviewsMemoryCache = mutableMapOf<Long, List<WineReview>>()
     private val reviewsHasMoreCache = mutableMapOf<Long, Boolean>()
     private val myReviewMemoryCache = mutableMapOf<Long, WineReview?>()
     private var loadReviewsJob: Job? = null
+    private var loadReviewsRequestId: Long = 0L
     private var loadMyReviewJob: Job? = null
+    private var loadMyReviewRequestId: Long = 0L
+    private var submitReviewJob: Job? = null
+    private var deleteReviewJob: Job? = null
+    private var flagReviewJob: Job? = null
     private var fetchRecsJob: Job? = null
     private var userSessionEpoch: Long = 0L
+
+    init {
+        viewModelScope.launch {
+            repository.wineList.collect { wines ->
+                val current = _selectedWine.value ?: return@collect
+                val updated = wines?.firstOrNull { it.id == current.id } ?: return@collect
+                if (updated != current) {
+                    _selectedWine.value = updated
+                }
+            }
+        }
+    }
 
     fun setSelectedWine(wine: Wine?) {
         val previousId = _selectedWine.value?.id
         _selectedWine.value = wine
         if (wine != null) {
             if (wine.id == previousId && _hasFetchedReviews.value) {
+                if (isSignedIn() && !myReviewMemoryCache.containsKey(wine.id)) {
+                    loadMyReview(wine.id)
+                }
                 return
             }
-            _reviewDeleteError.value = null
+            clearSelectionScopedModalsAndFeedback()
             loadReviewsForWine(wine.id)
             if (isSignedIn()) {
                 loadMyReview(wine.id)
@@ -98,12 +200,26 @@ class WinePageViewModel(
         } else {
             loadReviewsJob?.cancel()
             loadMyReviewJob?.cancel()
+            loadReviewsRequestId++
+            loadMyReviewRequestId++
+            clearSelectionScopedModalsAndFeedback()
             _reviewsForSelectedWine.value = emptyList()
             _myReviewForSelectedWine.value = null
             _hasFetchedReviews.value = false
             _isLoadingReviews.value = false
-            _reviewDeleteError.value = null
         }
+    }
+
+    private fun clearSelectionScopedModalsAndFeedback() {
+        _reviewDraft.value = null
+        _flagDraft.value = null
+        _deleteConfirmWineId.value = null
+        _qrDialogWineId.value = null
+        _reviewDeleteError.value = null
+        _reviewSubmitError.value = null
+        _reviewSubmitSuccess.value = false
+        _flagError.value = null
+        _flagSuccess.value = false
     }
 
     private fun isSignedIn(): Boolean = try {
@@ -115,12 +231,14 @@ class WinePageViewModel(
     fun clearSelectedWine() {
         loadReviewsJob?.cancel()
         loadMyReviewJob?.cancel()
+        loadReviewsRequestId++
+        loadMyReviewRequestId++
         _selectedWine.value = null
+        clearSelectionScopedModalsAndFeedback()
         _reviewsForSelectedWine.value = emptyList()
         _myReviewForSelectedWine.value = null
         _hasFetchedReviews.value = false
         _isLoadingReviews.value = false
-        _reviewDeleteError.value = null
     }
 
     // ─── Review state ─────────────────────────────────────────────────────────
@@ -158,6 +276,7 @@ class WinePageViewModel(
 
     fun loadReviewsForWine(wineId: Long, forceRefresh: Boolean = false) {
         loadReviewsJob?.cancel()
+        val requestId = ++loadReviewsRequestId
         loadReviewsJob = viewModelScope.launch {
             // 1. Instant hit from in-memory cache
             val memCached = reviewsMemoryCache[wineId]
@@ -168,14 +287,21 @@ class WinePageViewModel(
                 if (!forceRefresh) {
                     // Revalidate silently in background if online
                     if (NetworkMonitor.isOnline.value) {
-                        val fresh = repository.getWineReviews(wineId)
-                        if (fresh != null) {
-                            reviewsMemoryCache[wineId] = fresh.reviews
-                            reviewsHasMoreCache[wineId] = fresh.hasMore
-                            LocalCacheStore.saveWineReviews(wineId, fresh)
-                            if (_selectedWine.value?.id == wineId) {
-                                _reviewsForSelectedWine.value = fresh.reviews
+                        try {
+                            val fresh = repository.getWineReviews(wineId)
+                            if (!isActive || requestId != loadReviewsRequestId) return@launch
+                            if (fresh != null) {
+                                reviewsMemoryCache[wineId] = fresh.reviews
+                                reviewsHasMoreCache[wineId] = fresh.hasMore
+                                LocalCacheStore.saveWineReviews(wineId, fresh)
+                                if (_selectedWine.value?.id == wineId) {
+                                    _reviewsForSelectedWine.value = fresh.reviews
+                                }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Keep cached reviews intact on silent revalidation failure
                         }
                     }
                     return@launch
@@ -185,6 +311,7 @@ class WinePageViewModel(
                 _hasFetchedReviews.value = false
                 // 2. Hydrate from IndexedDB before hitting network
                 val diskCached = LocalCacheStore.loadWineReviews(wineId)
+                if (!isActive || requestId != loadReviewsRequestId) return@launch
                 if (diskCached != null) {
                     reviewsMemoryCache[wineId] = diskCached.data.reviews
                     reviewsHasMoreCache[wineId] = diskCached.data.hasMore
@@ -197,7 +324,7 @@ class WinePageViewModel(
             }
 
             if (!NetworkMonitor.isOnline.value) {
-                if (_selectedWine.value?.id == wineId) {
+                if (requestId == loadReviewsRequestId && _selectedWine.value?.id == wineId) {
                     _isLoadingReviews.value = false
                 }
                 return@launch
@@ -205,6 +332,7 @@ class WinePageViewModel(
 
             try {
                 val response = repository.getWineReviews(wineId)
+                if (!isActive || requestId != loadReviewsRequestId) return@launch
                 if (response != null) {
                     reviewsMemoryCache[wineId] = response.reviews
                     reviewsHasMoreCache[wineId] = response.hasMore
@@ -214,10 +342,12 @@ class WinePageViewModel(
                         _hasFetchedReviews.value = true
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Keep any cached reviews intact on network error
             } finally {
-                if (_selectedWine.value?.id == wineId) {
+                if (requestId == loadReviewsRequestId && _selectedWine.value?.id == wineId) {
                     _isLoadingReviews.value = false
                 }
             }
@@ -226,23 +356,28 @@ class WinePageViewModel(
 
     fun loadMyReview(wineId: Long) {
         loadMyReviewJob?.cancel()
+        val requestId = ++loadMyReviewRequestId
         if (!isSignedIn()) {
             _myReviewForSelectedWine.value = null
             return
         }
-        if (myReviewMemoryCache.containsKey(wineId)) {
-            _myReviewForSelectedWine.value = myReviewMemoryCache[wineId]
-        }
+        // Always update immediately (null on cache miss) so the previous wine's
+        // review never leaks onto the newly selected wine while loading or offline.
+        _myReviewForSelectedWine.value = myReviewMemoryCache[wineId]
         if (!NetworkMonitor.isOnline.value) return
         val epoch = userSessionEpoch
         loadMyReviewJob = viewModelScope.launch {
             try {
                 val fetched = repository.getMyWineReview(wineId)
-                if (!isActive || epoch != userSessionEpoch) return@launch
+                if (!isActive || epoch != userSessionEpoch || requestId != loadMyReviewRequestId) {
+                    return@launch
+                }
                 myReviewMemoryCache[wineId] = fetched
                 if (_selectedWine.value?.id == wineId) {
                     _myReviewForSelectedWine.value = fetched
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {}
         }
     }
@@ -334,11 +469,14 @@ class WinePageViewModel(
     }
 
     fun submitReview(wineId: Long, rating: Int, reviewText: String?, userName: String?) {
+        if (_isSubmittingReview.value) return
         if (!NetworkMonitor.isOnline.value) {
             _reviewSubmitError.value = "You're offline. Reconnect to submit a review."
             return
         }
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        submitReviewJob?.cancel()
+        submitReviewJob = viewModelScope.launch {
             _isSubmittingReview.value = true
             _reviewSubmitError.value = null
             _reviewSubmitSuccess.value = false
@@ -400,7 +538,11 @@ class WinePageViewModel(
                     userName = trimmedName
                 )
                 val ok = repository.submitWineReview(request)
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 if (ok) {
+                    if (_reviewDraft.value?.wineId == wineId) {
+                        _reviewDraft.value = null
+                    }
                     if (_selectedWine.value?.id == wineId) {
                         _reviewSubmitSuccess.value = true
                     }
@@ -418,23 +560,32 @@ class WinePageViewModel(
                         _reviewSubmitError.value = "Failed to submit review. Please try again."
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
-                if (_selectedWine.value?.id == wineId) {
-                    _reviewSubmitError.value = e.message ?: "An error occurred."
+                if (epoch == userSessionEpoch) {
+                    rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
+                    if (_selectedWine.value?.id == wineId) {
+                        _reviewSubmitError.value = e.message ?: "An error occurred."
+                    }
                 }
             } finally {
-                _isSubmittingReview.value = false
+                if (epoch == userSessionEpoch) {
+                    _isSubmittingReview.value = false
+                }
             }
         }
     }
 
     fun deleteMyReview(wineId: Long) {
+        if (_isDeletingReview.value) return
         if (!NetworkMonitor.isOnline.value) {
             _reviewDeleteError.value = "You're offline. Reconnect to delete your review."
             return
         }
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        deleteReviewJob?.cancel()
+        deleteReviewJob = viewModelScope.launch {
             _isDeletingReview.value = true
             _reviewDeleteError.value = null
             val previousReviews = reviewsMemoryCache[wineId]
@@ -476,6 +627,7 @@ class WinePageViewModel(
 
             try {
                 val ok = repository.deleteMyWineReview(wineId)
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 if (ok) {
                     LocalCacheStore.saveWineReviews(
                         wineId,
@@ -487,13 +639,19 @@ class WinePageViewModel(
                         _reviewDeleteError.value = "Failed to delete review. Please try again."
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
-                if (_selectedWine.value?.id == wineId) {
-                    _reviewDeleteError.value = e.message ?: "Failed to delete review. Please try again."
+                if (epoch == userSessionEpoch) {
+                    rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
+                    if (_selectedWine.value?.id == wineId) {
+                        _reviewDeleteError.value = e.message ?: "Failed to delete review. Please try again."
+                    }
                 }
             } finally {
-                _isDeletingReview.value = false
+                if (epoch == userSessionEpoch) {
+                    _isDeletingReview.value = false
+                }
             }
         }
     }
@@ -508,7 +666,10 @@ class WinePageViewModel(
     val flagError: StateFlow<String?> = _flagError.asStateFlow()
 
     fun flagReview(wineId: Long, reviewerEmail: String, reason: String?) {
-        viewModelScope.launch {
+        if (_isFlaggingReview.value) return
+        val epoch = userSessionEpoch
+        flagReviewJob?.cancel()
+        flagReviewJob = viewModelScope.launch {
             _isFlaggingReview.value = true
             _flagError.value = null
             _flagSuccess.value = false
@@ -520,11 +681,18 @@ class WinePageViewModel(
                         reason = reason?.trim()?.takeIf { it.isNotEmpty() }
                     )
                 )
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 _flagSuccess.value = true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _flagError.value = e.message ?: "Failed to submit flag."
+                if (epoch == userSessionEpoch) {
+                    _flagError.value = e.message ?: "Failed to submit flag."
+                }
             } finally {
-                _isFlaggingReview.value = false
+                if (epoch == userSessionEpoch) {
+                    _isFlaggingReview.value = false
+                }
             }
         }
     }
@@ -547,12 +715,25 @@ class WinePageViewModel(
         userSessionEpoch++
         loadMyReviewJob?.cancel()
         loadMyReviewJob = null
+        loadMyReviewRequestId++
+        submitReviewJob?.cancel()
+        submitReviewJob = null
+        deleteReviewJob?.cancel()
+        deleteReviewJob = null
+        flagReviewJob?.cancel()
+        flagReviewJob = null
         fetchRecsJob?.cancel()
         fetchRecsJob = null
         myReviewMemoryCache.clear()
         _myReviewForSelectedWine.value = null
         _vinoRecommendations.value = emptyList()
         _isFetchingRecs.value = false
+        _isSubmittingReview.value = false
+        _isDeletingReview.value = false
+        _isFlaggingReview.value = false
+        _reviewDraft.value = null
+        _flagDraft.value = null
+        _deleteConfirmWineId.value = null
         _reviewSubmitError.value = null
         _reviewDeleteError.value = null
         _reviewSubmitSuccess.value = false
@@ -560,10 +741,16 @@ class WinePageViewModel(
         _flagSuccess.value = false
     }
 
-    fun refresh(onComplete: () -> Unit) {
+    fun refresh(onComplete: () -> Unit = {}) {
+        if (_isManualRefreshing.value) return
         viewModelScope.launch {
-            repository.refreshAll()
-            onComplete()
+            _isManualRefreshing.value = true
+            try {
+                repository.refreshAll()
+            } finally {
+                _isManualRefreshing.value = false
+                onComplete()
+            }
         }
     }
 
@@ -602,6 +789,8 @@ class WinePageViewModel(
                 val recsJson = decoded["recommendations"]?.toString() ?: "[]"
                 _vinoRecommendations.value = JsonInstanceProvider.json
                     .decodeFromString(recsJson)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // Silent fail — recommendations are non-critical
             } finally {
@@ -612,6 +801,19 @@ class WinePageViewModel(
         }
     }
 }
+
+data class WineReviewDraft(
+    val wineId: Long,
+    val rating: Int,
+    val reviewText: String,
+    val isEditing: Boolean,
+)
+
+data class FlagReviewDraft(
+    val wineId: Long,
+    val reviewerEmail: String,
+    val reason: String = "",
+)
 
 // ─── Wine Recommendation model ────────────────────────────────────────────────
 

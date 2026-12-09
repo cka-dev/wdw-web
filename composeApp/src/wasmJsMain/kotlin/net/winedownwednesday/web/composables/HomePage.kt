@@ -52,12 +52,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,9 +130,13 @@ fun HomePage(
     val campaignName by viewModel.campaignName.collectAsStateWithLifecycle()
     val campaignDescription by viewModel.campaignDescription.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
-
-    var selectedEvent by remember { mutableStateOf<Event?>(null) }
-    var selectedWine by remember { mutableStateOf<Wine?>(null) }
+    val selectedEvent by viewModel.selectedEvent.collectAsStateWithLifecycle()
+    val selectedWine by viewModel.selectedWine.collectAsStateWithLifecycle()
+    val selectedSpotlightMember by viewModel.selectedSpotlightMember.collectAsStateWithLifecycle()
+    val eventCarouselIndex by viewModel.eventCarouselIndex.collectAsStateWithLifecycle()
+    val wineCarouselIndex by viewModel.wineCarouselIndex.collectAsStateWithLifecycle()
+    val spotlightCarouselIndex by viewModel.spotlightCarouselIndex.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
     val verticalPadding = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> 20.dp
@@ -144,7 +150,6 @@ fun HomePage(
     ) {
         val homeListState = rememberWdwLazyListState()
         val isTouchDevice = LocalIsTouchDevice.current
-        var isRefreshing by remember { mutableStateOf(false) }
 
         val content: @Composable () -> Unit = {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -183,6 +188,13 @@ fun HomePage(
                     }
                     subtitleVisible = true
                     viewModel.hasPlayedHeroIntro = true
+                }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        if (displayedTitle.isNotEmpty()) {
+                            viewModel.hasPlayedHeroIntro = true
+                        }
+                    }
                 }
                 val playfair = displayFontFamily()
                 SelectionContainer {
@@ -281,32 +293,51 @@ fun HomePage(
                                 else -> Modifier.widthIn(max = 1280.dp).fillMaxWidth()
                             },
                         ) {
-                            SlideInCard(delayMs = 0) {
+                            HomeCardReveal(
+                                alreadyRevealed = viewModel.hasShownHomeCards,
+                                delayMs = 0,
+                            ) {
                                 AutoScrollingEventDisplay(
                                     events = upcomingEvents,
                                     sizeInfo = sizeInfo,
-                                    onEventDetailsClick = { event -> selectedEvent = event },
+                                    onEventDetailsClick = { event -> viewModel.selectEvent(event) },
+                                    savedIndex = eventCarouselIndex,
+                                    onIndexChange = { viewModel.setEventCarouselIndex(it) },
                                     isLoaded = eventsLoaded,
                                     lastError = lastError,
                                     onRetry = { viewModel.refresh {} },
                                 )
                             }
-                            SlideInCard(delayMs = 60) {
+                            HomeCardReveal(
+                                alreadyRevealed = viewModel.hasShownHomeCards,
+                                delayMs = 60,
+                            ) {
                                 AutoScrollingWineListHorizontal(
                                     title = campaignName,
                                     description = campaignDescription,
                                     wines = featuredWines,
                                     sizeInfo = sizeInfo,
-                                    onWineDetailsClick = { wine -> selectedWine = wine },
+                                    onWineDetailsClick = { wine -> viewModel.selectWine(wine) },
+                                    savedIndex = wineCarouselIndex,
+                                    onIndexChange = { viewModel.setWineCarouselIndex(it) },
                                     isLoaded = winesLoaded,
                                     lastError = lastError,
                                     onRetry = { viewModel.refresh {} },
                                 )
                             }
-                            SlideInCard(delayMs = 120) {
+                            HomeCardReveal(
+                                alreadyRevealed = viewModel.hasShownHomeCards,
+                                delayMs = 120,
+                                onRevealed = { viewModel.hasShownHomeCards = true },
+                            ) {
                                 MemberSpotlightCard(
                                     members = highlightedMembers,
                                     sizeInfo = sizeInfo,
+                                    savedIndex = spotlightCarouselIndex,
+                                    onIndexChange = { viewModel.setSpotlightCarouselIndex(it) },
+                                    onMemberDetailsClick = { member ->
+                                        viewModel.selectSpotlightMember(member)
+                                    },
                                     isLoaded = spotlightLoaded,
                                     lastError = lastError,
                                     onRetry = { viewModel.refresh {} },
@@ -332,8 +363,7 @@ fun HomePage(
             WdwPullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = {
-                    isRefreshing = true
-                    viewModel.refresh { isRefreshing = false }
+                    viewModel.refresh {}
                 },
                 modifier = Modifier.fillMaxSize()
             ) { content() }
@@ -346,15 +376,54 @@ fun HomePage(
         EventDetailsDialog(
             event = event,
             isCompactScreen = sizeInfo.useCompactNav,
-            onDismiss = { selectedEvent = null }
+            onDismiss = { viewModel.selectEvent(null) }
         )
     }
     selectedWine?.let { wine ->
         WineDetailsDialog(
             wine = wine,
             isCompactScreen = sizeInfo.useCompactNav,
-            onDismiss = { selectedWine = null }
+            onDismiss = { viewModel.selectWine(null) }
         )
+    }
+    selectedSpotlightMember?.let { member ->
+        MemberDetailsDialog(
+            member = member,
+            isCompactScreen = sizeInfo.useCompactNav,
+            onDismiss = { viewModel.selectSpotlightMember(null) }
+        )
+    }
+}
+
+@Composable
+private fun HomeCardReveal(
+    alreadyRevealed: Boolean,
+    delayMs: Int = 0,
+    onRevealed: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val latestOnRevealed by rememberUpdatedState(onRevealed)
+    var appeared by remember { mutableStateOf(alreadyRevealed) }
+    LaunchedEffect(Unit) {
+        if (appeared) return@LaunchedEffect
+        if (delayMs > 0) delay(delayMs.toLong())
+        appeared = true
+        latestOnRevealed?.invoke()
+    }
+    val progress by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0f,
+        animationSpec = tween(durationMillis = 360, easing = EaseOut),
+        label = "homeCardReveal"
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val slideOffsetPx = remember(density) { with(density) { 20.dp.toPx() } }
+    Box(
+        modifier = Modifier.graphicsLayer {
+            translationX = slideOffsetPx * (1f - progress)
+            alpha = progress
+        }
+    ) {
+        content()
     }
 }
 
@@ -382,6 +451,8 @@ fun AutoScrollingEventDisplay(
     isLoaded: Boolean = false,
     lastError: String? = null,
     onRetry: (() -> Unit)? = null,
+    savedIndex: Int = 0,
+    onIndexChange: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (events.size <= 1) {
@@ -397,14 +468,18 @@ fun AutoScrollingEventDisplay(
         )
         return
     }
-    var localIndex by remember { mutableIntStateOf(0) }
+    var localIndex by remember {
+        mutableIntStateOf(savedIndex.coerceIn(0, events.lastIndex))
+    }
     var isCarouselVisible by remember { mutableStateOf(true) }
+    val latestOnIndexChange by rememberUpdatedState(onIndexChange)
     LaunchedEffect(events.size, currentIndex, isCarouselVisible) {
         if (currentIndex != null || !isCarouselVisible) return@LaunchedEffect
         localIndex = localIndex.coerceIn(0, events.lastIndex)
         while (true) {
             delay(5000L)
             localIndex = (localIndex + 1) % events.size
+            latestOnIndexChange?.invoke(localIndex)
         }
     }
     val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, events.size) }
@@ -481,6 +556,8 @@ fun AutoScrollingWineListHorizontal(
     isLoaded: Boolean = false,
     lastError: String? = null,
     onRetry: (() -> Unit)? = null,
+    savedIndex: Int = 0,
+    onIndexChange: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (wines.size <= 1) {
@@ -497,14 +574,18 @@ fun AutoScrollingWineListHorizontal(
         )
         return
     }
-    var localIndex by remember { mutableIntStateOf(0) }
+    var localIndex by remember {
+        mutableIntStateOf(savedIndex.coerceIn(0, wines.lastIndex))
+    }
     var isCarouselVisible by remember { mutableStateOf(true) }
+    val latestOnIndexChange by rememberUpdatedState(onIndexChange)
     LaunchedEffect(wines.size, currentIndex, isCarouselVisible) {
         if (currentIndex != null || !isCarouselVisible) return@LaunchedEffect
         localIndex = localIndex.coerceIn(0, wines.lastIndex)
         while (true) {
             delay(5000L)
             localIndex = (localIndex + 1) % wines.size
+            latestOnIndexChange?.invoke(localIndex)
         }
     }
     val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, wines.size) }
@@ -1087,19 +1168,28 @@ fun MemberSpotlightCard(
     isLoaded: Boolean = true,
     lastError: String? = null,
     onRetry: (() -> Unit)? = null,
+    savedIndex: Int = 0,
+    onIndexChange: ((Int) -> Unit)? = null,
+    onMemberDetailsClick: ((Member) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showDetailsMember by remember { mutableStateOf<Member?>(null) }
 
     // Auto-scroll carousel index for multiple members (pauses when scrolled off-screen)
-    var spotlightIndex by remember { mutableIntStateOf(0) }
+    var spotlightIndex by remember {
+        mutableIntStateOf(
+            if (members.isEmpty()) 0 else savedIndex.coerceIn(0, members.lastIndex)
+        )
+    }
     var isSpotlightVisible by remember { mutableStateOf(true) }
+    val latestOnIndexChange by rememberUpdatedState(onIndexChange)
     LaunchedEffect(members.size, isSpotlightVisible) {
         spotlightIndex = if (members.isEmpty()) 0 else spotlightIndex.coerceIn(0, members.lastIndex)
         if (members.size > 1 && isSpotlightVisible) {
             while (true) {
                 delay(5000L)
                 spotlightIndex = (spotlightIndex + 1) % members.size
+                latestOnIndexChange?.invoke(spotlightIndex)
             }
         }
     }
@@ -1129,7 +1219,12 @@ fun MemberSpotlightCard(
                 if (members.isNotEmpty()) {
                     Modifier.clickable {
                         val idx = spotlightIndex.coerceIn(0, members.lastIndex)
-                        showDetailsMember = members[idx]
+                        val target = members[idx]
+                        if (onMemberDetailsClick != null) {
+                            onMemberDetailsClick(target)
+                        } else {
+                            showDetailsMember = target
+                        }
                     }
                 } else Modifier
             ),

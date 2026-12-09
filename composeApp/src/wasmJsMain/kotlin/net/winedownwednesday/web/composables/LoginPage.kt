@@ -15,9 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,13 +27,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,7 +48,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 
@@ -64,23 +59,42 @@ fun LoginScreen(
 ) {
     val email by viewModel.email.collectAsStateWithLifecycle()
     val emailState = rememberTextFieldState(initialText = email)
-    val latestEmail by rememberUpdatedState(email)
-    LaunchedEffect(email) {
-        if (emailState.text.toString() != email) {
-            emailState.setTextAndPlaceCursorAtEnd(email)
-        }
-    }
-    LaunchedEffect(emailState) {
-        snapshotFlow { emailState.text.toString() }
-            .distinctUntilChanged()
-            .collect { current ->
-                if (current != latestEmail) viewModel.setEmail(current)
-            }
-    }
+    SyncExternalTextFieldState(
+        state = emailState,
+        externalValue = email,
+        onValueChange = viewModel::setEmail,
+    )
     var isRegistering by rememberSaveable { mutableStateOf(false) }
     var isShowingOtherOptions by rememberSaveable { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val coroutineScope = rememberCoroutineScope()
+
+    // Clear stale error banner when leaving the Login route (AUTH-17).
+    DisposableEffect(viewModel) {
+        onDispose {
+            if (viewModel.uiState.value is LoginUIState.Error) {
+                viewModel.resetToIdle()
+            }
+        }
+    }
+
+    // Single top-level UI-state side-effect handler (outside Crossfade) that
+    // only vibrates on transitions into Error/Authenticated (AUTH-17).
+    var lastHandledUiState by remember { mutableStateOf<LoginUIState>(LoginUIState.Idle) }
+    LaunchedEffect(uiState) {
+        if (uiState != lastHandledUiState) {
+            lastHandledUiState = uiState
+            when (uiState) {
+                is LoginUIState.Error -> {
+                    hapticVibratePattern(HapticPattern.ERROR, HapticCategory.ALERTS)
+                }
+                is LoginUIState.Authenticated -> {
+                    hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+                    onLoginSuccess()
+                }
+                else -> Unit
+            }
+        }
+    }
 
     val isDark = LocalIsDarkTheme.current
     val meshBackdrop = rememberWdwHeroMeshPainter(isDark = isDark)
@@ -129,22 +143,10 @@ fun LoginScreen(
                                     viewModel.resetToIdle()
                                 },
                                 viewModel = viewModel,
-                                onLoginSuccess = onLoginSuccess
+                                onLoginSuccess = onLoginSuccess,
+                                emailState = emailState,
                             )
                         } else {
-                            LaunchedEffect(uiState) {
-                                when (uiState) {
-                                    is LoginUIState.Error -> {
-                                        hapticVibratePattern(HapticPattern.ERROR, HapticCategory.ALERTS)
-                                    }
-                                    is LoginUIState.Authenticated -> {
-                                        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-                                        onLoginSuccess()
-                                    }
-                                    else -> Unit
-                                }
-                            }
-
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -186,11 +188,13 @@ fun LoginScreen(
                                                 return@onKeyEvent false
                                             }
                                             return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
-                                                val currentEmail = emailState.text.toString()
-                                                if (isRegistering) {
-                                                    viewModel.registerPasskeyV2(email = currentEmail)
-                                                } else {
-                                                    viewModel.authenticateWithPasskeyV2(email = currentEmail)
+                                                val currentEmail = emailState.text.toString().trim()
+                                                if (currentEmail.isNotBlank()) {
+                                                    if (isRegistering) {
+                                                        viewModel.registerPasskeyV2(email = currentEmail)
+                                                    } else {
+                                                        viewModel.authenticateWithPasskeyV2(email = currentEmail)
+                                                    }
                                                 }
                                                 true
                                             } else {
@@ -209,15 +213,14 @@ fun LoginScreen(
 
                                 Button(
                                     onClick = {
-                                        coroutineScope.launch {
-                                            if (isRegistering) {
-                                                viewModel.registerPasskeyV2(email = email)
-                                            } else {
-                                                viewModel.authenticateWithPasskeyV2(email = email)
-                                            }
+                                        val currentEmail = emailState.text.toString().trim()
+                                        if (isRegistering) {
+                                            viewModel.registerPasskeyV2(email = currentEmail)
+                                        } else {
+                                            viewModel.authenticateWithPasskeyV2(email = currentEmail)
                                         }
                                     },
-                                    enabled = !isLoading && email.isNotBlank(),
+                                    enabled = !isLoading && emailState.text.isNotBlank(),
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -238,6 +241,7 @@ fun LoginScreen(
                                     onClick = {
                                         isRegistering = !isRegistering
                                         viewModel.checkIsNewUser(isRegistering)
+                                        viewModel.resetToIdle()
                                     },
                                     enabled = !isLoading,
                                     modifier = Modifier.fillMaxWidth(),

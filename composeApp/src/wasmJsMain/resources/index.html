@@ -400,6 +400,11 @@
             attachShadowSanitizer(node.shadowRoot);
             found = true;
         }
+        var appRoot = document.getElementById('wdw-app');
+        if (appRoot && appRoot.shadowRoot) {
+            attachShadowSanitizer(appRoot.shadowRoot);
+            found = true;
+        }
         if (node.querySelectorAll) {
             var els = node.querySelectorAll('compose-component, compose-component *');
             for (var i = 0; i < els.length; i++) {
@@ -417,6 +422,7 @@
             var hasCompose = !!(
                 document.querySelector('compose-component') ||
                 (document.body && document.body.shadowRoot) ||
+                (document.getElementById('wdw-app') && document.getElementById('wdw-app').shadowRoot) ||
                 document.querySelector('canvas')
             );
             if (hasCompose) {
@@ -427,6 +433,8 @@
             }
         });
         obs.observe(document.documentElement, { childList: true, subtree: true });
+        // Safety bound: disconnect boot observer if CMP renders without a ShadowRoot
+        setTimeout(function() { obs.disconnect(); }, 15000);
     }
 })();
 </script>
@@ -589,6 +597,8 @@
     }
 
     function getRenderRoot() {
+        var appRoot = document.getElementById('wdw-app');
+        if (appRoot && appRoot.shadowRoot) return appRoot.shadowRoot;
         var sr = document.body.shadowRoot;
         if (sr) return sr;
         return document.body;

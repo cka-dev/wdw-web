@@ -57,6 +57,7 @@ private external fun jsPrefersReducedMotion(): Boolean
  * **zero recompositions** per frame (read exclusively inside `drawBehind`).
  */
 val LocalShimmerProgress = compositionLocalOf<State<Float>?> { null }
+private val LocalHasShimmerHost = compositionLocalOf { false }
 
 @Composable
 fun ShimmerHost(
@@ -78,7 +79,10 @@ fun ShimmerHost(
             label = "wdwShimmerProgress",
         )
     }
-    CompositionLocalProvider(LocalShimmerProgress provides progressState) {
+    CompositionLocalProvider(
+        LocalHasShimmerHost provides true,
+        LocalShimmerProgress provides progressState,
+    ) {
         content()
     }
 }
@@ -99,8 +103,9 @@ fun SkeletonBox(
         listOf(baseColor, highlightColor, baseColor)
     }
 
+    val hasHost = LocalHasShimmerHost.current
     val hostProgress = LocalShimmerProgress.current
-    val localProgress = if (hostProgress != null) {
+    val localProgress = if (hasHost) {
         hostProgress
     } else {
         val reducedMotion = remember { jsPrefersReducedMotion() }

@@ -62,31 +62,44 @@ import kotlinx.coroutines.delay
             return window.__wdwQrCodeLoadPromise;
         }
         window.__wdwQrCodeLoadPromise = new Promise((resolve, reject) => {
-            let script = document.getElementById(SCRIPT_ID);
-            if (!script) {
-                script = document.createElement('script');
-                script.id = SCRIPT_ID;
-                script.src = SCRIPT_URL;
-                script.crossOrigin = 'anonymous';
-                document.head.appendChild(script);
+            let existing = document.getElementById(SCRIPT_ID);
+            if (existing && existing.parentNode) {
+                existing.parentNode.removeChild(existing);
             }
-            const handleLoad = () => {
-                if (typeof QRCodeStyling !== 'undefined') {
-                    resolve();
-                } else {
-                    window.__wdwQrCodeLoadPromise = null;
-                    reject(new Error('QRCodeStyling unavailable after load'));
-                }
-            };
-            const handleError = () => {
+            const script = document.createElement('script');
+            script.id = SCRIPT_ID;
+            script.src = SCRIPT_URL;
+            script.crossOrigin = 'anonymous';
+            let settled = false;
+            const cleanupFailure = (msg) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeoutId);
                 window.__wdwQrCodeLoadPromise = null;
                 if (script && script.parentNode) {
                     script.parentNode.removeChild(script);
                 }
-                reject(new Error('Failed to load QR code library'));
+                reject(new Error(msg));
             };
+            const handleLoad = () => {
+                if (settled) return;
+                if (typeof QRCodeStyling !== 'undefined') {
+                    settled = true;
+                    clearTimeout(timeoutId);
+                    resolve();
+                } else {
+                    cleanupFailure('QRCodeStyling unavailable after load');
+                }
+            };
+            const handleError = () => {
+                cleanupFailure('Failed to load QR code library');
+            };
+            const timeoutId = setTimeout(() => {
+                cleanupFailure('Timed out loading QR code library');
+            }, 12000);
             script.addEventListener('load', handleLoad, { once: true });
             script.addEventListener('error', handleError, { once: true });
+            document.head.appendChild(script);
         });
         return window.__wdwQrCodeLoadPromise;
     }
@@ -195,7 +208,8 @@ fun QrCodeDialog(
     var qrDataUrl by remember(url) { mutableStateOf(qrCodeDataUrlCache[url]) }
     var qrFailed by remember(url) { mutableStateOf(false) }
     var retryTrigger by remember(url) { mutableIntStateOf(0) }
-    var showCopied by remember { mutableStateOf(false) }
+    var showCopied by remember(url) { mutableStateOf(false) }
+    var copyTrigger by remember(url) { mutableIntStateOf(0) }
     val platformContext = LocalPlatformContext.current
 
     LaunchedEffect(url, retryTrigger) {
@@ -328,6 +342,7 @@ fun QrCodeDialog(
                 onClick = {
                     copyToClipboard(url)
                     showCopied = true
+                    copyTrigger++
                 }
             ) {
                 Icon(
@@ -343,8 +358,8 @@ fun QrCodeDialog(
                 )
             }
 
-            if (showCopied) {
-                LaunchedEffect(Unit) {
+            LaunchedEffect(url, copyTrigger) {
+                if (copyTrigger > 0) {
                     delay(2000)
                     showCopied = false
                 }

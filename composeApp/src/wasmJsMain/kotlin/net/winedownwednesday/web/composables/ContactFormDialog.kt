@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.CancellationException
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,16 +62,25 @@ private val ErrorRed     = Color(0xFFFF5252)
 // coroutines via suspendCancellableCoroutine.
 @JsFun("""
 function doContactPost(url, body, onSuccess, onError) {
+    const id = (window.__wdwContactReqId = (window.__wdwContactReqId || 0) + 1);
+    window.__wdwContactControllers = window.__wdwContactControllers || {};
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (controller) window.__wdwContactControllers[id] = controller;
     fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: body
+        body: body,
+        signal: controller ? controller.signal : undefined
     }).then(function(r) {
+        delete window.__wdwContactControllers[id];
         if (!r.ok) { onError('HTTP ' + r.status); return; }
         onSuccess();
     }).catch(function(e) {
-        onError(e.message || 'Network error');
+        delete window.__wdwContactControllers[id];
+        if (e && e.name === 'AbortError') return;
+        onError((e && e.message) ? e.message : 'Network error');
     });
+    return id;
 }
 """)
 external fun doContactPost(
@@ -81,17 +88,31 @@ external fun doContactPost(
     body: String,
     onSuccess: () -> Unit,
     onError: (JsString) -> Unit,
-)
+): Int
+
+@JsFun("""
+function abortContactPost(id) {
+    const map = window.__wdwContactControllers;
+    if (map && map[id]) {
+        try { map[id].abort(); } catch (_) {}
+        delete map[id];
+    }
+}
+""")
+private external fun abortContactPost(id: Int)
 
 private suspend fun postContactForm(url: String, body: String) =
     suspendCancellableCoroutine<Unit> { cont ->
-        doContactPost(
+        val reqId = doContactPost(
             url, body,
             onSuccess = { if (cont.isActive) cont.resume(Unit) },
             onError   = { err ->
                 if (cont.isActive) cont.resumeWithException(Exception(err.toString()))
             }
         )
+        cont.invokeOnCancellation {
+            abortContactPost(reqId)
+        }
     }
 
 private val CONTACT_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
@@ -100,15 +121,15 @@ private val CONTACT_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ContactFormDialog(onDismiss: () -> Unit) {
-    var name      by remember { mutableStateOf("") }
-    var email     by remember { mutableStateOf("") }
-    var message   by remember { mutableStateOf("") }
-    var nameErr   by remember { mutableStateOf("") }
-    var emailErr  by remember { mutableStateOf("") }
-    var msgErr    by remember { mutableStateOf("") }
+    var name      by rememberSaveable { mutableStateOf("") }
+    var email     by rememberSaveable { mutableStateOf("") }
+    var message   by rememberSaveable { mutableStateOf("") }
+    var nameErr   by rememberSaveable { mutableStateOf("") }
+    var emailErr  by rememberSaveable { mutableStateOf("") }
+    var msgErr    by rememberSaveable { mutableStateOf("") }
     var loading   by remember { mutableStateOf(false) }
-    var success   by remember { mutableStateOf(false) }
-    var submitErr by remember { mutableStateOf("") }
+    var success   by rememberSaveable { mutableStateOf(false) }
+    var submitErr by rememberSaveable { mutableStateOf("") }
     val scope     = rememberCoroutineScope()
 
     fun validate(): Boolean {
@@ -123,6 +144,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
     }
 
     fun submit() {
+        if (loading) return
         if (!validate()) {
             hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
             return
@@ -139,7 +161,9 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                 postContactForm(CloudFunctionUrls.SEND_CONTACT_EMAIL, json)
                 success = true
                 hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
                 submitErr = "Failed to send. Please try again."
             } finally {
@@ -277,18 +301,11 @@ private fun ContactField(
     minLines: Int = 1,
 ) {
     val state = rememberTextFieldState(initialText = value)
-    LaunchedEffect(value) {
-        if (state.text.toString() != value) {
-            state.setTextAndPlaceCursorAtEnd(value)
-        }
-    }
-    LaunchedEffect(state) {
-        snapshotFlow { state.text.toString() }
-            .distinctUntilChanged()
-            .collect { current ->
-                if (current != value) onValueChange(current)
-            }
-    }
+    SyncExternalTextFieldState(
+        state = state,
+        externalValue = value,
+        onValueChange = onValueChange,
+    )
 
     Column {
         OutlinedTextField(

@@ -2,6 +2,7 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +32,12 @@ class PodcastsPageViewModel(
     private val _selectedEpisode = MutableStateFlow<Episode?>(null)
     val selectedEpisode = _selectedEpisode.asStateFlow()
 
+    private val _playingEpisodeId = MutableStateFlow<Long?>(null)
+    val playingEpisodeId: StateFlow<Long?> = _playingEpisodeId.asStateFlow()
+
+    private val _isManualRefreshing = MutableStateFlow(false)
+    val isManualRefreshing: StateFlow<Boolean> = _isManualRefreshing.asStateFlow()
+
     /** Set when navigating via a shared deep link with podcastId query param. */
     private val _pendingPodcastId = MutableStateFlow<Long?>(null)
     val pendingPodcastId: StateFlow<Long?> = _pendingPodcastId.asStateFlow()
@@ -48,29 +55,51 @@ class PodcastsPageViewModel(
     }
 
     private suspend fun loadEpisodes() {
-        try {
-            repository.episodes.collect { fetchedEpisodes ->
+        repository.episodes.collect { fetchedEpisodes ->
+            try {
                 _episodes.value = fetchedEpisodes
-            }
-        } catch (_: Exception) { }
+                _selectedEpisode.value?.let { current ->
+                    fetchedEpisodes?.firstOrNull { it.id == current.id }?.let { updated ->
+                        _selectedEpisode.value = updated
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { }
+        }
     }
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
     }
 
-    fun setSelectedEpisode(episode: Episode){
+    fun setSelectedEpisode(episode: Episode) {
+        val previousId = _selectedEpisode.value?.id
         _selectedEpisode.value = episode
+        if (previousId != null && previousId != episode.id) {
+            _playingEpisodeId.value = null
+        }
     }
 
     fun clearSelectedEpisode() {
         _selectedEpisode.value = null
+        _playingEpisodeId.value = null
     }
 
-    fun refresh(onComplete: () -> Unit) {
+    fun setPlayingEpisodeId(id: Long?) {
+        _playingEpisodeId.value = id
+    }
+
+    fun refresh(onComplete: () -> Unit = {}) {
+        if (_isManualRefreshing.value) return
         viewModelScope.launch {
-            repository.refreshAll()
-            onComplete()
+            _isManualRefreshing.value = true
+            try {
+                repository.refreshAll()
+            } finally {
+                _isManualRefreshing.value = false
+                onComplete()
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -54,13 +56,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +94,7 @@ import coil3.size.Size
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.MemberSection
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import net.winedownwednesday.web.viewmodels.MembersPageViewModel
@@ -114,17 +119,43 @@ fun MembersPage(
     val searchQuery   by viewModel.searchQuery.collectAsStateWithLifecycle()
 
     val isTouchDevice = LocalIsTouchDevice.current
-    var isRefreshing by remember { mutableStateOf(false) }
+    val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
+    val gridState = rememberWdwLazyGridState()
+    val detailScrollState = key(selectedMember?.id) { rememberScrollState() }
+    var showFullPhoto by rememberSaveable(selectedMember?.id) { mutableStateOf(false) }
+    var showQrDialog by rememberSaveable(selectedMember?.id) { mutableStateOf(false) }
+    val isAuthenticated = uiState is LoginUIState.Authenticated
 
-    // Deep-link: auto-select a member by ID
+    // Deep-link: auto-select a member by ID (and clear unmatched IDs once loaded)
     val pendingMemberId by viewModel.pendingMemberId.collectAsStateWithLifecycle()
-    LaunchedEffect(memberSections, pendingMemberId) {
+    LaunchedEffect(memberSections, pendingMemberId, isLoading) {
         val id = pendingMemberId ?: return@LaunchedEffect
         val allMembers = memberSections.flatMap { it.members }
         val match = allMembers.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.setSelectedMember(match)
             viewModel.clearPendingMemberId()
+        } else if (!isLoading && memberSections.isNotEmpty()) {
+            viewModel.clearPendingMemberId()
+        }
+    }
+
+    // URL sync hoisted above breakpoint switch so 840dp resizes never flicker the hash
+    // and leaving the Members tab never strips ?memberId from browser history.
+    LaunchedEffect(selectedMember?.id) {
+        val id = selectedMember?.id
+        val cur = kotlinx.browser.window.location.hash
+        if (id != null) {
+            val target = "#members?memberId=$id"
+            if (cur != target) {
+                kotlinx.browser.window.history.replaceState(
+                    kotlinx.browser.window.history.state, "", target
+                )
+            }
+        } else if (cur.startsWith("#members?")) {
+            kotlinx.browser.window.history.replaceState(
+                kotlinx.browser.window.history.state, "", "#members"
+            )
         }
     }
 
@@ -138,6 +169,10 @@ fun MembersPage(
                 onRetry          = { viewModel.refresh {} },
                 selectedMember   = selectedMember,
                 searchQuery      = searchQuery,
+                gridState        = gridState,
+                detailScrollState = detailScrollState,
+                onOpenFullPhoto  = { showFullPhoto = true },
+                onOpenQrDialog   = { showQrDialog = true },
                 onMemberClick    = {
                     hapticVibrate(HapticDuration.TICK, HapticCategory.DIALOGS)
                     viewModel.setSelectedMember(it)
@@ -156,6 +191,10 @@ fun MembersPage(
                 onRetry         = { viewModel.refresh {} },
                 selectedMember  = selectedMember,
                 searchQuery     = searchQuery,
+                gridState       = gridState,
+                detailScrollState = detailScrollState,
+                onOpenFullPhoto = { showFullPhoto = true },
+                onOpenQrDialog  = { showQrDialog = true },
                 onMemberClick   = {
                     hapticVibrate(HapticDuration.TICK, HapticCategory.DIALOGS)
                     viewModel.setSelectedMember(it)
@@ -172,13 +211,54 @@ fun MembersPage(
         WdwPullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = {
-                isRefreshing = true
-                viewModel.refresh { isRefreshing = false }
+                viewModel.refresh {}
             },
             modifier = Modifier.fillMaxSize()
         ) { membersContent() }
     } else {
         membersContent()
+    }
+
+    // Hoisted dialogs survive 840dp (Medium <-> Expanded) layout transitions seamlessly
+    selectedMember?.let { member ->
+        if (showFullPhoto) {
+            val platformContext = LocalPlatformContext.current
+            val fullPhotoRequest = remember(member.profilePictureUrl, platformContext) {
+                member.profilePictureUrl.takeIf { it.isNotBlank() }?.let { url ->
+                    ImageRequest.Builder(platformContext)
+                        .data(url)
+                        .size(Size(1200, 1200))
+                        .scale(Scale.FIT)
+                        .memoryCacheKey("$url#full1200")
+                        .build()
+                }
+            }
+            Dialog(onDismissRequest = { showFullPhoto = false }) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.85f)
+                        .clickable { showFullPhoto = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model              = fullPhotoRequest ?: member.profilePictureUrl,
+                        contentDescription = "${member.name}'s full photo",
+                        contentScale       = ContentScale.Fit,
+                        modifier           = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp)),
+                    )
+                }
+            }
+        }
+
+        if (showQrDialog && isAuthenticated) {
+            QrCodeDialog(
+                url = buildShareUrl("member", member.id.toString()),
+                title = member.name,
+                onDismiss = { showQrDialog = false }
+            )
+        }
     }
 }
 
@@ -187,17 +267,21 @@ fun MembersPage(
 // ---------------------------------------------------------------------------
 @Composable
 private fun MembersListDetailLayout(
-    memberSections:  List<MemberSection>,
-    isLoading:       Boolean,
-    lastError:       String?,
-    onRetry:         () -> Unit,
-    selectedMember:  Member?,
-    searchQuery:     String,
-    onMemberClick:   (Member) -> Unit,
-    onDetailClose:   () -> Unit,
-    onSearchChange:  (String) -> Unit,
-    uiState:         LoginUIState,
-    userProfileData: UserProfileData?,
+    memberSections:    List<MemberSection>,
+    isLoading:         Boolean,
+    lastError:         String?,
+    onRetry:           () -> Unit,
+    selectedMember:    Member?,
+    searchQuery:       String,
+    gridState:         LazyGridState,
+    detailScrollState: ScrollState,
+    onOpenFullPhoto:   () -> Unit,
+    onOpenQrDialog:    () -> Unit,
+    onMemberClick:     (Member) -> Unit,
+    onDetailClose:     () -> Unit,
+    onSearchChange:    (String) -> Unit,
+    uiState:           LoginUIState,
+    userProfileData:   UserProfileData?,
 ) {
     val memberInfoFlags = LocalFeatureFlags.current
     val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
@@ -267,8 +351,6 @@ private fun MembersListDetailLayout(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // ── Left: scrollable member grid ─────────────────────────────────
-            val gridState = rememberWdwLazyGridState()
-
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
@@ -344,7 +426,7 @@ private fun MembersListDetailLayout(
                                     ) { index, member ->
                                         GridItemReveal(
                                             index    = index,
-                                            itemKey  = "member_desk_${member.id}",
+                                            itemKey  = "member_${member.id}",
                                             modifier = Modifier.animateItem(
                                                 placementSpec = tween(240, easing = FastOutSlowInEasing),
                                                 fadeInSpec    = tween(200),
@@ -353,7 +435,7 @@ private fun MembersListDetailLayout(
                                         ) {
                                             MemberCard(
                                                 member     = member,
-                                                isSelected = member == selectedMember,
+                                                isSelected = member.id == selectedMember?.id,
                                                 onClick    = { onMemberClick(member) },
                                             )
                                         }
@@ -396,6 +478,9 @@ private fun MembersListDetailLayout(
                     activeMember?.let { member ->
                         MemberDetailPane(
                             member          = member,
+                            scrollState     = detailScrollState,
+                            onOpenFullPhoto = onOpenFullPhoto,
+                            onOpenQrDialog  = onOpenQrDialog,
                             onClose         = onDetailClose,
                             uiState         = uiState,
                             userProfileData = userProfileData,
@@ -412,19 +497,22 @@ private fun MembersListDetailLayout(
 // ---------------------------------------------------------------------------
 @Composable
 private fun MembersGridLayout(
-    memberSections:  List<MemberSection>,
-    isLoading:       Boolean,
-    lastError:       String?,
-    onRetry:         () -> Unit,
-    selectedMember:  Member?,
-    searchQuery:     String,
-    onMemberClick:   (Member) -> Unit,
-    onDismiss:       () -> Unit,
-    onSearchChange:  (String) -> Unit,
-    uiState:         LoginUIState,
-    userProfileData: UserProfileData?,
+    memberSections:    List<MemberSection>,
+    isLoading:         Boolean,
+    lastError:         String?,
+    onRetry:           () -> Unit,
+    selectedMember:    Member?,
+    searchQuery:       String,
+    gridState:         LazyGridState,
+    detailScrollState: ScrollState,
+    onOpenFullPhoto:   () -> Unit,
+    onOpenQrDialog:    () -> Unit,
+    onMemberClick:     (Member) -> Unit,
+    onDismiss:         () -> Unit,
+    onSearchChange:    (String) -> Unit,
+    uiState:           LoginUIState,
+    userProfileData:   UserProfileData?,
 ) {
-    val gridState = rememberWdwLazyGridState()
     val memberInfoFlags = LocalFeatureFlags.current
     val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
         userProfileData?.isMember == true && uiState is LoginUIState.Authenticated
@@ -504,7 +592,7 @@ private fun MembersGridLayout(
                                 key = { _, member -> member.id },
                                 contentType = { _, _ -> "member_card" },
                             ) { index, member ->
-                                GridItemReveal(index = index, itemKey = "member_mob_${member.id}") {
+                                GridItemReveal(index = index, itemKey = "member_${member.id}") {
                                     MemberCard(
                                         member         = member,
                                         isSelected     = selectedMember?.id == member.id,
@@ -531,9 +619,11 @@ private fun MembersGridLayout(
         }
     }
 
-    var lastSelectedMember by remember { mutableStateOf<Member?>(null) }
-    if (selectedMember != null) {
-        lastSelectedMember = selectedMember
+    var lastSelectedMember by remember { mutableStateOf(selectedMember) }
+    LaunchedEffect(selectedMember) {
+        if (selectedMember != null) {
+            lastSelectedMember = selectedMember
+        }
     }
     AnimatedVisibility(
         visible = selectedMember != null,
@@ -564,6 +654,9 @@ private fun MembersGridLayout(
                 ) {
                     MemberDetailPane(
                         member          = member,
+                        scrollState     = detailScrollState,
+                        onOpenFullPhoto = onOpenFullPhoto,
+                        onOpenQrDialog  = onOpenQrDialog,
                         onClose         = onDismiss,
                         uiState         = uiState,
                         userProfileData = userProfileData,
@@ -659,34 +752,17 @@ fun MemberCard(
 @Composable
 private fun MemberDetailPane(
     member:          Member,
+    scrollState:     ScrollState,
+    onOpenFullPhoto: () -> Unit,
+    onOpenQrDialog:  () -> Unit,
     onClose:         () -> Unit,
     uiState:         LoginUIState,
     userProfileData: UserProfileData?,
     avatarModifier:  Modifier = Modifier,
     modifier:        Modifier = Modifier,
 ) {
-    val scrollState = rememberScrollState()
-    var showFullPhoto by remember { mutableStateOf(false) }
-    var shareConfirmation by remember { mutableStateOf<String?>(null) }
-    var showQrDialog by remember { mutableStateOf(false) }
+    var shareConfirmation by remember(member.id) { mutableStateOf<String?>(null) }
     val isAuthenticated = uiState is LoginUIState.Authenticated
-
-    // URL sync: update hash while detail is open without clobbering newly navigated routes
-    DisposableEffect(member.id) {
-        val hash = "#members?memberId=${member.id}"
-        kotlinx.browser.window.history.replaceState(
-            null?.toJsString(), "", hash
-        )
-        onDispose {
-            val cur = kotlinx.browser.window.location.hash
-            if (cur == "#members" || cur.startsWith("#members?")) {
-                kotlinx.browser.window.history.replaceState(
-                    null?.toJsString(), "", "#members"
-                )
-            }
-        }
-    }
-
     val shareUrl = buildShareUrl("member", member.id.toString())
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -773,7 +849,7 @@ private fun MemberDetailPane(
                     )
                 }
                 IconButton(
-                    onClick = { showQrDialog = true }
+                    onClick = onOpenQrDialog
                 ) {
                     Icon(
                         imageVector = WdwIcons.QrCode2,
@@ -805,7 +881,7 @@ private fun MemberDetailPane(
                     imageUrl = member.profilePictureUrl,
                     size     = 160.dp,
                     modifier = avatarModifier,
-                    onClick  = { showFullPhoto = true },
+                    onClick  = onOpenFullPhoto,
                 )
             }
             Column(
@@ -897,46 +973,6 @@ private fun MemberDetailPane(
             style = wdwScrollbarStyle()
         )
     }  // end Box
-
-    // Full-size profile photo dialog
-    if (showFullPhoto) {
-        val platformContext = LocalPlatformContext.current
-        val fullPhotoRequest = remember(member.profilePictureUrl, platformContext) {
-            member.profilePictureUrl.takeIf { it.isNotBlank() }?.let { url ->
-                ImageRequest.Builder(platformContext)
-                    .data(url)
-                    .size(Size(1200, 1200))
-                    .scale(Scale.FIT)
-                    .memoryCacheKey("$url#full1200")
-                    .build()
-            }
-        }
-        Dialog(onDismissRequest = { showFullPhoto = false }) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.85f)
-                    .clickable { showFullPhoto = false },
-                contentAlignment = Alignment.Center,
-            ) {
-                AsyncImage(
-                    model              = fullPhotoRequest ?: member.profilePictureUrl,
-                    contentDescription = "${member.name}'s full photo",
-                    contentScale       = ContentScale.Fit,
-                    modifier           = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp)),
-                )
-            }
-        }
-    }
-
-    if (showQrDialog && isAuthenticated) {
-        QrCodeDialog(
-            url = shareUrl,
-            title = member.name,
-            onDismiss = { showQrDialog = false }
-        )
-    }
 }
 
 
@@ -1050,6 +1086,17 @@ fun MemberAvatar(
             ) != null
         mutableStateOf(inMemory)
     }
+    var retryNonce by remember(avatarRequest) { mutableIntStateOf(0) }
+    val reconnectEpoch by NetworkMonitor.reconnectEpoch.collectAsStateWithLifecycle()
+
+    LaunchedEffect(reconnectEpoch) {
+        if (imageFailed) {
+            imageFailed = false
+            imageLoaded = false
+            retryNonce++
+        }
+    }
+
     val showImage = !imageUrl.isNullOrBlank() && !imageFailed
 
     Box(
@@ -1079,14 +1126,16 @@ fun MemberAvatar(
             )
         }
         if (showImage && avatarRequest != null) {
-            AsyncImage(
-                model = avatarRequest,
-                contentDescription = "$name's photo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                onSuccess = { imageLoaded = true },
-                onError = { imageFailed = true },
-            )
+            key(retryNonce) {
+                AsyncImage(
+                    model = avatarRequest,
+                    contentDescription = "$name's photo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    onSuccess = { imageLoaded = true },
+                    onError = { imageFailed = true },
+                )
+            }
         }
     }
 }
