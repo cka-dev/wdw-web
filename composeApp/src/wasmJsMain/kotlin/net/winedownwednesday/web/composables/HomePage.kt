@@ -2,15 +2,16 @@ package net.winedownwednesday.web.composables
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -64,7 +65,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
@@ -80,8 +83,7 @@ import androidx.compose.ui.window.Dialog
 import coil3.size.Scale
 import kotlinx.coroutines.delay
 import kotlin.time.Clock
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
+import net.winedownwednesday.web.utils.WdwDateClock
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
@@ -91,6 +93,31 @@ import net.winedownwednesday.web.viewmodels.HomePageViewModel
 import org.koin.compose.koinInject
 import kotlin.math.abs
 
+
+@JsFun(
+    """() => {
+    try { return Boolean(window.__wdwHtmlHeroPlayed); } catch (_) { return false; }
+}"""
+)
+private external fun jsHtmlHeroAlreadyPlayed(): Boolean
+
+@Composable
+private fun homeCardElevation() = cardElevation(
+    defaultElevation = if (LocalIsDarkTheme.current) 0.dp else 2.dp
+)
+
+@Composable
+private fun homeCardBorder(isAccent: Boolean = false): BorderStroke {
+    val isDark = LocalIsDarkTheme.current
+    return if (isAccent) {
+        BorderStroke(1.5.dp, WdwOrange.copy(alpha = if (isDark) 0.55f else 0.65f))
+    } else {
+        BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.12f else 0.08f)
+        )
+    }
+}
 
 private val HOME_WHITESPACE_REGEX = Regex("\\s+")
 private val BIRTHDAY_MONTH_NAMES_LOWER = mapOf(
@@ -165,45 +192,57 @@ fun HomePage(
             ) {
             item(key = "home_hero", contentType = "hero") {
                 val fullTitle = "Welcome to the Wine Down Wednesday Social Club"
-                var displayedTitle by remember {
-                    mutableStateOf(if (viewModel.hasPlayedHeroIntro) fullTitle else "")
+                val skipHeroIntro = remember {
+                    viewModel.hasPlayedHeroIntro ||
+                        jsHtmlHeroAlreadyPlayed() ||
+                        isReducedMotionPreferred()
                 }
-                var subtitleVisible by remember {
-                    mutableStateOf(viewModel.hasPlayedHeroIntro)
+                // Zero-recomposition, zero-saveLayer draw-phase progressive clip reveal
+                // when navigating in-app to Home; on cold boot the HTML App-Shell already
+                // played the GPU-composited reveal so Frame 1 paints crisply at full width.
+                val revealFraction = remember {
+                    Animatable(if (skipHeroIntro) 1f else 0f)
                 }
-                val subtitleAlpha by animateFloatAsState(
-                    targetValue  = if (subtitleVisible) 1f else 0f,
-                    animationSpec = tween(320, easing = EaseOut),
-                    label        = "subtitleFade"
-                )
                 LaunchedEffect(Unit) {
-                    if (viewModel.hasPlayedHeroIntro) {
-                        displayedTitle = fullTitle
-                        subtitleVisible = true
+                    if (skipHeroIntro) {
+                        viewModel.hasPlayedHeroIntro = true
                         return@LaunchedEffect
                     }
-                    for (i in 1..fullTitle.length) {
-                        delay(16L)
-                        displayedTitle = fullTitle.take(i)
-                    }
-                    subtitleVisible = true
+                    revealFraction.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 420, easing = EaseOut),
+                    )
                     viewModel.hasPlayedHeroIntro = true
                 }
                 DisposableEffect(Unit) {
                     onDispose {
-                        if (displayedTitle.isNotEmpty()) {
-                            viewModel.hasPlayedHeroIntro = true
-                        }
+                        viewModel.hasPlayedHeroIntro = true
                     }
                 }
                 val playfair = displayFontFamily()
+                val titleRevealModifier = if (skipHeroIntro) {
+                    Modifier.semantics { heading() }
+                } else {
+                    Modifier
+                        .semantics { heading() }
+                        .drawWithContent {
+                            val frac = revealFraction.value
+                            if (frac >= 0.999f) {
+                                drawContent()
+                            } else {
+                                clipRect(right = size.width * frac) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
+                        }
+                }
                 SelectionContainer {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = displayedTitle,
+                            text = fullTitle,
                             fontSize = 30.sp,
                             lineHeight = 1.22.em,
                             autoSize = TextAutoSize.StepBased(
@@ -216,7 +255,7 @@ fun HomePage(
                             textAlign = TextAlign.Center,
                             minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
                             color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.semantics { heading() }
+                            modifier = titleRevealModifier
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
@@ -224,7 +263,6 @@ fun HomePage(
                             fontSize = 16.sp,
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
-                            modifier = Modifier.graphicsLayer { alpha = subtitleAlpha }
                         )
                         if (!isLoggedIn) {
                             DisableSelection {
@@ -252,9 +290,7 @@ fun HomePage(
                                         text = "Already a member? Sign in",
                                         fontSize = 13.sp,
                                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
-                                        modifier = Modifier
-                                            .graphicsLayer { alpha = subtitleAlpha }
-                                            .clickable { onJoinClick() }
+                                        modifier = Modifier.clickable { onJoinClick() }
                                     )
                                 }
                             }
@@ -266,10 +302,19 @@ fun HomePage(
                 Spacer(modifier = Modifier.height(verticalPadding))
             }
             item(key = "home_cards", contentType = "cards") {
-                val anyCardsLoading = !eventsLoaded || !winesLoaded || !spotlightLoaded
                 val useThreeColumns = sizeInfo.widthClass != WidthClass.Compact &&
                     sizeInfo.widthClass != WidthClass.Medium
-                ShimmerHost(active = anyCardsLoading) {
+                val skipCardReveal = remember {
+                    viewModel.hasShownHomeCards ||
+                        jsHtmlHeroAlreadyPlayed() ||
+                        isReducedMotionPreferred()
+                }
+                if (skipCardReveal && !viewModel.hasShownHomeCards) {
+                    viewModel.hasShownHomeCards = true
+                }
+                // Static calm placeholders on Home match the HTML App-Shell without compiling
+                // an extra Skia LinearGradient shader or running a 60 fps shimmer loop on boot.
+                ShimmerHost(active = false) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -294,7 +339,7 @@ fun HomePage(
                             },
                         ) {
                             HomeCardReveal(
-                                alreadyRevealed = viewModel.hasShownHomeCards,
+                                alreadyRevealed = skipCardReveal,
                                 delayMs = 0,
                             ) {
                                 AutoScrollingEventDisplay(
@@ -309,8 +354,8 @@ fun HomePage(
                                 )
                             }
                             HomeCardReveal(
-                                alreadyRevealed = viewModel.hasShownHomeCards,
-                                delayMs = 60,
+                                alreadyRevealed = skipCardReveal,
+                                delayMs = 50,
                             ) {
                                 AutoScrollingWineListHorizontal(
                                     title = campaignName,
@@ -326,8 +371,8 @@ fun HomePage(
                                 )
                             }
                             HomeCardReveal(
-                                alreadyRevealed = viewModel.hasShownHomeCards,
-                                delayMs = 120,
+                                alreadyRevealed = skipCardReveal,
+                                delayMs = 100,
                                 onRevealed = { viewModel.hasShownHomeCards = true },
                             ) {
                                 MemberSpotlightCard(
@@ -399,25 +444,27 @@ private fun HomeCardReveal(
     onRevealed: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    if (alreadyRevealed) {
+        content()
+        return
+    }
+    // Transform-only slide (alpha remains 1f) so Skia never allocates an offscreen
+    // saveLayer FBO or compiles duplicate clipped WebGL shaders during entrance.
     val latestOnRevealed by rememberUpdatedState(onRevealed)
-    var appeared by remember { mutableStateOf(alreadyRevealed) }
+    val offsetFraction = remember { Animatable(1f) }
     LaunchedEffect(Unit) {
-        if (appeared) return@LaunchedEffect
         if (delayMs > 0) delay(delayMs.toLong())
-        appeared = true
+        offsetFraction.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 280, easing = EaseOut),
+        )
         latestOnRevealed?.invoke()
     }
-    val progress by animateFloatAsState(
-        targetValue = if (appeared) 1f else 0f,
-        animationSpec = tween(durationMillis = 360, easing = EaseOut),
-        label = "homeCardReveal"
-    )
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val slideOffsetPx = remember(density) { with(density) { 20.dp.toPx() } }
+    val slideOffsetPx = remember(density) { with(density) { 18.dp.toPx() } }
     Box(
         modifier = Modifier.graphicsLayer {
-            translationX = slideOffsetPx * (1f - progress)
-            alpha = progress
+            translationX = slideOffsetPx * offsetFraction.value
         }
     ) {
         content()
@@ -499,7 +546,8 @@ fun AutoScrollingEventDisplay(
             .clickable {
                 onEventDetailsClick(events[effectiveIndex])
             },
-        elevation = cardElevation(defaultElevation = 16.dp),
+        elevation = homeCardElevation(),
+        border = homeCardBorder(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
@@ -605,7 +653,8 @@ fun AutoScrollingWineListHorizontal(
             .clickable {
                 onWineDetailsClick(wines[effectiveIndex])
             },
-        elevation = cardElevation(defaultElevation = 16.dp),
+        elevation = homeCardElevation(),
+        border = homeCardBorder(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
@@ -689,7 +738,8 @@ private fun SingleEventOrEmptyHorizontal(
                     }
                 } else Modifier
             ),
-        elevation = cardElevation(defaultElevation = 16.dp),
+        elevation = homeCardElevation(),
+        border = homeCardBorder(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -782,7 +832,8 @@ private fun SingleWineOrEmptyHorizontal(
                     }
                 } else Modifier
             ),
-        elevation = cardElevation(defaultElevation = 16.dp),
+        elevation = homeCardElevation(),
+        border = homeCardBorder(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -887,31 +938,31 @@ fun HomePageEventCard(
                     decodeHeightPx = 450,
                     cacheTag = "card800x450",
                     contentScale = ContentScale.Crop,
+                    showShimmerWhileLoading = false,
+                    crossfade = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            ContentReveal {
-                Column {
-                    Text(
-                        text = event.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Location: ${event.location}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                    )
-                    Text(
-                        text = "Date: ${event.date.toEventDisplayDate()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                    )
-                }
+            Column {
+                Text(
+                    text = event.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Location: ${event.location}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                )
+                Text(
+                    text = "Date: ${event.date.toEventDisplayDate()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                )
             }
 
         }
@@ -931,13 +982,14 @@ fun WineCard(
             .heightIn(min = 350.dp)
             .clip(RoundedCornerShape(12.dp)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = cardElevation(defaultElevation = 8.dp)
+        elevation = cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             MarqueeText(
                 text = wine.name,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
+                autoStartDelayMs = 5500,
                 enabled = marqueeEnabled,
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -954,26 +1006,26 @@ fun WineCard(
                     decodeHeightPx = 450,
                     cacheTag = "wine800x450",
                     contentScale = ContentScale.Crop,
+                    showShimmerWhileLoading = false,
+                    crossfade = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            ContentReveal {
-                Column {
-                    Text(
-                        text = wine.technicalDetails,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "${wine.type} - ${wine.year} - ${wine.country}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                    )
-                }
+            Column {
+                Text(
+                    text = wine.technicalDetails,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "${wine.type} - ${wine.year} - ${wine.country}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                )
             }
 
         }
@@ -1210,12 +1262,6 @@ fun MemberSpotlightCard(
     Card(
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
-            .wdwGlowShadow(
-                shape = RoundedCornerShape(16.dp),
-                color = WdwOrange,
-                radius = 18.dp,
-                alpha = 0.16f,
-            )
             .onVisibilityChanged(minFractionVisible = 0.2f) { visible ->
                 isSpotlightVisible = visible
             }
@@ -1235,7 +1281,8 @@ fun MemberSpotlightCard(
                     }
                 } else Modifier
             ),
-        elevation = cardElevation(defaultElevation = 16.dp),
+        elevation = homeCardElevation(),
+        border = homeCardBorder(isAccent = true),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
@@ -1295,17 +1342,14 @@ fun MemberSpotlightCard(
                 }
             } else {
                 val currentIndex = spotlightIndex.coerceIn(0, members.lastIndex)
-                Crossfade(
-                    targetState = currentIndex,
-                    modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
-                        Modifier.fillMaxWidth()
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    },
-                ) { idx ->
-                    val featuredMember = members[idx.coerceIn(0, members.lastIndex)]
+                val spotlightContainerMod = if (sizeInfo.widthClass == WidthClass.Compact) {
+                    Modifier.fillMaxWidth()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                }
+                val renderSpotlightMember: @Composable (Member) -> Unit = { featuredMember ->
                     Column(
                         modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
                             Modifier.fillMaxWidth()
@@ -1354,9 +1398,8 @@ fun MemberSpotlightCard(
                                 .weight(1f)
                                 .padding(bottom = 12.dp)
                         }
-                        Card(
-                            modifier = photoCardMod,
-                            elevation = cardElevation(defaultElevation = 8.dp)
+                        Box(
+                            modifier = photoCardMod.clip(RoundedCornerShape(12.dp))
                         ) {
                             WdwAsyncImage(
                                 url = featuredMember.profilePictureUrl,
@@ -1365,6 +1408,8 @@ fun MemberSpotlightCard(
                                 decodeHeightPx = 450,
                                 cacheTag = "spotlight600",
                                 contentScale = ContentScale.Crop,
+                                showShimmerWhileLoading = false,
+                                crossfade = false,
                                 modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
                                     Modifier
                                         .fillMaxWidth()
@@ -1416,6 +1461,18 @@ fun MemberSpotlightCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                         )
+                    }
+                }
+                if (members.size == 1) {
+                    Box(modifier = spotlightContainerMod) {
+                        renderSpotlightMember(members[0])
+                    }
+                } else {
+                    Crossfade(
+                        targetState = currentIndex,
+                        modifier = spotlightContainerMod,
+                    ) { idx ->
+                        renderSpotlightMember(members[idx.coerceIn(0, members.lastIndex)])
                     }
                 }
             }
@@ -1554,9 +1611,7 @@ private fun MemberDetailsDialog(
 }
 
 private fun isBirthdayInCurrentMonth(birthday: String): Boolean {
-    val currentMonth = Clock.System.now()
-        .toLocalDateTime(TimeZone.currentSystemDefault())
-        .date.month.ordinal + 1
+    val currentMonth = WdwDateClock.currentMonthNumber()
 
     val trimmed = birthday.trim()
     // Try "MM/DD" format

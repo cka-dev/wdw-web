@@ -4,10 +4,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -116,6 +118,15 @@ class AppRepository (
     private var cachedInitialDataEtag: String? = null
     private var inFlightRefresh: CompletableDeferred<Unit>? = null
     private var pendingReconnectRefresh: Boolean = false
+    private var pendingCacheWriteJob: Job? = null
+
+    private fun scheduleInitialDataSave(rawJson: String, etag: String?) {
+        pendingCacheWriteJob?.cancel()
+        pendingCacheWriteJob = repositoryScope.launch {
+            delay(1500L)
+            LocalCacheStore.saveInitialData(rawJson, etag)
+        }
+    }
 
     private var registeredFcmKey: String? = null
     private var inFlightFcmKey: String? = null
@@ -286,7 +297,7 @@ class AppRepository (
                         _isShowingCachedData.value = false
                         _lastError.value = null
                         _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
-                        LocalCacheStore.saveInitialData(result.rawJson, result.etag)
+                        scheduleInitialDataSave(result.rawJson, result.etag)
                     }
                     is InitialDataFetchResult.NotModified -> {
                         if (!_hasLoadedInitialData.value) {
@@ -303,7 +314,7 @@ class AppRepository (
                                     _isShowingCachedData.value = false
                                     _lastError.value = null
                                     _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
-                                    LocalCacheStore.saveInitialData(retry.rawJson, retry.etag)
+                                    scheduleInitialDataSave(retry.rawJson, retry.etag)
                                 }
                                 else -> fallbackToIndividualEndpoints()
                             }
@@ -312,7 +323,10 @@ class AppRepository (
                             _isShowingCachedData.value = false
                             _lastError.value = null
                             _lastSyncedAt.value = Clock.System.now().toEpochMilliseconds()
-                            LocalCacheStore.touchInitialDataTimestamp(cachedInitialDataEtag)
+                            repositoryScope.launch {
+                                delay(1500L)
+                                LocalCacheStore.touchInitialDataTimestamp(cachedInitialDataEtag)
+                            }
                         }
                     }
                     is InitialDataFetchResult.Failed -> {

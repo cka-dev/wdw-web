@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -147,17 +148,6 @@ fun TopNavItem(
         null
     }
 
-    val glowBrush = remember {
-        Brush.horizontalGradient(
-            colors = listOf(
-                Color.Transparent,
-                Color(0xFFFF7F33).copy(alpha = 0.35f),
-                Color(0xFFFF7F33).copy(alpha = 0.35f),
-                Color.Transparent
-            )
-        )
-    }
-
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -183,31 +173,30 @@ fun TopNavItem(
             style = MaterialTheme.typography.bodyMedium,
             fontSize = 14.sp
         )
-        Spacer(modifier = Modifier.height(2.dp))
-        // Always keep glow laid out and animate via draw-phase alpha so selection
-        // never triggers a vertical layout jump.
+        Spacer(modifier = Modifier.height(6.dp))
+        // Keep indicator slot fixed in height (no layout shift) while avoiding
+        // multi-stop horizontalGradient & 8x offscreen alpha layers on cold boot.
+        val showIndicator = isSelected || indicatorProgressState.value > 0.01f
         Box(
             modifier = Modifier
-                .height(10.dp)
+                .height(3.dp)
                 .fillMaxWidth()
-                .graphicsLayer {
-                    val progress = indicatorProgressState.value
-                    val pulse = pulseAlphaState?.value ?: 1f
-                    alpha = progress * pulse
-                }
-                .background(glowBrush)
-        )
-        Box(
-            modifier = Modifier
-                .height(4.dp)
-                .fillMaxWidth()
-                .graphicsLayer {
-                    val progress = indicatorProgressState.value
-                    val pulse = pulseAlphaState?.value ?: 1f
-                    scaleY = progress
-                    alpha = progress * pulse
-                }
-                .background(Color(0xFFFF7F33))
+                .then(
+                    if (!showIndicator) {
+                        Modifier
+                    } else if (isSelected && pulseAlphaState == null && indicatorProgressState.value >= 0.99f) {
+                        Modifier.background(Color(0xFFFF7F33), RoundedCornerShape(2.dp))
+                    } else {
+                        Modifier
+                            .graphicsLayer {
+                                val progress = indicatorProgressState.value
+                                val pulse = pulseAlphaState?.value ?: 1f
+                                scaleX = progress
+                                alpha = progress * pulse
+                            }
+                            .background(Color(0xFFFF7F33), RoundedCornerShape(2.dp))
+                    }
+                )
         )
     }
 }
@@ -409,15 +398,14 @@ fun ThemeTogglePill(
             shape = CircleShape,
             containerColor = WdwOrange,
             contentColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A),
-            modifier = Modifier.wdwGlowShadow(
+            modifier = Modifier.border(
+                width = 1.5.dp,
+                color = if (isDarkTheme) Color(0xFFFFB27F) else Color(0xFFCC5500),
                 shape = CircleShape,
-                color = WdwOrange,
-                radius = 16.dp,
-                alpha = 0.32f,
             ),
             elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = 6.dp,
-                pressedElevation = 10.dp
+                defaultElevation = if (isDarkTheme) 0.dp else 2.dp,
+                pressedElevation = if (isDarkTheme) 2.dp else 4.dp
             )
         ) {
             Icon(

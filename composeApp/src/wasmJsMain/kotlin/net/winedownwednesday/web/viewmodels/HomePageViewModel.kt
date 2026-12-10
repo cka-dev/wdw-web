@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlinx.datetime.LocalDate
+import net.winedownwednesday.web.utils.WdwLocalDate
 import net.winedownwednesday.web.composables.CalendarUtils
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
@@ -94,8 +94,8 @@ class HomePageViewModel(
                 events to initialDone
             }.collect { (events, initialDone) ->
                 if (events != null) {
-                    val todayByTimezone = HashMap<String, LocalDate>()
-                    fun todayFor(event: Event): LocalDate {
+                    val todayByTimezone = HashMap<String, WdwLocalDate>()
+                    fun todayFor(event: Event): WdwLocalDate {
                         val tz = CalendarUtils.resolveTimezone(event.timezone)
                         return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
                     }

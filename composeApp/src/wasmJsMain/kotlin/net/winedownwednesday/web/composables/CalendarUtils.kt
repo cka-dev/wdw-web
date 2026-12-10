@@ -1,13 +1,9 @@
 package net.winedownwednesday.web.composables
 
 import kotlin.time.Clock
-import kotlin.time.Instant
-import kotlinx.datetime.DatePeriod
-import kotlinx.datetime.LocalDate
-import kotlinx.datetime.LocalDateTime
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.plus
-import kotlinx.datetime.toLocalDateTime
+import net.winedownwednesday.web.utils.WdwDateClock
+import net.winedownwednesday.web.utils.WdwLocalDate
+import net.winedownwednesday.web.utils.WdwLocalDateTime
 import net.winedownwednesday.web.utils.toEventLocalDate
 
 @JsFun("(s) => encodeURIComponent(s)")
@@ -166,16 +162,15 @@ object CalendarUtils {
 
     /**
      * Returns today's calendar date in the event's resolved IANA timezone.
-     * Falls back to [TimeZone.currentSystemDefault] if `Intl` lookup fails.
+     * Falls back to the browser's local date if `Intl` lookup fails.
      */
-    fun todayInTimezone(timezone: String?): LocalDate {
+    fun todayInTimezone(timezone: String?): WdwLocalDate {
         val resolvedTz = resolveTimezone(timezone)
         return try {
             val iso = jsTodayIsoInTimezone(resolvedTz.toJsString()).toString()
-            iso.toEventLocalDate()
-                ?: Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+            iso.toEventLocalDate() ?: WdwDateClock.todayLocal()
         } catch (_: Throwable) {
-            Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+            WdwDateClock.todayLocal()
         }
     }
 
@@ -224,7 +219,7 @@ object CalendarUtils {
     }
 
     private fun localWallClockToUtcMillis(
-        localDate: LocalDate,
+        localDate: WdwLocalDate,
         hour: Int,
         minute: Int,
         resolvedTz: String
@@ -234,8 +229,8 @@ object CalendarUtils {
         return try {
             val utcMs = jsLocalWallClockToUtcMillis(
                 year = localDate.year,
-                month = localDate.month.ordinal + 1,
-                day = localDate.day,
+                month = localDate.monthNumber,
+                day = localDate.dayOfMonth,
                 hour = clampedHour,
                 minute = clampedMin,
                 tz = resolvedTz.toJsString()
@@ -246,32 +241,32 @@ object CalendarUtils {
         }
     }
 
-    private fun formatDate(d: LocalDate): String =
-        padInt(d.year, 4) + padInt(d.month.ordinal + 1, 2) + padInt(d.day, 2)
+    private fun formatDate(d: WdwLocalDate): String =
+        padInt(d.year, 4) + padInt(d.monthNumber, 2) + padInt(d.dayOfMonth, 2)
 
-    private fun formatDateTime(dt: LocalDateTime): String =
+    private fun formatDateTime(dt: WdwLocalDateTime): String =
         padInt(dt.year, 4) +
-            padInt(dt.month.ordinal + 1, 2) +
-            padInt(dt.day, 2) +
+            padInt(dt.monthNumber, 2) +
+            padInt(dt.dayOfMonth, 2) +
             "T" +
             padInt(dt.hour, 2) +
             padInt(dt.minute, 2) +
             padInt(dt.second, 2)
 
     private fun formatUtcMillis(utcMs: Long): String =
-        formatDateTime(Instant.fromEpochMilliseconds(utcMs).toLocalDateTime(TimeZone.UTC)) + "Z"
+        formatDateTime(WdwDateClock.utcDateTimeFromMillis(utcMs)) + "Z"
 
     private fun computeStartAndEndDateTime(
-        localDate: LocalDate,
+        localDate: WdwLocalDate,
         hour: Int,
         minute: Int
-    ): Pair<LocalDateTime, LocalDateTime> {
+    ): Pair<WdwLocalDateTime, WdwLocalDateTime> {
         val clampedHour = hour.coerceIn(0, 23)
         val clampedMin = minute.coerceIn(0, 59)
-        val start = LocalDateTime(
+        val start = WdwLocalDateTime(
             localDate.year,
-            localDate.month,
-            localDate.day,
+            localDate.monthNumber,
+            localDate.dayOfMonth,
             clampedHour,
             clampedMin
         )
@@ -279,14 +274,14 @@ object CalendarUtils {
         val extraDays = totalMinutes / (24 * 60)
         val remMinutes = totalMinutes % (24 * 60)
         val endDate = if (extraDays > 0) {
-            localDate.plus(DatePeriod(days = extraDays))
+            localDate.plusDays(extraDays)
         } else {
             localDate
         }
-        val end = LocalDateTime(
+        val end = WdwLocalDateTime(
             endDate.year,
-            endDate.month,
-            endDate.day,
+            endDate.monthNumber,
+            endDate.dayOfMonth,
             remMinutes / 60,
             remMinutes % 60
         )
@@ -308,7 +303,7 @@ object CalendarUtils {
         val localDate = date.toEventLocalDate() ?: return ""
         val resolvedTz = resolveTimezone(timezone)
         val startDateStr = formatDate(localDate)
-        val nextDateStr = formatDate(localDate.plus(DatePeriod(days = 1)))
+        val nextDateStr = formatDate(localDate.plusDays(1))
 
         // If time is provided, create a timed event (2 hours default, wrapping date if >= 10 PM)
         // Otherwise, create an all-day event using exclusive +1 day end date
@@ -367,7 +362,7 @@ object CalendarUtils {
         val resolvedTz = resolveTimezone(timezone)
         val isDefaultEt = resolvedTz == DEFAULT_TIMEZONE
         val startDateStr = formatDate(localDate)
-        val nextDateStr = formatDate(localDate.plus(DatePeriod(days = 1)))
+        val nextDateStr = formatDate(localDate.plusDays(1))
 
         val (dtStart, dtEnd) = if (time != null) {
             val timeParsed = parseTime(time)
@@ -410,7 +405,7 @@ object CalendarUtils {
                 "DTEND;VALUE=DATE:$nextDateStr"
         }
 
-        val dtStampUtc = formatDateTime(Clock.System.now().toLocalDateTime(TimeZone.UTC)) + "Z"
+        val dtStampUtc = formatDateTime(WdwDateClock.utcNowDateTime()) + "Z"
         val uid = "wdw-$startDateStr-${title.hashCode().toUInt().toString(16)}@winedown.app"
 
         // Escape ICS special characters

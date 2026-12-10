@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.datetime.LocalDate
+import net.winedownwednesday.web.utils.WdwLocalDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import net.winedownwednesday.web.composables.CalendarUtils
@@ -197,8 +197,8 @@ class EventsPageViewModel(
     }
 
     private fun updateUpcomingPastEvents(eventsToProcess: List<Event>) {
-        val todayByTimezone = HashMap<String, LocalDate>()
-        fun todayFor(event: Event): LocalDate {
+        val todayByTimezone = HashMap<String, WdwLocalDate>()
+        fun todayFor(event: Event): WdwLocalDate {
             val tz = CalendarUtils.resolveTimezone(event.timezone)
             return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
         }

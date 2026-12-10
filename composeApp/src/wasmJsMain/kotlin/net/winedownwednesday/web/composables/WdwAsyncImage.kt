@@ -23,6 +23,7 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import coil3.size.Scale
 import coil3.size.Size
 import net.winedownwednesday.web.data.network.NetworkMonitor
@@ -39,12 +40,14 @@ fun wdwImageRequest(
     decodeHeightPx: Int,
     scale: Scale = Scale.FILL,
     cacheTag: String = "${decodeWidthPx}x${decodeHeightPx}",
+    crossfade: Boolean = true,
 ): ImageRequest {
     return ImageRequest.Builder(context)
         .data(url)
         .size(Size(decodeWidthPx, decodeHeightPx))
         .scale(scale)
         .memoryCacheKey("$url#$cacheTag")
+        .crossfade(crossfade)
         .build()
 }
 
@@ -65,6 +68,7 @@ fun WdwAsyncImage(
     contentScale: ContentScale = ContentScale.Crop,
     placeholderColor: Color = Color.Unspecified,
     showShimmerWhileLoading: Boolean = true,
+    crossfade: Boolean = true,
     fallback: (@Composable () -> Unit)? = null,
 ) {
     val cleanUrl = url?.trim().orEmpty()
@@ -75,7 +79,15 @@ fun WdwAsyncImage(
         placeholderColor
     }
 
-    val request = remember(cleanUrl, decodeWidthPx, decodeHeightPx, scale, cacheTag, context) {
+    val request = remember(
+        cleanUrl,
+        decodeWidthPx,
+        decodeHeightPx,
+        scale,
+        cacheTag,
+        crossfade,
+        context,
+    ) {
         if (cleanUrl.isEmpty()) {
             null
         } else {
@@ -86,6 +98,7 @@ fun WdwAsyncImage(
                 decodeHeightPx = decodeHeightPx,
                 scale = scale,
                 cacheTag = cacheTag,
+                crossfade = crossfade,
             )
         }
     }

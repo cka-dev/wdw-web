@@ -3,7 +3,8 @@ package net.winedownwednesday.web
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.insert
 import androidx.compose.ui.text.TextRange
-import kotlinx.datetime.LocalDate
+import net.winedownwednesday.web.utils.WdwDateClock
+import net.winedownwednesday.web.utils.WdwLocalDate
 import net.winedownwednesday.web.composables.CalendarUtils
 import net.winedownwednesday.web.composables.carouselEffectiveIndex
 import net.winedownwednesday.web.composables.carouselItemOffset
@@ -154,12 +155,46 @@ class UtilsAndMathTest {
 
     @Test
     fun eventDateUtilsParsesIsoLegacyCommaAndTimestampFormats() {
-        assertEquals(LocalDate(2026, 3, 19), "2026-03-19".toEventLocalDate())
-        assertEquals(LocalDate(2026, 3, 19), "2026-03-19T19:00:00.000Z".toEventLocalDate())
-        assertEquals(LocalDate(2026, 3, 19), "2026, 3, 19".toEventLocalDate())
+        assertEquals(WdwLocalDate(2026, 3, 19), "2026-03-19".toEventLocalDate())
+        assertEquals(WdwLocalDate(2026, 3, 19), "2026-03-19T19:00:00.000Z".toEventLocalDate())
+        assertEquals(WdwLocalDate(2026, 3, 19), "2026, 3, 19".toEventLocalDate())
         assertEquals("Mar 19, 2026", "2026-03-19".toEventDisplayDate())
         assertNull("".toEventLocalDate())
         assertNull("invalid".toEventLocalDate())
+        assertNull("2026-02-30".toEventLocalDate())
+        assertNull("2026-13-01".toEventLocalDate())
+    }
+
+    @Test
+    fun wdwLocalDateAndClockHandleLeapYearsPreEpochAndUtcMillis() {
+        // Leap year & century rules
+        assertEquals(WdwLocalDate(2024, 3, 1), WdwLocalDate(2024, 2, 29).plusDays(1))
+        assertEquals(WdwLocalDate(2026, 3, 1), WdwLocalDate(2026, 2, 28).plusDays(1))
+        assertEquals(WdwLocalDate(2000, 2, 29), WdwLocalDate(2000, 2, 28).plusDays(1))
+        assertEquals(WdwLocalDate(1900, 3, 1), WdwLocalDate(1900, 2, 28).plusDays(1))
+        assertEquals(WdwLocalDate(2027, 1, 1), WdwLocalDate(2026, 12, 31).plusDays(1))
+        assertEquals(WdwLocalDate(2025, 12, 31), WdwLocalDate(2026, 1, 1).plusDays(-1))
+
+        // Epoch boundary & pre-1970 UTC millis (birthdays in ProfilePage DatePicker)
+        val epoch = WdwDateClock.utcDateTimeFromMillis(0L)
+        assertEquals(WdwLocalDate(1970, 1, 1), epoch.date)
+        assertEquals(0, epoch.hour)
+        assertEquals(0, epoch.minute)
+        assertEquals(0, epoch.second)
+
+        val preEpoch = WdwDateClock.utcDateTimeFromMillis(-86_400_000L)
+        assertEquals(WdwLocalDate(1969, 12, 31), preEpoch.date)
+        assertEquals(0, preEpoch.hour)
+
+        val preEpochSecond = WdwDateClock.utcDateTimeFromMillis(-1000L)
+        assertEquals(WdwLocalDate(1969, 12, 31), preEpochSecond.date)
+        assertEquals(23, preEpochSecond.hour)
+        assertEquals(59, preEpochSecond.minute)
+        assertEquals(59, preEpochSecond.second)
+
+        // Ordering
+        assertTrue(WdwLocalDate(2025, 12, 31) < WdwLocalDate(2026, 1, 1))
+        assertTrue(WdwLocalDate(2026, 3, 19) == WdwLocalDate.parse("2026-03-19"))
     }
 
     // ── Carousel Modulo Bounds ───────────────────────────────────────────

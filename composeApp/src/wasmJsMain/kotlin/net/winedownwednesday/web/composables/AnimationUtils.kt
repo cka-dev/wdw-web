@@ -482,10 +482,13 @@ fun MarqueeText(
         containerWidthPx > 0
 
     // Gate edge fades behind derivedStateOf so pixel-by-pixel scroll updates
-    // don't recompose MarqueeText on every frame.
+    // don't recompose MarqueeText on every frame, and avoid compiling a LinearGradient
+    // shader on Frame 1 before the marquee actually starts scrolling.
     val showRightFade by remember(isOverflowing) {
         derivedStateOf {
-            isOverflowing && scrollState.value < scrollState.maxValue
+            isOverflowing &&
+                scrollState.value < scrollState.maxValue &&
+                (scrollState.isScrollInProgress || scrollState.value > 0)
         }
     }
     val showLeftFade by remember(isOverflowing) {

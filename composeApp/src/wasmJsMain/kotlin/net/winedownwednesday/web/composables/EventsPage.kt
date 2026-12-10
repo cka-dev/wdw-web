@@ -121,7 +121,7 @@ import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.datetime.LocalDate
+import net.winedownwednesday.web.utils.WdwLocalDate
 import net.winedownwednesday.web.vibrate
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.MediaItem
@@ -2430,9 +2430,9 @@ fun RSVPComponent(
 
 
 // Backward-compatible: handles "2025, 3, 19" AND "2025-03-19"
-fun stringToDate(date: String): LocalDate? = date.toEventLocalDate()
+fun stringToDate(date: String): WdwLocalDate? = date.toEventLocalDate()
 
-private fun formatDate(date: LocalDate): String = date.toDisplayString()
+private fun formatDate(date: WdwLocalDate): String = date.toDisplayString()
 
 
 sealed class SubmissionStatus {

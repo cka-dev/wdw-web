@@ -66,9 +66,6 @@ kotlin {
             implementation(libs.coil)
             implementation(libs.coil.network.ktor)
 
-            // Kotlinx DateTime
-            implementation(libs.kotlinx.datetime)
-
             // File Picker (FileKit 0.17.1)
             implementation(libs.filekit.core)
             implementation(libs.filekit.dialogs)
@@ -171,6 +168,25 @@ tasks.matching { it.name == "compileProductionExecutableKotlinWasmJsOptimize" }.
             dir.asFileTree.matching { include("*.mjs") }
         }
     ).withPropertyName("unoptimizedWasmMjsGlue").optional()
+}
+
+// ── Guard webpack alias '@js-joda/core': false against accidental runtime usage ──
+tasks.matching { it.name == "wasmJsBrowserProductionWebpack" }.configureEach {
+    val optimizedMjsFile = layout.buildDirectory.file(
+        "compileSync/wasmJs/main/productionExecutable/optimized/composeApp.import-object.mjs"
+    )
+    doFirst {
+        val mjs = optimizedMjsFile.get().asFile
+        if (mjs.exists()) {
+            val content = mjs.readText(Charsets.UTF_8)
+            val hasRuntimeJoda = Regex("""kotlinx\.datetime\.internal\.JSJoda""").containsMatchIn(content)
+            check(!hasRuntimeJoda) {
+                "Runtime kotlinx-datetime JSJoda imports detected in composeApp.import-object.mjs! " +
+                    "Remove the kotlinx-datetime / Material3 DatePicker usage or remove " +
+                    "composeApp/webpack.config.d/01-drop-unused-joda.js."
+            }
+        }
+    }
 }
 
 // ── Inject <link rel="preload"> for referenced .wasm bundles & stamp build hash ──

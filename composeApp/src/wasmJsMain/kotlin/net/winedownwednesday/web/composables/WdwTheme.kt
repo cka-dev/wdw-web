@@ -72,6 +72,13 @@ private fun wdwLightColorScheme() = lightColorScheme(
     onPrimaryContainer   = LightOnPrimaryContainer,
 )
 
+private val WdwDarkColorScheme = wdwDarkColorScheme()
+private val WdwLightColorScheme = wdwLightColorScheme()
+private val WdwTextSelectionColors = TextSelectionColors(
+    handleColor     = WdwOrange,
+    backgroundColor = WdwOrange.copy(alpha = 0.35f),
+)
+
 // ── CompositionLocal so any composable can read the current mode ───────────
 val LocalIsDarkTheme = staticCompositionLocalOf { true }
 
@@ -81,23 +88,19 @@ fun WdwTheme(
     isDark: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (isDark) wdwDarkColorScheme() else wdwLightColorScheme()
+    val colorScheme = if (isDark) WdwDarkColorScheme else WdwLightColorScheme
     val isTouchDevice = isTouchDeviceCurrent()
-    val textSelectionColors = TextSelectionColors(
-        handleColor     = WdwOrange,
-        backgroundColor = WdwOrange.copy(alpha = 0.35f),
-    )
     CompositionLocalProvider(
         LocalIsDarkTheme provides isDark,
         LocalIsTouchDevice provides isTouchDevice,
-        LocalTextSelectionColors provides textSelectionColors,
+        LocalTextSelectionColors provides WdwTextSelectionColors,
     ) {
         MaterialExpressiveTheme(
             colorScheme  = colorScheme,
             motionScheme = MotionScheme.expressive(),
             content      = {
                 CompositionLocalProvider(
-                    LocalTextSelectionColors provides textSelectionColors,
+                    LocalTextSelectionColors provides WdwTextSelectionColors,
                     content = content,
                 )
             }

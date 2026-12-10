@@ -86,7 +86,7 @@
     </script>
 
     <!-- ===== Icons & Manifest ===== -->
-    <link rel="icon" type="image/png" href="/wdw_new_logo.png">
+    <link rel="icon" type="image/webp" href="/wdw_splash_logo.webp">
     <link rel="apple-touch-icon" href="/wdw_new_logo.png">
     <link rel="manifest" href="/manifest.json">
 
@@ -143,6 +143,47 @@
                         };
                     }
                     return r.text().then(function(text) {
+                        // Warm 1-3 above-the-fold Home images into HTTP cache while Wasm finishes
+                        // downloading (low priority so Wasm binaries always keep full bandwidth).
+                        try {
+                            var hash = location.hash || '';
+                            var isHome = !hash || hash === '#' || hash === '#/' || /^#\/?home(?:[/?#]|$)/i.test(hash);
+                            if (isHome && text && text.charCodeAt(0) === 123) {
+                                var data = JSON.parse(text);
+                                var warmUrls = [];
+                                var addUrl = function(u) {
+                                    if (typeof u === 'string' && u.indexOf('https://') === 0 && warmUrls.indexOf(u) === -1) {
+                                        warmUrls.push(u);
+                                    }
+                                };
+                                var events = Array.isArray(data.events) ? data.events : [];
+                                if (events.length) {
+                                    var now = new Date();
+                                    var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
+                                    var todayIso = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+                                    for (var ei = 0; ei < events.length; ei++) {
+                                        var ev = events[ei];
+                                        if (ev && typeof ev.date === 'string' && ev.date.slice(0, 10) >= todayIso && ev.imageUrl) {
+                                            addUrl(ev.imageUrl);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (window.innerWidth >= 840) {
+                                    var fw = data.featuredWines && Array.isArray(data.featuredWines.wines) ? data.featuredWines.wines : [];
+                                    if (fw.length && fw[0] && fw[0].imageUrl) addUrl(fw[0].imageUrl);
+                                    var sp = Array.isArray(data.memberSpotlight)
+                                        ? data.memberSpotlight[0]
+                                        : data.memberSpotlight;
+                                    if (sp && sp.profilePictureUrl) addUrl(sp.profilePictureUrl);
+                                }
+                                for (var wi = 0; wi < warmUrls.length; wi++) {
+                                    fetch(warmUrls[wi], { mode: 'cors', priority: 'low' })
+                                        .then(function(res) { return res.ok ? res.blob() : null; })
+                                        .catch(function() {});
+                                }
+                            }
+                        } catch (_) {}
                         return {
                             status: r.status,
                             text: text,
@@ -169,8 +210,12 @@
             padding: 0;
             overflow: hidden;
             overscroll-behavior-y: contain;
-            background-color: #0B0708;
-            color: #F5EDD8;
+            background-color: #000000;
+            color: #FFFFFF;
+        }
+        html.wdw-light, html.wdw-light body {
+            background-color: #FEFDF9;
+            color: #1A1A1A;
         }
         #wdw-app {
             width: 100%;
@@ -180,9 +225,42 @@
     </style>
     <style id="wdw-splash-style">
         #wdw-splash {
+            --wdw-bg: #000000;
+            --wdw-bar: #1E1E1E;
+            --wdw-card: #1A1A1A;
+            --wdw-card-inner: rgba(255, 255, 255, 0.03);
+            --wdw-text: #FFFFFF;
+            --wdw-muted: rgba(255, 255, 255, 0.72);
+            --wdw-subtle: rgba(255, 255, 255, 0.56);
+            --wdw-border: rgba(255, 255, 255, 0.08);
+            --wdw-accent: #FF7F33;
             position: fixed;
             inset: 0;
             z-index: 99990;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            transition: opacity 0.1s ease-out;
+        }
+        #wdw-splash.wdw-light {
+            --wdw-bg: #FEFDF9;
+            --wdw-bar: #F5EDD8;
+            --wdw-card: #EFEFEF;
+            --wdw-card-inner: rgba(0, 0, 0, 0.04);
+            --wdw-text: #1A1A1A;
+            --wdw-muted: rgba(26, 26, 26, 0.72);
+            --wdw-subtle: rgba(26, 26, 26, 0.58);
+            --wdw-border: rgba(26, 26, 26, 0.08);
+        }
+        #wdw-splash.wdw-light .wdw-hs-topbar {
+            background: linear-gradient(90deg, #FFE08A 0%, #D4AF37 100%);
+        }
+        #wdw-splash.wdw-splash-hide {
+            opacity: 0;
+            pointer-events: none;
+        }
+        /* Default non-Home deep-link spinner mode */
+        #wdw-splash .wdw-spinner-shell {
+            width: 100%;
+            height: 100%;
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -192,13 +270,19 @@
                 radial-gradient(circle at 50% 38%, rgba(128, 0, 32, 0.34), transparent 62%),
                 linear-gradient(180deg, #11080B 0%, #070506 100%);
             color: #F5EDD8;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            transition: opacity 0.28s ease-out;
         }
-        #wdw-splash.wdw-splash-hide {
-            opacity: 0;
-            pointer-events: none;
+        #wdw-splash .wdw-home-shell {
+            display: none;
+            width: 100%;
+            height: 100%;
+            flex-direction: column;
+            background: var(--wdw-bg);
+            color: var(--wdw-text);
+            overflow: hidden;
         }
+        #wdw-splash.wdw-shell-home .wdw-spinner-shell { display: none; }
+        #wdw-splash.wdw-shell-home .wdw-home-shell { display: flex; }
+        /* Spinner internals */
         #wdw-splash .wdw-splash-ring {
             position: relative;
             width: 88px;
@@ -236,19 +320,273 @@
             letter-spacing: 0.04em;
             color: rgba(212, 175, 55, 0.82);
         }
+        /* Home App-Shell exact-match layout (zero CLS, GPU-composited entrance) */
+        .wdw-hs-topbar {
+            flex: 0 0 64px;
+            height: 64px;
+            background: var(--wdw-bar);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            box-sizing: border-box;
+        }
+        .wdw-hs-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+        .wdw-hs-menu {
+            width: 24px;
+            height: 16px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            margin-right: 4px;
+            opacity: 0.85;
+        }
+        .wdw-hs-menu span {
+            display: block;
+            height: 2px;
+            background: var(--wdw-text);
+            border-radius: 1px;
+        }
+        .wdw-hs-logo {
+            width: 40px;
+            height: 40px;
+            object-fit: contain;
+            flex-shrink: 0;
+        }
+        .wdw-hs-brand-text {
+            font-size: 20px;
+            font-weight: 700;
+            color: var(--wdw-text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .wdw-hs-nav {
+            display: none;
+            align-items: center;
+            gap: 18px;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--wdw-muted);
+        }
+        .wdw-hs-nav-active {
+            color: var(--wdw-accent);
+            font-weight: 700;
+            position: relative;
+            padding-bottom: 5px;
+        }
+        .wdw-hs-nav-active::after {
+            content: "";
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            height: 3px;
+            border-radius: 2px;
+            background: var(--wdw-accent);
+        }
+        .wdw-hs-acct {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            border: 2px solid var(--wdw-muted);
+            box-sizing: border-box;
+            flex-shrink: 0;
+        }
+        .wdw-hs-body {
+            flex: 1 1 auto;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 16px 16px 0;
+            box-sizing: border-box;
+        }
+        .wdw-hs-hero {
+            width: 100%;
+            max-width: 900px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+        }
+        .wdw-hs-h1 {
+            position: relative;
+            display: inline-block;
+            overflow: hidden;
+            margin: 0;
+            font-family: Georgia, "Times New Roman", serif;
+            font-size: 28px;
+            line-height: 1.22;
+            font-weight: 700;
+            color: var(--wdw-text);
+        }
+        .wdw-hs-h1::after {
+            content: "";
+            position: absolute;
+            inset: 0;
+            background: var(--wdw-bg);
+            pointer-events: none;
+            transform: translateX(100%);
+            animation: wdw-hero-curtain 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+        }
+        .wdw-hs-sub {
+            margin: 8px 0 0;
+            font-size: 16px;
+            line-height: 1.4;
+            color: var(--wdw-muted);
+        }
+        .wdw-hs-cta {
+            margin-top: 16px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+        #wdw-splash.wdw-has-session .wdw-hs-cta { display: none; }
+        .wdw-hs-pill {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 10px 22px;
+            border-radius: 999px;
+            background: var(--wdw-accent);
+            color: #FFFFFF;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .wdw-hs-signin {
+            font-size: 13px;
+            color: var(--wdw-subtle);
+        }
+        .wdw-hs-grid {
+            width: 100%;
+            max-width: 560px;
+            margin-top: 36px;
+            display: grid;
+            grid-template-columns: minmax(0, 1fr);
+            gap: 16px;
+            padding: 0 16px;
+            box-sizing: border-box;
+        }
+        .wdw-hs-card {
+            background: var(--wdw-card);
+            border: 1px solid var(--wdw-border);
+            border-radius: 16px;
+            padding: 16px;
+            height: 350px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            animation: wdw-card-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        .wdw-hs-card-2 { animation-delay: 50ms; }
+        .wdw-hs-card-3 {
+            animation-delay: 100ms;
+            border: 1.5px solid rgba(255, 127, 51, 0.55);
+        }
+        .wdw-hs-card-title {
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--wdw-text);
+        }
+        .wdw-hs-card-media {
+            flex: 1 1 auto;
+            border-radius: 12px;
+            background: var(--wdw-card-inner);
+        }
+        .wdw-hs-card-line {
+            height: 14px;
+            width: 68%;
+            border-radius: 6px;
+            background: var(--wdw-card-inner);
+        }
+        .wdw-hs-card-line-sm {
+            height: 11px;
+            width: 44%;
+            border-radius: 6px;
+            background: var(--wdw-card-inner);
+        }
+        .wdw-hs-footer {
+            flex: 0 0 auto;
+            width: 100%;
+            background: var(--wdw-bar);
+            border-top: 2px solid var(--wdw-accent);
+            box-sizing: border-box;
+        }
+        .wdw-hs-footer-desktop {
+            display: none;
+            padding: 14px 48px;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 24px;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            color: var(--wdw-accent);
+            text-transform: uppercase;
+        }
+        .wdw-hs-footer-mobile {
+            display: flex;
+            height: 92px;
+            align-items: center;
+            justify-content: space-around;
+            padding: 0 12px;
+            font-size: 10px;
+            color: var(--wdw-subtle);
+        }
+        .wdw-hs-footer-mobile .wdw-hs-tab-active {
+            color: var(--wdw-accent);
+            font-weight: 600;
+        }
+        @media (min-width: 600px) {
+            .wdw-hs-card { height: 420px; }
+            .wdw-hs-footer-mobile { display: none; }
+            .wdw-hs-footer-desktop { display: grid; }
+        }
+        @media (min-width: 840px) {
+            .wdw-hs-menu, .wdw-hs-acct { display: none; }
+            .wdw-hs-nav { display: flex; }
+            .wdw-hs-h1 { font-size: 34px; }
+            .wdw-hs-grid {
+                max-width: 1280px;
+                margin-top: 66px;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+            .wdw-hs-card { height: 500px; }
+        }
         @keyframes wdw-spin {
             to { transform: rotate(360deg); }
         }
+        @keyframes wdw-hero-curtain {
+            from { transform: translateX(24%); }
+            to { transform: translateX(100%); }
+        }
+        @keyframes wdw-card-in {
+            from { transform: translateX(18px); }
+            to { transform: translateX(0); }
+        }
         @media (prefers-reduced-motion: reduce) {
-            #wdw-splash .wdw-splash-ring::before { animation: none; }
+            #wdw-splash .wdw-splash-ring::before,
+            .wdw-hs-h1::after,
+            .wdw-hs-card {
+                animation: none;
+                transform: none;
+            }
+            .wdw-hs-h1::after { display: none; }
         }
     </style>
 
     <!-- ===== Scripts ===== -->
     <!-- Critical boot bridges MUST execute before composeApp.js so cache/fetch patches exist -->
-    <script defer fetchpriority="high" src="/cache-bridge.js?v=__APP_VERSION__"></script>
-    <script defer fetchpriority="high" src="/firebase-bridge.js?v=__APP_VERSION__"></script>
-    <script defer fetchpriority="high" src="/composeApp.js?v=__APP_VERSION__"></script>
+    <script defer src="/cache-bridge.js?v=__APP_VERSION__"></script>
+    <script defer src="/firebase-bridge.js?v=__APP_VERSION__"></script>
+    <script defer src="/composeApp.js?v=__APP_VERSION__"></script>
     <!-- On-demand loader for non-Home feature bridges (zero cold-boot download/parse cost) -->
     <script>
     (function() {
@@ -292,16 +630,113 @@
     </script>
 </head>
 <body>
-<main id="wdw-app">
-<!-- Lightweight inline splash screen shown while Wasm downloads; auto-removed once Compose mounts -->
+<main id="wdw-app"></main>
+<!-- Route-aware inline shell kept as a sibling of #wdw-app so ComposeViewport's
+     clearNodeChildren(#wdw-app) cannot destroy it before Frame 0 paints (preserving
+     instant FCP/LCP and eliminating the blank-canvas flash before Frame 1). -->
 <div id="wdw-splash" role="status" aria-live="polite" aria-label="Loading Wine Down Wednesday">
-    <div class="wdw-splash-ring">
-        <img class="wdw-splash-logo" src="/wdw_splash_logo.webp" alt="Wine Down Wednesday" width="60" height="60" fetchpriority="high">
+    <div class="wdw-home-shell" aria-hidden="true">
+        <div class="wdw-hs-topbar">
+            <div class="wdw-hs-brand">
+                <div class="wdw-hs-menu"><span></span><span></span><span></span></div>
+                <img class="wdw-hs-logo" src="/wdw_splash_logo.webp" alt="" width="40" height="40">
+                <span class="wdw-hs-brand-text">Wine Down Wednesday</span>
+            </div>
+            <div class="wdw-hs-nav">
+                <span class="wdw-hs-nav-active">Home</span>
+                <span>Our Story</span>
+                <span>Tasting Notes</span>
+                <span>Members</span>
+                <span>Uncorked Conversations</span>
+                <span>Gatherings</span>
+                <span>The Cellar</span>
+                <span>Member Login</span>
+            </div>
+            <div class="wdw-hs-acct"></div>
+        </div>
+        <div class="wdw-hs-body">
+            <div class="wdw-hs-hero">
+                <p class="wdw-hs-h1">Welcome to the Wine Down Wednesday Social Club</p>
+                <p class="wdw-hs-sub">Connecting wine enthusiasts from around Atlanta and the world.</p>
+                <div class="wdw-hs-cta">
+                    <span class="wdw-hs-pill">Become a Member &nbsp;&gt;&gt;</span>
+                    <span class="wdw-hs-signin">Already a member? Sign in</span>
+                </div>
+            </div>
+            <div class="wdw-hs-grid">
+                <div class="wdw-hs-card wdw-hs-card-1">
+                    <div class="wdw-hs-card-title">Upcoming Gatherings</div>
+                    <div class="wdw-hs-card-media"></div>
+                    <div class="wdw-hs-card-line"></div>
+                    <div class="wdw-hs-card-line-sm"></div>
+                </div>
+                <div class="wdw-hs-card wdw-hs-card-2">
+                    <div class="wdw-hs-card-title">Featured Wines</div>
+                    <div class="wdw-hs-card-media"></div>
+                    <div class="wdw-hs-card-line"></div>
+                    <div class="wdw-hs-card-line-sm"></div>
+                </div>
+                <div class="wdw-hs-card wdw-hs-card-3">
+                    <div class="wdw-hs-card-title">Member Spotlight</div>
+                    <div class="wdw-hs-card-media"></div>
+                    <div class="wdw-hs-card-line"></div>
+                    <div class="wdw-hs-card-line-sm"></div>
+                </div>
+            </div>
+        </div>
+        <div class="wdw-hs-footer">
+            <div class="wdw-hs-footer-desktop">
+                <span>Connect</span>
+                <span>Contact</span>
+                <span>Get our Apps</span>
+                <span>Legal</span>
+            </div>
+            <div class="wdw-hs-footer-mobile">
+                <span class="wdw-hs-tab-active">Home</span>
+                <span>Podcast</span>
+                <span>Gatherings</span>
+                <span>The Cellar</span>
+                <span>Bubbly Chat</span>
+            </div>
+        </div>
     </div>
-    <p class="wdw-splash-title">Wine Down Wednesday</p>
-    <p class="wdw-splash-sub">Uncorking your community…</p>
+    <div class="wdw-spinner-shell" aria-hidden="true">
+        <div class="wdw-splash-ring">
+            <img class="wdw-splash-logo" src="/wdw_splash_logo.webp" alt="" width="60" height="60" loading="lazy">
+        </div>
+        <p class="wdw-splash-title">Wine Down Wednesday</p>
+        <p class="wdw-splash-sub">Uncorking your community…</p>
+    </div>
 </div>
-</main>
+<script>
+(function() {
+    try {
+        var el = document.getElementById('wdw-splash');
+        if (!el) return;
+        var isLight = false;
+        var hasSession = false;
+        try {
+            isLight = localStorage.getItem('wdw_dark_mode') === 'false';
+            hasSession = localStorage.getItem('wdw_has_session') === 'true';
+        } catch (_) {}
+        if (isLight) {
+            document.documentElement.classList.add('wdw-light');
+            el.classList.add('wdw-light');
+        }
+        if (hasSession) {
+            el.classList.add('wdw-has-session');
+        }
+        var h = location.hash || '';
+        var isHome = !h || h === '#' || h === '#/' || /^#\/?home(?:[/?#]|$)/i.test(h);
+        if (isHome) {
+            el.classList.add('wdw-shell-home');
+            window.__wdwHtmlHeroPlayed = true;
+        } else {
+            window.__wdwHtmlHeroPlayed = false;
+        }
+    } catch (_) {}
+})();
+</script>
 <script>
 (function() {
     var removed = false;
@@ -316,8 +751,12 @@
                 if (el.parentNode) el.parentNode.removeChild(el);
                 var st = document.getElementById('wdw-splash-style');
                 if (st && st.parentNode) st.parentNode.removeChild(st);
-            }, 300);
+            }, 120);
         }
+        if (typeof window.__wdwOnSplashDismissed === 'function') {
+            try { window.__wdwOnSplashDismissed(); } catch (_) {}
+        }
+        setTimeout(function() { scanForComposeShadow(document.body); }, 250);
     };
 
     // Normalize upstream Compose Multiplatform Web 1.13.0 Shadow-DOM ARIA quirks
@@ -397,7 +836,7 @@
             timerId = setTimeout(function() {
                 timerId = null;
                 sanitizeComposeA11y(sr);
-            }, 120);
+            }, 16);
         };
         if (typeof MutationObserver !== 'undefined') {
             var srObs = new MutationObserver(schedule);
@@ -436,22 +875,18 @@
 
     if (typeof MutationObserver !== 'undefined') {
         var obs = new MutationObserver(function() {
-            var hasCompose = !!(
-                document.querySelector('compose-component') ||
-                (document.body && document.body.shadowRoot) ||
-                (document.getElementById('wdw-app') && document.getElementById('wdw-app').shadowRoot) ||
-                document.querySelector('canvas')
-            );
-            if (hasCompose) {
-                window.__wdwDismissSplash();
-                if (scanForComposeShadow(document.body)) {
-                    obs.disconnect();
-                }
-            }
+            scanForComposeShadow(document.body);
         });
         obs.observe(document.documentElement, { childList: true, subtree: true });
-        // Safety bound: disconnect boot observer if CMP renders without a ShadowRoot
-        setTimeout(function() { obs.disconnect(); }, 15000);
+        // Safety bound: disconnect boot observer after initial shadow roots mount and
+        // clear splash if Compose renders without calling __wdwDismissSplash.
+        setTimeout(function() {
+            scanForComposeShadow(document.body);
+            obs.disconnect();
+            if (!removed && document.querySelector('canvas')) {
+                window.__wdwDismissSplash();
+            }
+        }, 12000);
     }
 })();
 </script>
@@ -501,12 +936,13 @@
 <!-- ===== Version Update Banner (shadow-DOM aware) ===== -->
 <script>
 (function() {
-    var initialVersion = null;
+    var stampedInitial = '__APP_VERSION__';
+    var initialVersion = stampedInitial.indexOf('__APP_') === 0 ? null : stampedInitial;
     var latestVersion = null;
     var dismissedVersion = null;
     var waitingSwWorker = null;
     var dismissedSwWorker = null;
-    var lastCheckTime = 0;
+    var lastCheckTime = Date.now();
     var bannerEl = null;
     var hideBannerTimer = null;
     var refreshing = false;
@@ -683,11 +1119,13 @@
         }
     }
 
-    // Capture initial version
-    fetchVersion(function(v) {
-        initialVersion = v;
-        lastCheckTime = Date.now();
-    });
+    // If stamped version wasn't injected (e.g. raw dev file), seed initial version lazily
+    if (!initialVersion) {
+        fetchVersion(function(v) {
+            initialVersion = v;
+            lastCheckTime = Date.now();
+        });
+    }
 
     // Check on tab focus
     document.addEventListener('visibilitychange', function() {
@@ -702,7 +1140,16 @@
 <!-- ===== Unified Offline-First + FCM Service Worker Registration (deferred off boot TBT) ===== -->
 <script>
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+    var swRegistered = false;
+    var swDeferredTimer = null;
+    var swPostSplashScheduled = false;
     var registerWdwSw = function() {
+        if (swRegistered) return;
+        swRegistered = true;
+        if (swDeferredTimer !== null) {
+            clearTimeout(swDeferredTimer);
+            swDeferredTimer = null;
+        }
         navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
             .then(function(reg) {
                 if (window.wdwFirebaseBridge && !window.wdwFirebaseBridge.swRegistration) {
@@ -727,21 +1174,40 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
             })
             .catch(function() { /* non-critical */ });
     };
+    var scheduleColdSwRegister = function(delayMs, replaceExisting) {
+        if (swRegistered) return;
+        if (swDeferredTimer !== null) {
+            if (!replaceExisting) return;
+            clearTimeout(swDeferredTimer);
+            swDeferredTimer = null;
+        }
+        swDeferredTimer = setTimeout(function() {
+            swDeferredTimer = null;
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(registerWdwSw, { timeout: 2000 });
+            } else {
+                registerWdwSw();
+            }
+        }, delayMs);
+    };
+    // Cold visits wait until Compose paints Frame 1 and dismisses the splash, then wait 5 s
+    // so SW install + importScripts + precaching never overlap Wasm startup or Lighthouse TBT.
+    window.__wdwOnSplashDismissed = function() {
+        if (!navigator.serviceWorker.controller && !swPostSplashScheduled) {
+            swPostSplashScheduled = true;
+            scheduleColdSwRegister(5000, true);
+        }
+    };
     window.addEventListener('load', function() {
         // Already controlled on repeat visits: attach update listeners without waiting.
         if (navigator.serviceWorker.controller) {
             registerWdwSw();
             return;
         }
-        // Cold visit: defer initial SW install + 18 MB precaching until post-render idle
-        // so it never competes with Wasm startup or Lighthouse's TBT/Speed Index window.
-        setTimeout(function() {
-            if (typeof requestIdleCallback === 'function') {
-                requestIdleCallback(registerWdwSw, { timeout: 2000 });
-            } else {
-                registerWdwSw();
-            }
-        }, 5000);
+        // Fallback if splash dismissal is delayed on very slow networks.
+        if (!swPostSplashScheduled) {
+            scheduleColdSwRegister(25000, false);
+        }
     });
 }
 </script>

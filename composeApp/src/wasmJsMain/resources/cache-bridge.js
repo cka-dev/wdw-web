@@ -19,8 +19,44 @@
   const LS_PREFIX = 'wdw_kv_';
   const ETAG_MIRROR_KEY = 'wdw_initial_data_etag';
   const INITIAL_DATA_KEY = 'initial_data_v1';
+  const HAS_IDB_SEEDED_KEY = 'wdw_idb_seeded_v1';
 
   let dbPromise = null;
+
+  /**
+   * Fast synchronous check for whether this browser may already hold persisted
+   * cache data (either from a prior visit or an earlier write in this session).
+   * Allows brand-new cold visits to skip opening/creating IndexedDB on Frame 1,
+   * while returning visitors, signed-in users, and restricted-storage browsers
+   * always check IndexedDB normally.
+   */
+  function mayHavePersistedCache() {
+    if (dbPromise) return true;
+    try {
+      if (
+        localStorage.getItem(HAS_IDB_SEEDED_KEY) === '1' ||
+        localStorage.getItem(ETAG_MIRROR_KEY) !== null ||
+        localStorage.getItem('wdw_has_session') === '1'
+      ) {
+        return true;
+      }
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith(LS_PREFIX) || k.startsWith('firebase:authUser:'))) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function markCacheSeeded() {
+    try {
+      localStorage.setItem(HAS_IDB_SEEDED_KEY, '1');
+    } catch (_) {}
+  }
 
   function isInvalidStateError(err) {
     if (!err) return false;
@@ -147,6 +183,9 @@
 
   window.wdwCacheBridge = {
     get: async function (key) {
+      if (!mayHavePersistedCache()) {
+        return '';
+      }
       const res = await runDbWithRetry((db) => new Promise((resolve, reject) => {
         let settled = false;
         const done = (outcome) => {
@@ -238,10 +277,12 @@
       let persisted = false;
       if (res.ok) {
         persisted = true;
+        markCacheSeeded();
         // Clear any stale localStorage fallback copy so IDB & LS never split-brain
         lsRemove(key);
       } else {
         persisted = lsSet(key, record);
+        if (persisted) markCacheSeeded();
         if (persisted && !res.noDb) {
           // Best-effort delete any older IDB record so future reads never see stale IDB data
           await runDbWithRetry((db) => new Promise((resolve, reject) => {
@@ -291,6 +332,9 @@
         clearEtagMirror();
       }
       lsRemove(key);
+      if (!mayHavePersistedCache()) {
+        return true;
+      }
       const res = await runDbWithRetry((db) => new Promise((resolve, reject) => {
         let settled = false;
         const done = (outcome) => {
@@ -332,6 +376,10 @@
           }
         }
       } catch (_) {}
+
+      if (!mayHavePersistedCache()) {
+        return true;
+      }
 
       const res = await runDbWithRetry((db) => new Promise((resolve, reject) => {
         let settled = false;

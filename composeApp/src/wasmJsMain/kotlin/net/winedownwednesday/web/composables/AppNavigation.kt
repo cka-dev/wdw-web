@@ -72,10 +72,12 @@ import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
+import coil3.memory.MemoryCache
 import coil3.size.Scale
 import kotlinx.browser.window
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.datetime.LocalDate
+import net.winedownwednesday.web.utils.WdwLocalDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
@@ -98,6 +100,8 @@ import net.winedownwednesday.web.viewmodels.MessagingViewModel
 import net.winedownwednesday.web.viewmodels.PodcastsPageViewModel
 import net.winedownwednesday.web.viewmodels.WinePageViewModel
 import net.winedownwednesday.web.data.repositories.AppRepository
+import net.winedownwednesday.web.di.LazyViewModelTracker
+import org.koin.compose.getKoin
 import org.koin.compose.koinInject
 import org.w3c.dom.events.Event
 
@@ -212,12 +216,8 @@ internal fun extractHashParam(hash: String, key: String): String? {
 fun AppNavigation(
     authViewModel: AuthPageViewModel = koinInject()
 ) {
-    val eventsViewModel: EventsPageViewModel = koinInject()
-    val wineViewModel: WinePageViewModel = koinInject()
-    val membersViewModel: MembersPageViewModel = koinInject()
-    val blogViewModel: BlogPageViewModel = koinInject()
-    val podcastsViewModel: PodcastsPageViewModel = koinInject()
-    val messagingViewModel: MessagingViewModel = koinInject()
+    val koin = getKoin()
+    val vmTracker: LazyViewModelTracker = koinInject()
     val appRepository: AppRepository = koinInject()
     val featureFlags by appRepository.featureFlags.collectAsStateWithLifecycle()
     val whatsNew by appRepository.whatsNew.collectAsStateWithLifecycle()
@@ -388,10 +388,10 @@ fun AppNavigation(
 
     // --- Auth-driven redirects & deterministic session cleanup ------------
     val clearPerUserCaches: () -> Unit = {
-        wineViewModel.clearUserState()
-        eventsViewModel.clearUserState()
-        blogViewModel.clearUserState()
-        membersViewModel.clearUserState()
+        vmTracker.wine?.clearUserState()
+        vmTracker.events?.clearUserState()
+        vmTracker.blog?.clearUserState()
+        vmTracker.members?.clearUserState()
         DraftStorage.clearAllUserDrafts()
         if (isAiBridgeReady()) {
             try {
@@ -406,7 +406,7 @@ fun AppNavigation(
         if (sessionEpoch != lastHandledSessionEpoch) {
             lastHandledSessionEpoch = sessionEpoch
             clearPerUserCaches()
-            messagingViewModel.disconnect()
+            vmTracker.messaging?.disconnect()
         }
     }
 
@@ -419,7 +419,7 @@ fun AppNavigation(
             clearPerUserCaches()
             scope.launch {
                 try {
-                    messagingViewModel.disconnectAndAwait()
+                    vmTracker.messaging?.disconnectAndAwait()
                     authViewModel.logout()
                 } finally {
                     isLoggingOut = false
@@ -441,7 +441,7 @@ fun AppNavigation(
                 postLoginRoute = null
                 if (target == Route.Messaging) {
                     pendingPostLoginChannelId?.let { channelId ->
-                        messagingViewModel.setPendingChannelId(channelId)
+                        koin.get<MessagingViewModel>().setPendingChannelId(channelId)
                         pendingPostLoginChannelId = null
                     }
                 } else {
@@ -450,7 +450,7 @@ fun AppNavigation(
                 replaceTop(target, syncHistoryAsReplace = true)
             } else if (currentRoute == Route.Messaging) {
                 pendingPostLoginChannelId?.let { channelId ->
-                    messagingViewModel.setPendingChannelId(channelId)
+                    koin.get<MessagingViewModel>().setPendingChannelId(channelId)
                     pendingPostLoginChannelId = null
                 }
             }
@@ -494,23 +494,24 @@ fun AppNavigation(
     // Helper: extract deep-link query params from a hash fragment
     // and set the corresponding pending IDs on the ViewModels.
     fun applyDeepLinkParams(hash: String) {
+        if (!hash.contains('?')) return
         extractHashParam(hash, "eventId")
             ?.toLongOrNull()
-            ?.let { eventsViewModel.setPendingEventId(it) }
+            ?.let { koin.get<EventsPageViewModel>().setPendingEventId(it) }
         extractHashParam(hash, "wineId")
             ?.toLongOrNull()
-            ?.let { wineViewModel.setPendingWineId(it) }
+            ?.let { koin.get<WinePageViewModel>().setPendingWineId(it) }
         extractHashParam(hash, "memberId")
             ?.toLongOrNull()
-            ?.let { membersViewModel.setPendingMemberId(it) }
+            ?.let { koin.get<MembersPageViewModel>().setPendingMemberId(it) }
         (extractHashParam(hash, "postId") ?: extractHashParam(hash, "post"))
-            ?.let { blogViewModel.setPendingPostId(it) }
+            ?.let { koin.get<BlogPageViewModel>().setPendingPostId(it) }
         extractHashParam(hash, "podcastId")
             ?.toLongOrNull()
-            ?.let { podcastsViewModel.setPendingPodcastId(it) }
+            ?.let { koin.get<PodcastsPageViewModel>().setPendingPodcastId(it) }
         extractHashParam(hash, "channel")
             ?.let { channelId ->
-                messagingViewModel.setPendingChannelId(channelId)
+                koin.get<MessagingViewModel>().setPendingChannelId(channelId)
                 if (authViewModel.uiState.value !is LoginUIState.Authenticated) {
                     pendingPostLoginChannelId = channelId
                 }
@@ -727,57 +728,61 @@ fun AppNavigation(
             )
         }
 
-        // ── Above-the-fold Coil image prefetch ───────────
-        // Warm the Coil memory cache for the top carousel/hero cards once
-        // initialData hydrates (or upon reconnect after an offline boot) so
-        // carousel slides and tab switches render instantly.
+        // ── Deferred next-slide Coil image prefetch ──────
+        // Wait until initial above-the-fold images finish loading and skip any
+        // URL already in memory cache (or currently rendered as slide 0 on Home)
+        // so boot never fires duplicate image requests or decode contention.
         val platformContext = LocalPlatformContext.current
         LaunchedEffect(hasLoadedInitialData, isOnline) {
             if (!hasLoadedInitialData || !isOnline) return@LaunchedEffect
+            delay(1500L)
             val imageLoader = SingletonImageLoader.get(platformContext)
-            val todayByTimezone = HashMap<String, LocalDate>()
-            fun todayFor(timezone: String?): LocalDate {
+            val memCache = imageLoader.memoryCache
+            fun enqueueIfUncached(
+                url: String,
+                w: Int,
+                h: Int,
+                tag: String,
+            ) {
+                val trimmed = url.trim()
+                if (trimmed.isEmpty()) return
+                if (memCache?.get(MemoryCache.Key("$trimmed#$tag")) != null) return
+                imageLoader.enqueue(
+                    wdwImageRequest(
+                        context = platformContext,
+                        url = trimmed,
+                        decodeWidthPx = w,
+                        decodeHeightPx = h,
+                        scale = Scale.FILL,
+                        cacheTag = tag,
+                        crossfade = false,
+                    )
+                )
+            }
+            val onHome = currentRoute is Route.Home
+            val todayByTimezone = HashMap<String, WdwLocalDate>()
+            fun todayFor(timezone: String?): WdwLocalDate {
                 val tz = CalendarUtils.resolveTimezone(timezone)
                 return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
             }
-            appRepository.events.value
+            val upcoming = appRepository.events.value
                 .orEmpty()
                 .filter { ev ->
                     val d = ev.date.toEventLocalDate() ?: return@filter false
                     d >= todayFor(ev.timezone)
                 }
                 .sortedBy { it.date.toEventLocalDate() }
-                .take(2)
-                .forEach { ev ->
-                    val url = ev.imageUrl.trim()
-                    if (url.isNotEmpty()) {
-                        imageLoader.enqueue(
-                            wdwImageRequest(platformContext, url, 800, 450, Scale.FILL, "card800x450")
-                        )
-                    }
-                }
-            appRepository.featuredWinesResponse.value
-                ?.wines
-                .orEmpty()
-                .take(2)
-                .forEach { w ->
-                    val url = w.imageUrl.trim()
-                    if (url.isNotEmpty()) {
-                        imageLoader.enqueue(
-                            wdwImageRequest(platformContext, url, 800, 450, Scale.FILL, "wine800x450")
-                        )
-                    }
-                }
-            appRepository.memberSpotlight.value
-                .take(1)
-                .forEach { m ->
-                    val url = m.profilePictureUrl.trim()
-                    if (url.isNotEmpty()) {
-                        imageLoader.enqueue(
-                            wdwImageRequest(platformContext, url, 600, 450, Scale.FILL, "spotlight600")
-                        )
-                    }
-                }
+            (if (onHome) upcoming.drop(1).take(1) else upcoming.take(2)).forEach { ev ->
+                enqueueIfUncached(ev.imageUrl, 800, 450, "card800x450")
+            }
+            val wines = appRepository.featuredWinesResponse.value?.wines.orEmpty()
+            (if (onHome) wines.drop(1).take(1) else wines.take(2)).forEach { w ->
+                enqueueIfUncached(w.imageUrl, 800, 450, "wine800x450")
+            }
+            val spotlight = appRepository.memberSpotlight.value
+            (if (onHome) spotlight.drop(1).take(1) else spotlight.take(1)).forEach { m ->
+                enqueueIfUncached(m.profilePictureUrl, 600, 450, "spotlight600")
+            }
         }
 
         // ── Event Promo dialog ───────────────────────────
@@ -821,7 +826,8 @@ fun AppNavigation(
                     promo = promo,
                     onRsvp = {
                         dismissedPromoKeys = dismissedPromoKeys + promoKey
-                        eventsViewModel.setShowUpcoming(true)
+                        val eventsVm = koin.get<EventsPageViewModel>()
+                        eventsVm.setShowUpcoming(true)
                         navigateTo(Route.Events)
                         // Read current snapshot on click instead of collecting
                         // appRepository.events at root composition scope.
@@ -829,9 +835,9 @@ fun AppNavigation(
                             it.id == promo.eventId
                         }
                         if (matchingEvent != null) {
-                            eventsViewModel.setSelectedEvent(matchingEvent)
+                            eventsVm.setSelectedEvent(matchingEvent)
                         } else {
-                            eventsViewModel.setPendingEventId(promo.eventId)
+                            eventsVm.setPendingEventId(promo.eventId)
                         }
                     },
                     onDismiss = {
@@ -1131,13 +1137,13 @@ fun AppNavigation(
                                                 isCompactScreen = sizeInfo.useCompactNav,
                                                 onNavigateToEvents = { eventName ->
                                                     if (eventName.isNotBlank()) {
-                                                        eventsViewModel.setPendingEventName(eventName)
+                                                        koin.get<EventsPageViewModel>().setPendingEventName(eventName)
                                                     }
                                                     navigateTo(Route.Events)
                                                 },
                                                 onNavigateToWines = { wineName ->
                                                     if (wineName.isNotBlank()) {
-                                                        wineViewModel.setPendingWineName(wineName)
+                                                        koin.get<WinePageViewModel>().setPendingWineName(wineName)
                                                     }
                                                     navigateTo(Route.Wines)
                                                 }

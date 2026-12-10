@@ -30,21 +30,23 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,8 +71,8 @@ import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import io.github.vinceglb.filekit.readBytes
 import kotlinx.coroutines.launch
 import kotlin.time.Instant
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
+import net.winedownwednesday.web.utils.WdwDateClock
+import net.winedownwednesday.web.utils.WdwLocalDate
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.formatPhoneNumber
@@ -882,7 +884,11 @@ fun ProfileEditSection(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val BIRTH_MONTH_NAMES = listOf(
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+)
+
 @Composable
 fun BirthDateField(
     birthDate: String?,
@@ -890,15 +896,36 @@ fun BirthDateField(
     showDatePicker: Boolean,
     onShowDatePickerChange: (Boolean) -> Unit,
 ) {
-    val initialMillis = remember(birthDate) { parseDateToUtcMillis(birthDate) }
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
     val source = remember { MutableInteractionSource() }
+    val currentYear = remember { WdwDateClock.currentYear().coerceIn(2024, 2100) }
+    val years = remember(currentYear) { (currentYear downTo 1900).toList() }
 
-    // Reseed DatePicker selection whenever opened so cancelled selections never
+    val seededDate = remember(birthDate, currentYear) {
+        parseDateToUtcMillis(birthDate)
+            ?.let { WdwDateClock.utcDateTimeFromMillis(it).date }
+            ?: WdwLocalDate(year = (currentYear - 30).coerceIn(1900, currentYear), monthNumber = 1, dayOfMonth = 1)
+    }
+
+    var selectedYear by remember { mutableIntStateOf(seededDate.year) }
+    var selectedMonth by remember { mutableIntStateOf(seededDate.monthNumber) }
+    var selectedDay by remember { mutableIntStateOf(seededDate.dayOfMonth) }
+    var monthExpanded by remember { mutableStateOf(false) }
+    var dayExpanded by remember { mutableStateOf(false) }
+    var yearExpanded by remember { mutableStateOf(false) }
+
+    // Reseed selection whenever opened so cancelled selections never
     // stick and an existing birthDate is always highlighted (AUTH-19).
     LaunchedEffect(showDatePicker, birthDate) {
         if (showDatePicker) {
-            datePickerState.selectedDateMillis = parseDateToUtcMillis(birthDate)
+            val initial = parseDateToUtcMillis(birthDate)
+                ?.let { WdwDateClock.utcDateTimeFromMillis(it).date }
+                ?: WdwLocalDate(year = (currentYear - 30).coerceIn(1900, currentYear), monthNumber = 1, dayOfMonth = 1)
+            selectedYear = initial.year.coerceIn(1900, currentYear)
+            selectedMonth = initial.monthNumber.coerceIn(1, 12)
+            selectedDay = initial.dayOfMonth.coerceIn(1, WdwLocalDate.daysInMonth(selectedYear, selectedMonth))
+            monthExpanded = false
+            dayExpanded = false
+            yearExpanded = false
         }
     }
 
@@ -937,21 +964,118 @@ fun BirthDateField(
         }
 
         if (showDatePicker) {
+            val maxDay = WdwLocalDate.daysInMonth(selectedYear, selectedMonth)
+            val clampedDay = selectedDay.coerceIn(1, maxDay)
+            if (clampedDay != selectedDay) {
+                selectedDay = clampedDay
+            }
             AlertDialog(
                 onDismissRequest = { onShowDatePickerChange(false) },
                 title = { Text("Select Date of Birth") },
                 text = {
-                    DatePicker(
-                        state = datePickerState,
-                        showModeToggle = true,
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${BIRTH_MONTH_NAMES[selectedMonth - 1]} $clampedDay, $selectedYear",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFF7F33)
+                        )
+                        // Month selector
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { monthExpanded = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Month: ${BIRTH_MONTH_NAMES[selectedMonth - 1]}")
+                            }
+                            DropdownMenu(
+                                expanded = monthExpanded,
+                                onDismissRequest = { monthExpanded = false },
+                                modifier = Modifier.heightIn(max = 280.dp)
+                            ) {
+                                BIRTH_MONTH_NAMES.forEachIndexed { idx, label ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        onClick = {
+                                            selectedMonth = idx + 1
+                                            val limit = WdwLocalDate.daysInMonth(selectedYear, selectedMonth)
+                                            if (selectedDay > limit) selectedDay = limit
+                                            monthExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        // Day & Year selectors side by side
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = { dayExpanded = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Day: $clampedDay")
+                                }
+                                DropdownMenu(
+                                    expanded = dayExpanded,
+                                    onDismissRequest = { dayExpanded = false },
+                                    modifier = Modifier.heightIn(max = 260.dp)
+                                ) {
+                                    for (d in 1..maxDay) {
+                                        DropdownMenuItem(
+                                            text = { Text(d.toString()) },
+                                            onClick = {
+                                                selectedDay = d
+                                                dayExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = { yearExpanded = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Year: $selectedYear")
+                                }
+                                DropdownMenu(
+                                    expanded = yearExpanded,
+                                    onDismissRequest = { yearExpanded = false },
+                                    modifier = Modifier.heightIn(max = 260.dp)
+                                ) {
+                                    years.forEach { y ->
+                                        DropdownMenuItem(
+                                            text = { Text(y.toString()) },
+                                            onClick = {
+                                                selectedYear = y
+                                                val limit = WdwLocalDate.daysInMonth(selectedYear, selectedMonth)
+                                                if (selectedDay > limit) selectedDay = limit
+                                                yearExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            datePickerState.selectedDateMillis?.let { millis ->
-                                onBirthDateChange(convertMillisToDate(millis))
+                            val formatted = buildString {
+                                append(selectedMonth.toString().padStart(2, '0'))
+                                append("/")
+                                append(clampedDay.toString().padStart(2, '0'))
+                                append("/")
+                                append(selectedYear)
                             }
+                            onBirthDateChange(formatted)
                             onShowDatePickerChange(false)
                         }
                     ) {
@@ -985,20 +1109,6 @@ internal fun parseDateToUtcMillis(dateStr: String?): Long? {
         append("T00:00:00Z")
     }
     return runCatching { Instant.parse(iso).toEpochMilliseconds() }.getOrNull()
-}
-
-private fun convertMillisToDate(millis: Long): String {
-    val instant = Instant.fromEpochMilliseconds(millis)
-    // Material3 DatePicker stores calendar selections as UTC midnight timestamps
-    val localDateTime = instant.toLocalDateTime(TimeZone.UTC)
-    val date = localDateTime.date
-    return buildString {
-        append((date.month.ordinal + 1).toString().padStart(2, '0'))
-        append("/")
-        append(date.day.toString().padStart(2, '0'))
-        append("/")
-        append(date.year)
-    }
 }
 
 @Composable
