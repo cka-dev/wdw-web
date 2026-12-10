@@ -2,6 +2,8 @@ name: WDW Web CI
 
 on:
   push:
+    tags-ignore:
+      - "**"
   pull_request:
 
 concurrency:
@@ -51,7 +53,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
@@ -59,7 +61,22 @@ jobs:
             playwright-${{ runner.os }}-
 
       - name: Install Playwright Linux browser system dependencies
-        run: npx --yes playwright install-deps chromium webkit
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "Installing Playwright Linux dependencies (attempt ${attempt}/3)..."
+            if npx --yes playwright install-deps chromium webkit; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 3 ]; then
+              echo "::warning::Playwright install-deps failed on attempt ${attempt}; refreshing apt cache and retrying..."
+              sudo apt-get update -y || true
+              sleep $((attempt * 5))
+            fi
+          done
+          echo "::error::Failed to install Playwright Linux browser dependencies after 3 attempts."
+          exit 1
 
       - name: Compile, test, and build WasmJs production bundle
         run: |
