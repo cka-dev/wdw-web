@@ -20,7 +20,9 @@ import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ContentBlock
 import net.winedownwednesday.web.data.models.NotificationPreferences
+import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
@@ -28,6 +30,7 @@ import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import net.winedownwednesday.web.viewmodels.MembersPageViewModel
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
+import net.winedownwednesday.web.viewmodels.OnboardingDraftState
 import net.winedownwednesday.web.viewmodels.PodcastsPageViewModel
 import net.winedownwednesday.web.viewmodels.RsvpFormDraft
 import net.winedownwednesday.web.viewmodels.WinePageViewModel
@@ -1055,6 +1058,604 @@ class StateRetentionViewModelTest {
                 vmBob.openThread(parentMsg)
                 assertNull(vmBob.channelDrafts.value["ch-wine"])
                 assertNull(vmBob.threadDrafts.value["msg-p1"])
+            } finally {
+                DraftStorage.clearPrefix("")
+            }
+        }
+    }
+
+    // ── Pass 3: AuthPageViewModel Throwable, Logout, Epoch, Onboarding ───
+
+    @Test
+    fun authViewModelHandlesWebAuthnJsExceptionAndKtorFetchErrorWithoutDeadlock() = runTest {
+        withTestBridgeHarness {
+            val regOptionsJson = """
+                {
+                  "challenge": "dGVzdC1jaGFsbGVuZ2U",
+                  "rp": { "name": "Wine Down", "id": "localhost" },
+                  "user": { "id": "dXNlci0x", "name": "alice@winedown.app", "displayName": "Alice" },
+                  "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }]
+                }
+            """.trimIndent()
+            val authOptionsJson = """
+                {
+                  "challenge": "dGVzdC1jaGFsbGVuZ2U",
+                  "rpId": "localhost",
+                  "allowCredentials": []
+                }
+            """.trimIndent()
+            setMockFetchRoute("generatepasskeyregistrationoptions", regOptionsJson, status = 200)
+            setMockFetchRoute("generatepasskeyauthenticationoptions", authOptionsJson, status = 200)
+            setMockWebAuthnReject("The operation either timed out or was not allowed.")
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.isAuthReady.value })
+
+            // 1. Passkey registration WebAuthn cancel (JsException) never strands Loading
+            authVm.registerPasskeyV2("alice@winedown.app")
+            assertTrue(
+                waitUntil { authVm.uiState.value is LoginUIState.Error },
+                "registerPasskeyV2 must transition to Error on WebAuthn JsException, got ${authVm.uiState.value}",
+            )
+
+            // 2. Passkey authentication WebAuthn cancel (JsException) never strands Loading
+            authVm.authenticateWithPasskeyV2("alice@winedown.app")
+            assertTrue(
+                waitUntil { authVm.uiState.value is LoginUIState.Error },
+                "authenticateWithPasskeyV2 must transition to Error on WebAuthn JsException, got ${authVm.uiState.value}",
+            )
+
+            // 3. addAdditionalPasskey WebAuthn cancel invokes onResult(false, msg) — no modal deadlock
+            setMockFirebaseUser("uid-alice", "alice@winedown.app")
+            authVm.setEmail("alice@winedown.app")
+            var promoDone = false
+            var promoSuccess = true
+            var promoMsg: String? = null
+            authVm.addAdditionalPasskey { ok, msg ->
+                promoSuccess = ok
+                promoMsg = msg
+                promoDone = true
+            }
+            assertTrue(waitUntil { promoDone }, "addAdditionalPasskey must invoke onResult on JsException")
+            assertFalse(promoSuccess)
+            assertNotNull(promoMsg)
+            assertFalse(authVm.isAddingPasskey.value)
+
+            // 4. Ktor Error("Fail to fetch") on signInWithEmailPassword & deletePasskey/renamePasskey
+            setMockFetchReject("signInWithEmailPassword", "Failed to fetch")
+            setMockFetchReject("deletePasskey", "Failed to fetch")
+            setMockFetchReject("renamePasskey", "Failed to fetch")
+            setMockFetchReject("fetchUserProfile", "Failed to fetch")
+
+            authVm.signInWithEmailPassword("alice@winedown.app", "Secret123!")
+            assertTrue(
+                waitUntil { authVm.uiState.value is LoginUIState.Error },
+                "signInWithEmailPassword must transition to Error on Ktor fetch failure",
+            )
+
+            var deleteDone = false
+            var deleteOk = true
+            authVm.deletePasskey("cred-1") { ok ->
+                deleteOk = ok
+                deleteDone = true
+            }
+            assertTrue(waitUntil { deleteDone }, "deletePasskey must invoke onResult on Ktor fetch Error")
+            assertFalse(deleteOk)
+            assertNotNull(authVm.passkeyError.value)
+
+            var renameDone = false
+            var renameOk = true
+            authVm.renamePasskey("cred-1", "MacBook") { ok ->
+                renameOk = ok
+                renameDone = true
+            }
+            assertTrue(waitUntil { renameDone }, "renamePasskey must invoke onResult on Ktor fetch Error")
+            assertFalse(renameOk)
+            assertNotNull(authVm.passkeyError.value)
+
+            authVm.fetchProfile("alice@winedown.app", force = true)
+            assertTrue(
+                waitUntil { !authVm.isFetchingProfile.value && authVm.profileFetchFailed.value },
+                "fetchProfile must mark profileFetchFailed=true on Ktor fetch Error (preventing false isNewUser)",
+            )
+        }
+    }
+
+    @Test
+    fun authViewModelLogoutStillCallsFirebaseSignOutWhenFcmUnregisterThrowsFetchError() = runTest {
+        withTestBridgeHarness {
+            configurePersistedSessionBoot("uid-logout", "logout@winedown.app")
+            setMockFetchRoute(
+                pattern = "fetchUserProfile",
+                body = """{"name":"Logout Tester","email":"logout@winedown.app","isVerified":true}""",
+                status = 200,
+            )
+            setMockFetchReject("unRegisterFcmInstanceId", "Failed to fetch")
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.uiState.value is LoginUIState.Authenticated })
+
+            val signOutsBefore = getMockFirebaseSignOutCount()
+            authVm.logout()
+            assertTrue(
+                getMockFirebaseSignOutCount() > signOutsBefore,
+                "logout() MUST still invoke FirebaseBridge.signOut() even when unRegisterFcmInstanceId fails",
+            )
+            assertEquals(LoginUIState.Idle, authVm.uiState.value)
+            assertNull(authVm.profileData.value)
+        }
+    }
+
+    @Test
+    fun authViewModelRestoreProfileSnapshotRejectsStaleEpochLoggedOutAndWrongEmailPii() = runTest {
+        withTestBridgeHarness {
+            val profileAlice = UserProfileData(
+                name = "Alice Secret",
+                email = "alice@winedown.app",
+                phone = "4045550001",
+                isVerified = true,
+            )
+            configurePersistedSessionBoot("uid-bob", "bob@winedown.app")
+            setMockFetchRoute(
+                pattern = "fetchUserProfile",
+                body = """{"name":"Bob Current","email":"bob@winedown.app","isVerified":true}""",
+                status = 200,
+            )
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.profileData.value?.email == "bob@winedown.app" })
+
+            val bobEpoch = authVm.sessionEpochFlow.value
+
+            // 1. Stale expectedEpoch is rejected
+            authVm.restoreProfileSnapshot(
+                snapshot = UserProfileData(name = "Stale Bob", email = "bob@winedown.app"),
+                expectedEpoch = bobEpoch - 1,
+            )
+            assertEquals("Bob Current", authVm.profileData.value?.name)
+
+            // 2. Wrong-email PII snapshot (Alice into Bob) is rejected even with matching epoch
+            authVm.restoreProfileSnapshot(
+                snapshot = profileAlice,
+                expectedEpoch = bobEpoch,
+            )
+            assertEquals("bob@winedown.app", authVm.profileData.value?.email)
+            assertEquals("Bob Current", authVm.profileData.value?.name)
+
+            // 3. saveRsvpInProfile / removeRsvpFromProfile reject stale epoch
+            var saveOk = true
+            var saveCalled = false
+            authVm.saveRsvpInProfile(
+                rsvp = RSVPRequest(
+                    eventId = 55L,
+                    firstName = "Alice",
+                    lastName = "A",
+                    email = "alice@winedown.app",
+                    phoneNumber = "4045550001",
+                    allowUpdates = true,
+                    guestsCount = 1,
+                ),
+                expectedEpoch = bobEpoch - 1,
+            ) { ok ->
+                saveOk = ok
+                saveCalled = true
+            }
+            assertTrue(saveCalled)
+            assertFalse(saveOk)
+
+            var removeOk = true
+            var removeCalled = false
+            authVm.removeRsvpFromProfile(
+                eventId = 55L,
+                expectedEpoch = bobEpoch - 1,
+            ) { ok ->
+                removeOk = ok
+                removeCalled = true
+            }
+            assertTrue(removeCalled)
+            assertFalse(removeOk)
+
+            // 4. After logout (Idle state), restoreProfileSnapshot never resurrects PII
+            authVm.logout()
+            assertEquals(LoginUIState.Idle, authVm.uiState.value)
+            assertNull(authVm.profileData.value)
+            authVm.restoreProfileSnapshot(profileAlice, expectedEpoch = null)
+            assertNull(authVm.profileData.value)
+        }
+    }
+
+    @Test
+    fun authViewModelAnonymousReconnectDoesNotAdvanceSessionEpoch() = runTest {
+        withTestBridgeHarness {
+            NetworkMonitor.start()
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.isAuthReady.value })
+
+            val epochAfterBoot = authVm.sessionEpochFlow.value
+            // Simulate repeated offline -> online reconnects while anonymous
+            dispatchWindowEvent("offline")
+            dispatchWindowEvent("online")
+            realDelay(100)
+            dispatchWindowEvent("offline")
+            dispatchWindowEvent("online")
+            realDelay(100)
+
+            assertEquals(
+                epochAfterBoot,
+                authVm.sessionEpochFlow.value,
+                "Repeated anonymous reconnects must NOT advance sessionEpoch or wipe anonymous UI state",
+            )
+        }
+    }
+
+    @Test
+    fun authViewModelScheduleOnboardingCompletionFinishesWithoutUiSubscriber() = runTest {
+        withTestBridgeHarness {
+            DraftStorage.clearPrefix("")
+            try {
+                val repo = createTestAppRepository()
+                val authVm = AuthPageViewModel(repo)
+                assertTrue(waitUntil { authVm.isAuthReady.value })
+
+                authVm.startOnboardingIfNeeded(profile = null, userEmail = "newbie@winedown.app")
+                authVm.beginProfileEdit(profile = null)
+                assertTrue(authVm.isOnboardingInProgress.value)
+                assertTrue(authVm.profileEditDraft.value.isEditing)
+
+                // No UI collector subscribed to onboardingRedirectHome (simulates user leaving ProfilePage)
+                authVm.scheduleOnboardingCompletion()
+                assertEquals("COMPLETE", authVm.onboardingDraft.value.currentStep)
+                assertFalse(
+                    authVm.profileEditDraft.value.isEditing,
+                    "scheduleOnboardingCompletion must clear stale in-memory profileEditDraft immediately",
+                )
+
+                assertTrue(
+                    waitUntil(timeoutMs = 3500) { !authVm.isOnboardingInProgress.value },
+                    "scheduleOnboardingCompletion must complete finishOnboarding() even with zero UI subscribers",
+                )
+                assertEquals(OnboardingDraftState(), authVm.onboardingDraft.value)
+                assertFalse(authVm.profileEditDraft.value.isEditing)
+            } finally {
+                DraftStorage.clearPrefix("")
+            }
+        }
+    }
+
+    // ── Pass 3: Wine / Blog / Events Throwable & hasCompletedNetworkRefresh ──
+
+    @Test
+    fun wineViewModelRollsBackOptimisticReviewAndSurfacesErrorOnFetchThrowable() = runTest {
+        withTestBridgeHarness {
+            setMockFirebaseUser("uid-w1", "reviewer@winedown.app")
+            setMockFetchRoute("getWineReviews", """{"reviews":[],"hasMore":false}""", status = 200)
+            setMockFetchRoute("getMyWineReview", """null""", status = 200)
+            setMockFetchReject("submitWineReview", "Failed to fetch")
+            setMockFetchReject("flagWineReview", "Failed to fetch")
+
+            val repo = createTestAppRepository()
+            val wineVm = WinePageViewModel(repo)
+            val wine = Wine(
+                id = 701L,
+                name = "Reserve Cabernet",
+                year = "2021",
+                type = "Red",
+                country = "USA",
+                region = "Napa",
+                imageUrl = "",
+                technicalDetails = "14.5% ABV",
+                averageRating = 4.0,
+                reviewCount = 2,
+            )
+            wineVm.setSelectedWine(wine)
+            assertTrue(waitUntil { !wineVm.isLoadingReviews.value })
+
+            // Optimistic submit fails with Ktor Error("Fail to fetch") -> rolls back & surfaces error
+            wineVm.submitReview(
+                wineId = 701L,
+                rating = 5,
+                reviewText = "Bold oak and blackberry!",
+                userName = "Reviewer",
+            )
+            assertTrue(
+                waitUntil { !wineVm.isSubmittingReview.value && wineVm.reviewSubmitError.value != null },
+                "submitReview must clear busy flag and populate reviewSubmitError on fetch Throwable",
+            )
+            assertNull(wineVm.myReviewForSelectedWine.value, "Optimistic myReview must be rolled back on error")
+            assertEquals(2, wineVm.selectedWine.value?.reviewCount, "Optimistic reviewCount must be rolled back")
+
+            // flagReview fails with fetch Throwable -> clears busy flag and sets flagError
+            wineVm.flagReview(wineId = 701L, reviewerEmail = "other@winedown.app", reason = "Spam")
+            assertTrue(
+                waitUntil { !wineVm.isFlaggingReview.value && wineVm.flagError.value != null },
+                "flagReview must populate flagError on fetch Throwable",
+            )
+        }
+    }
+
+    @Test
+    fun blogViewModelSurfacesBodyAndTldrErrorsOnFetchThrowableAndJsException() = runTest {
+        withTestBridgeHarness {
+            setMockFirebaseUser("uid-b1", "reader@winedown.app")
+            setMockFetchReject("getBlogPost", "Failed to fetch")
+            setMockFetchReject("/api/blogPost", "Failed to fetch")
+            configureMockAiBridge(callAuthRejectMsg = "HTTP 503 Service Unavailable")
+
+            val repo = createTestAppRepository()
+            val blogVm = BlogPageViewModel(repo)
+            val summaryOnlyPost = BlogPost(
+                id = "post-err-1",
+                title = "Decanting 101",
+                summary = "Why decanting matters",
+                content = emptyList(),
+            )
+            blogVm.selectPost(summaryOnlyPost)
+            assertTrue(
+                waitUntil { !blogVm.isLoadingPostBody.value && blogVm.postBodyError.value != null },
+                "selectPost must surface postBodyError when body fetch fails with Throwable",
+            )
+
+            val longBody = "Decanting allows young tannins to soften and reveals aromatics across aged vintages."
+            blogVm.summarizePost(postId = "post-err-1", bodyText = longBody)
+            assertTrue(
+                waitUntil {
+                    "post-err-1" !in blogVm.summarizing.value &&
+                        blogVm.summaryErrors.value["post-err-1"] != null
+                },
+                "summarizePost must clear summarizing and set summaryErrors on AiBridge JsException",
+            )
+        }
+    }
+
+    @Test
+    fun eventsViewModelSurfacesFetchThrowableClearsRsvpAndExposesNetworkRefreshFlag() = runTest {
+        withTestBridgeHarness {
+            setMockFetchReject("addRsvpToEvent", "Failed to fetch")
+            setMockFetchReject("cancelRsvp", "Failed to fetch")
+
+            val repo = createTestAppRepository()
+            val eventsVm = EventsPageViewModel(repo)
+            val wineVm = WinePageViewModel(repo)
+            val blogVm = BlogPageViewModel(repo)
+            val podcastsVm = PodcastsPageViewModel(repo)
+            val membersVm = MembersPageViewModel(repo)
+
+            // Wait for initial repository refreshAll() to finish so hasCompletedNetworkRefresh flips true
+            assertTrue(waitUntil { eventsVm.hasCompletedNetworkRefresh.value })
+            assertTrue(wineVm.hasCompletedNetworkRefresh.value)
+            assertTrue(blogVm.hasCompletedNetworkRefresh.value)
+            assertTrue(podcastsVm.hasCompletedNetworkRefresh.value)
+            assertTrue(membersVm.hasCompletedNetworkRefresh.value)
+
+            var rsvpResult: ApiResult<Unit>? = null
+            eventsVm.addRsvpToEvent(
+                RSVPRequest(
+                    eventId = 901L,
+                    firstName = "Ada",
+                    lastName = "Lovelace",
+                    email = "ada@winedown.app",
+                    phoneNumber = "4045551234",
+                    allowUpdates = true,
+                    guestsCount = 1,
+                ),
+            ) { rsvpResult = it }
+            assertTrue(
+                waitUntil { rsvpResult is ApiResult.Error },
+                "addRsvpToEvent must invoke onResult(ApiResult.Error) on Ktor fetch Throwable",
+            )
+
+            var cancelCalled = false
+            var cancelOk = true
+            eventsVm.cancelRsvpForEvent(901L, "ada@winedown.app") { ok ->
+                cancelOk = ok
+                cancelCalled = true
+            }
+            assertTrue(
+                waitUntil { cancelCalled },
+                "cancelRsvpForEvent must invoke onResult(false) on Ktor fetch Throwable",
+            )
+            assertFalse(cancelOk)
+        }
+    }
+
+    // ── Pass 3: MessagingViewModel JsException, Drop, Blocked Thread, Vino, Rewrite ──
+
+    @Test
+    fun messagingViewModelHandlesJsExceptionConnectFailureWithoutInfiniteSkeleton() = runTest {
+        withTestBridgeHarness {
+            setMockFirebaseUser("uid-m1", "chat@winedown.app")
+            setMockFetchRoute(
+                pattern = "generatestreamtoken",
+                body = """{"token":"st-tok","apiKey":"st-key","userId":"uid-m1","isTestUser":false}""",
+                status = 200,
+            )
+            setMockStreamConnectReject("Stream WebSocket rejected")
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            val vm = MessagingViewModel(repo, authVm)
+
+            vm.connectToChat()
+            assertTrue(
+                waitUntil { !vm.isConnecting.value && vm.error.value != null },
+                "connectToChat must clear isConnecting and set error on StreamBridge JsException",
+            )
+            assertTrue(vm.error.value.orEmpty().contains("Stream WebSocket rejected"))
+        }
+    }
+
+    @Test
+    fun messagingViewModelPreservesDraftOnDropFiltersBlockedThreadRepliesAndScopesRewriteAndVino() = runTest {
+        withTestBridgeHarness {
+            DraftStorage.clearPrefix("")
+            try {
+                setMockFirebaseUser("uid-m2", "member@winedown.app")
+                setMockFetchRoute(
+                    pattern = "generatestreamtoken",
+                    body = """{"token":"st-tok","apiKey":"st-key","userId":"uid-m2","isTestUser":false}""",
+                    status = 200,
+                )
+                setMockFetchRoute(
+                    pattern = "getblockedusers",
+                    body = """{"blockedUserIds":["blocked-user-99"]}""",
+                    status = 200,
+                )
+
+                val chMain = makeJsChatChannel(id = "wdw-community", name = "Community")
+                val parentA = makeJsChatMessageWithParent("pA", "Parent A", "uid-other", "Other", null)
+                val parentB = makeJsChatMessageWithParent("pB", "Parent B", "uid-other", "Other", null)
+                val replyVisible = makeJsChatMessageWithParent("r1", "Nice wine!", "uid-friend", "Friend", "pA")
+                val replyBlocked = makeJsChatMessageWithParent("r2", "Spam reply", "blocked-user-99", "Troll", "pA")
+
+                setMockStreamChannels(jsChannelArrayOf(chMain))
+                setMockStreamMessages(jsMessageArrayOf(parentA, parentB))
+                setMockStreamThreadReplies(jsMessageArrayOf(replyVisible, replyBlocked))
+
+                val repo = createTestAppRepository()
+                val authVm = AuthPageViewModel(repo)
+                val vm = MessagingViewModel(repo, authVm)
+
+                vm.connectToChat()
+                assertTrue(
+                    waitUntil { vm.channels.value.isNotEmpty() && !vm.isConnecting.value },
+                    "Step 0 connectToChat failed: channels=${vm.channels.value.size}, isConnecting=${vm.isConnecting.value}, error=${vm.error.value}",
+                )
+                vm.selectChannel("wdw-community")
+                assertTrue(
+                    waitUntil { vm.messages.value.isNotEmpty() },
+                    "Step 0b selectChannel failed: msgs=${vm.messages.value.size}, err=${vm.messagesLoadError.value}",
+                )
+
+                // 1. sendDroppedFile preserves active channel text draft & replyingTo (P3-SOCIAL-05)
+                vm.setChannelDraft("wdw-community", "Keep my unsent draft intact!")
+                vm.setReplyingTo(parentA)
+                val droppedFile = makeMockJsFile("tasting-notes.png", "image/png")
+                vm.sendDroppedFile(droppedFile)
+                assertTrue(
+                    waitUntil { getMockStreamUploadedCount() == 1 },
+                    "Step 1 sendDroppedFile failed: uploadedCount=${getMockStreamUploadedCount()}",
+                )
+                assertEquals("Keep my unsent draft intact!", vm.channelDrafts.value["wdw-community"])
+                assertEquals("pA", vm.replyingTo.value?.id)
+
+                // 2. threadReplies filters blocked users (P3-SOCIAL-08)
+                repo.getBlockedUsers(forceRefresh = true)
+                vm.openThread(parentA)
+                assertTrue(
+                    waitUntil { vm.threadReplies.value.isNotEmpty() },
+                    "Step 2 threadReplies failed: replies=${vm.threadReplies.value.size}, err=${vm.threadLoadError.value}",
+                )
+                assertEquals(listOf("r1"), vm.threadReplies.value.map { it.id })
+
+                // 3. AiRewriteState scoped per (channelId, threadParentId) & cleared on thread switch / edit (P3-SOCIAL-06)
+                configureMockAiBridge(rewriteResult = "Elevated thread draft")
+                var rewriteOut: String? = null
+                vm.rewriteMessage(
+                    text = "Original thread draft here",
+                    instruction = "improve",
+                    onResult = { rewriteOut = it },
+                    isThread = true,
+                )
+                assertTrue(
+                    waitUntil { vm.aiRewriteState.value is MessagingViewModel.AiRewriteState.Done },
+                    "Step 3a thread rewrite failed: state=${vm.aiRewriteState.value}",
+                )
+                assertEquals("Elevated thread draft", rewriteOut)
+                val doneState = vm.aiRewriteState.value as MessagingViewModel.AiRewriteState.Done
+                assertEquals("wdw-community", doneState.channelId)
+                assertEquals("pA", doneState.threadParentId)
+                // Main-channel undo MUST NOT consume Thread pA's rewrite
+                assertNull(vm.undoRewrite(isThread = false))
+                // Switching to Thread pB MUST clear Thread pA's rewrite state
+                vm.openThread(parentB)
+                assertEquals(MessagingViewModel.AiRewriteState.Idle, vm.aiRewriteState.value)
+                assertNull(vm.undoRewrite(isThread = true))
+
+                // Main channel rewrite cleared when entering Edit Message mode
+                vm.closeThread()
+                vm.rewriteMessage(
+                    text = "Original main channel draft",
+                    instruction = "improve",
+                    isThread = false,
+                )
+                assertTrue(
+                    waitUntil { vm.aiRewriteState.value is MessagingViewModel.AiRewriteState.Done },
+                    "Step 3b main rewrite failed: state=${vm.aiRewriteState.value}",
+                )
+                vm.setEditingMessage(parentA)
+                assertEquals(MessagingViewModel.AiRewriteState.Idle, vm.aiRewriteState.value)
+                assertNull(vm.undoRewrite(isThread = false))
+                vm.setEditingMessage(null)
+
+                // 4. Vino late HTTP payload attaches immediately to arrived message.new (P3-SOCIAL-04)
+                val vinoPayloadJson = """
+                    {
+                      "cards": [
+                        { "type": "wine", "name": "Estate Merlot", "year": "2020", "wine_type": "Red", "region": "Sonoma" }
+                      ],
+                      "action": {
+                        "type": "rsvp_pending",
+                        "eventId": "42",
+                        "eventName": "Winter Pour",
+                        "eventDate": "2026-12-20",
+                        "guestsCount": "2",
+                        "isUpdate": "false"
+                      }
+                    }
+                """.trimIndent()
+                configureMockAiBridge(
+                    chatBotResponseJson = vinoPayloadJson,
+                    chatBotDelayMs = 150,
+                )
+                vm.chatWithVino("@vino recommend a red and rsvp me", parentMessageId = null, channelCid = "messaging:wdw-community")
+                // Simulate Stream WebSocket message.new arriving BEFORE chatWithVino HTTP resolves
+                val vinoMsg1 = makeJsChatMessageWithParent("vino-msg-1", "Try Estate Merlot!", "vino-bot", "Vino", null)
+                setMockStreamMessages(jsMessageArrayOf(parentA, parentB, vinoMsg1))
+                emitMockStreamMessageNew(channelId = "wdw-community", userId = "vino-bot", parentId = null)
+
+                assertTrue(
+                    waitUntil(timeoutMs = 3000) {
+                        vm.vinoCardsByMessageId.value["vino-msg-1"]?.size == 1 &&
+                            vm.vinoActionsByMessageId.value["vino-msg-1"] != null
+                    },
+                    "Late HTTP Vino payload must attach immediately to arrived vino-msg-1",
+                )
+
+                // V-SOCIAL-01 regression check: fast HTTP in Thread pB (before message.new)
+                // MUST NOT attach onto earlier main-channel vino-msg-1!
+                vm.openThread(parentB)
+                val threadVinoPayload = """
+                    {
+                      "cards": [
+                        { "type": "wine", "name": "Thread Pinot", "year": "2022", "wine_type": "Red", "region": "Willamette" }
+                      ]
+                    }
+                """.trimIndent()
+                configureMockAiBridge(
+                    chatBotResponseJson = threadVinoPayload,
+                    chatBotDelayMs = 0,
+                )
+                vm.chatWithVino("@vino thread wine", parentMessageId = "pB", channelCid = "messaging:wdw-community")
+                realDelay(80)
+                // vino-msg-1 in main channel MUST keep its original Estate Merlot card (not overwritten!)
+                assertEquals(
+                    "Estate Merlot",
+                    (vm.vinoCardsByMessageId.value["vino-msg-1"]?.firstOrNull() as? MessagingViewModel.VinoCard.WineCard)?.name,
+                )
+                // Now Thread pB's message.new arrives -> Thread Pinot attaches to vino-thread-1
+                val vinoThreadMsg = makeJsChatMessageWithParent("vino-thread-1", "Try Thread Pinot!", "vino-bot", "Vino", "pB")
+                setMockStreamThreadReplies(jsMessageArrayOf(vinoThreadMsg))
+                emitMockStreamMessageNew(channelId = "wdw-community", userId = "vino-bot", parentId = "pB")
+                assertTrue(
+                    waitUntil(timeoutMs = 3000) {
+                        (vm.vinoCardsByMessageId.value["vino-thread-1"]?.firstOrNull() as? MessagingViewModel.VinoCard.WineCard)?.name == "Thread Pinot"
+                    },
+                    "Thread Vino payload must flush cleanly to Thread pB's incoming vino-thread-1",
+                )
             } finally {
                 DraftStorage.clearPrefix("")
             }

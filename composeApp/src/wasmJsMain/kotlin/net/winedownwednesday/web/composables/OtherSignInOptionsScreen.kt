@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,12 @@ fun OtherSignInOptionsScreen(
     val confirmPassword = confirmPasswordState.text.toString()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isLoading = uiState is LoginUIState.Loading
+
+    LaunchedEffect(password, confirmPassword) {
+        if (passwordMismatchError) {
+            passwordMismatchError = false
+        }
+    }
 
     Column(
         modifier = Modifier

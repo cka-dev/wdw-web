@@ -1,5 +1,6 @@
 package net.winedownwednesday.web
 
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import net.winedownwednesday.web.data.cache.CacheEnvelope
 import net.winedownwednesday.web.data.cache.CachedEntry
@@ -138,8 +139,31 @@ class OfflineCacheTest {
         assertFalse(shouldAcceptEarly304("   "))
         assertTrue(shouldAcceptEarly304("""W/"abc123""""))
 
+        // P3-SHELL-02: reject mismatched early ETag even when both are non-blank
+        assertFalse(shouldAcceptEarly304(ifNoneMatch = """W/"e1"""", earlyEtag = """W/"e2""""))
+        assertTrue(shouldAcceptEarly304(ifNoneMatch = """W/"e1"""", earlyEtag = """W/"e1""""))
+        assertFalse(shouldAcceptEarly304(ifNoneMatch = null, earlyEtag = """W/"e1""""))
+        assertFalse(shouldAcceptEarly304(ifNoneMatch = "  ", earlyEtag = """W/"e1""""))
+
         assertTrue(shouldConsumeEarlyInitialData(useCompact = true))
         assertFalse(shouldConsumeEarlyInitialData(useCompact = false))
+    }
+
+    @Test
+    fun localCacheStoreCatchesWasmJsExceptionWithoutCrashing() = runTest {
+        withTestBridgeHarness {
+            setMockCacheBridgeReject(true)
+            try {
+                assertNull(LocalCacheStore.loadInitialData())
+                assertNull(LocalCacheStore.loadUserProfile("tester@winedown.app"))
+                // Writes and removals also swallow JsException cleanly
+                LocalCacheStore.saveBlogSummary("post-1", "Summary")
+                LocalCacheStore.clearAllUserCaches()
+                LocalCacheStore.removeKey("initial_data_v1")
+            } finally {
+                setMockCacheBridgeReject(false)
+            }
+        }
     }
 
     @Test

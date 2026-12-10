@@ -498,11 +498,7 @@ fun WdwTabletNavigationRail(
                 selected = selected,
                 onClick = {
                     hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
-                    if (route == Route.Messaging && uiState !is LoginUIState.Authenticated) {
-                        onNavigate(Route.Login)
-                    } else {
-                        onNavigate(route)
-                    }
+                    onNavigate(route)
                 },
                 icon = {
                     Icon(
@@ -591,11 +587,7 @@ fun MobileBottomNavBar(
                     modifier = Modifier
                         .clickable {
                             hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
-                            if (route == Route.Messaging && uiState !is LoginUIState.Authenticated) {
-                                onNavigate(Route.Login)
-                            } else {
-                                onNavigate(route)
-                            }
+                            onNavigate(route)
                         }
                         .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {

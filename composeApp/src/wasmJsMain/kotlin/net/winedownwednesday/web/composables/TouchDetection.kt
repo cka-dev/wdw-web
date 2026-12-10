@@ -66,15 +66,12 @@ fun WdwPullToRefreshBox(
 ) {
     val state = rememberPullToRefreshState()
     Box(
-        modifier = if (enabled) {
-            modifier.pullToRefresh(
-                isRefreshing = isRefreshing,
-                state = state,
-                onRefresh = onRefresh,
-            )
-        } else {
-            modifier
-        },
+        modifier = modifier.pullToRefresh(
+            isRefreshing = isRefreshing,
+            state = state,
+            enabled = enabled,
+            onRefresh = onRefresh,
+        ),
     ) {
         content()
         if (enabled) {

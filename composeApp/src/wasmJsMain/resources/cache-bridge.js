@@ -32,8 +32,10 @@
     }
   }
 
-  function resetDb(db) {
-    dbPromise = null;
+  function resetDb(db, expectedPromise) {
+    if (!expectedPromise || dbPromise === expectedPromise) {
+      dbPromise = null;
+    }
     if (db) {
       try { db.close(); } catch (_) {}
     }
@@ -44,7 +46,8 @@
     if (typeof indexedDB === 'undefined') {
       return Promise.resolve(null);
     }
-    dbPromise = new Promise((resolve) => {
+    let p;
+    p = new Promise((resolve) => {
       try {
         const req = indexedDB.open(DB_NAME, 1);
         req.onupgradeneeded = () => {
@@ -54,39 +57,41 @@
           }
         };
         req.onblocked = () => {
-          dbPromise = null;
+          if (dbPromise === p) dbPromise = null;
           resolve(null);
         };
         req.onsuccess = () => {
           const db = req.result;
           db.onclose = () => {
-            dbPromise = null;
+            if (dbPromise === p) dbPromise = null;
           };
           db.onversionchange = () => {
-            resetDb(db);
+            resetDb(db, p);
           };
           resolve(db);
         };
         req.onerror = () => {
-          dbPromise = null;
+          if (dbPromise === p) dbPromise = null;
           resolve(null);
         };
       } catch (_) {
-        dbPromise = null;
+        if (dbPromise === p) dbPromise = null;
         resolve(null);
       }
     });
-    return dbPromise;
+    dbPromise = p;
+    return p;
   }
 
   async function runDbWithRetry(fn) {
-    let db = await openDb();
+    const currentPromise = openDb();
+    let db = await currentPromise;
     if (!db) return { ok: false, noDb: true, value: undefined };
     try {
       return await fn(db);
     } catch (err) {
       if (isInvalidStateError(err)) {
-        resetDb(db);
+        resetDb(db, currentPromise);
         db = await openDb();
         if (!db) return { ok: false, noDb: true, value: undefined };
         try {
@@ -171,15 +176,28 @@
         }
       }));
 
-      if (res.ok && res.value !== undefined && res.value !== null) {
+      const idbRec = (res.ok && res.value !== undefined && res.value !== null)
+        ? res.value
+        : null;
+      const lsRec = lsGet(key);
+      let chosen = null;
+      if (idbRec && lsRec) {
+        const idbAt = typeof idbRec.savedAt === 'number' ? idbRec.savedAt : 0;
+        const lsAt = typeof lsRec.savedAt === 'number' ? lsRec.savedAt : 0;
+        chosen = lsAt > idbAt ? lsRec : idbRec;
+      } else {
+        chosen = idbRec || lsRec;
+      }
+      if (chosen) {
         try {
-          return JSON.stringify(res.value);
+          return JSON.stringify(chosen);
         } catch (_) {
-          // Fall through to localStorage fallback
+          if (chosen === idbRec && lsRec) {
+            try { return JSON.stringify(lsRec); } catch (_) {}
+          }
         }
       }
-      const lsRec = lsGet(key);
-      return lsRec ? JSON.stringify(lsRec) : '';
+      return '';
     },
 
     set: async function (key, value, etag, savedAt) {
@@ -224,6 +242,35 @@
         lsRemove(key);
       } else {
         persisted = lsSet(key, record);
+        if (persisted && !res.noDb) {
+          // Best-effort delete any older IDB record so future reads never see stale IDB data
+          await runDbWithRetry((db) => new Promise((resolve, reject) => {
+            let settled = false;
+            const done = (outcome) => {
+              if (settled) return;
+              settled = true;
+              resolve(outcome);
+            };
+            const fail = (err) => {
+              if (settled) return;
+              settled = true;
+              if (isInvalidStateError(err)) {
+                reject(err);
+              } else {
+                resolve({ ok: false });
+              }
+            };
+            try {
+              const tx = db.transaction(STORE_NAME, 'readwrite');
+              tx.objectStore(STORE_NAME).delete(key);
+              tx.oncomplete = () => done({ ok: true });
+              tx.onerror = () => fail(tx.error);
+              tx.onabort = () => fail(tx.error);
+            } catch (err) {
+              fail(err);
+            }
+          })).catch(() => {});
+        }
       }
 
       // Mirror initial_data etag ONLY AFTER payload persistence succeeds;

@@ -70,7 +70,19 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import org.khronos.webgl.WebGLRenderingContext
 
-@JsFun("() => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches")
+@JsFun(
+    """() => {
+    try {
+        return Boolean(
+            typeof window !== 'undefined' &&
+            window.matchMedia &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        );
+    } catch (_) {
+        return false;
+    }
+}"""
+)
 private external fun jsPrefersReducedMotion(): Boolean
 
 /**
@@ -465,8 +477,17 @@ private fun AmbientWebGlBokehLayer(
         jsInitBokehProgram(gl, BOKEH_VERTEX_SHADER, BOKEH_FRAGMENT_SHADER)
     }
     var hasRenderedFrame by remember(renderTarget) { mutableStateOf(false) }
+    var renderedIsDark by remember(renderTarget) { mutableStateOf<Boolean?>(null) }
     var elapsedSec by remember(renderTarget) { mutableFloatStateOf(0f) }
     val latestIsDark by rememberUpdatedState(isDark)
+
+    // Clear stale frame flag when theme flips while off-screen so returning to viewport
+    // never flashes the opposite theme's cached WebGL texture.
+    LaunchedEffect(isDark, active) {
+        if (!active && renderedIsDark != null && renderedIsDark != isDark) {
+            hasRenderedFrame = false
+        }
+    }
 
     DisposableEffect(gl, shaderHandle) {
         onDispose {
@@ -477,12 +498,13 @@ private fun AmbientWebGlBokehLayer(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(renderTarget, shaderHandle, active, lifecycleOwner) {
+    LaunchedEffect(renderTarget, shaderHandle, active, isDark, lifecycleOwner) {
         if (shaderHandle == null || !active) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 val targetSize = renderTarget.size
                 if (targetSize.width > 0 && targetSize.height > 0) {
+                    val darkForFrame = latestIsDark
                     renderTarget.render {
                         jsDrawBokehFrame(
                             gl = gl,
@@ -490,9 +512,10 @@ private fun AmbientWebGlBokehLayer(
                             width = targetSize.width,
                             height = targetSize.height,
                             timeSec = elapsedSec,
-                            isDark = latestIsDark,
+                            isDark = darkForFrame,
                         )
                     }
+                    renderedIsDark = darkForFrame
                     hasRenderedFrame = true
                 }
                 delay(40L) // ~25 fps gentle ambient drift, ultra-low GPU overhead
@@ -501,7 +524,7 @@ private fun AmbientWebGlBokehLayer(
         }
     }
 
-    if (shaderHandle != null && hasRenderedFrame) {
+    if (shaderHandle != null && hasRenderedFrame && renderedIsDark == isDark) {
         Box(
             modifier = modifier.paint(
                 painter = renderTarget.painter,

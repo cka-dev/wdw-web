@@ -99,6 +99,7 @@ private data class DeleteAccountParams(
     val onConfirmTextChange: (String) -> Unit,
     val deleteError: String?,
     val onDeleteErrorChange: (String?) -> Unit,
+    val onFocusedInCompact: () -> Unit,
 )
 
 @Composable
@@ -210,7 +211,12 @@ fun SettingsPage(
                 onDeleteErrorChange = params.onDeleteErrorChange,
                 confirmFieldModifier = Modifier
                     .focusRequester(focusRequester)
-                    .onFocusChanged { isFocusedNow = it.hasFocus },
+                    .onFocusChanged { focusState ->
+                        isFocusedNow = focusState.hasFocus
+                        if (focusState.hasFocus && params.isCompactLayout) {
+                            params.onFocusedInCompact()
+                        }
+                    },
             )
         }
     }
@@ -228,12 +234,15 @@ fun SettingsPage(
         confirmText = deleteAccountConfirmText,
         onConfirmTextChange = { text ->
             deleteAccountConfirmText = text
-            if (isCompactScreen && text.isNotEmpty()) {
+            if (isCompactScreen) {
                 selectedCategoryName = SettingsCategory.DANGER_ZONE.name
             }
         },
         deleteError = deleteAccountError,
         onDeleteErrorChange = { deleteAccountError = it },
+        onFocusedInCompact = {
+            selectedCategoryName = SettingsCategory.DANGER_ZONE.name
+        },
     )
 
     // Run retry inside viewModelScope so navigation/resize never cancels shared
@@ -319,6 +328,7 @@ fun SettingsPage(
                                         preferences = userProfile?.notificationPreferences,
                                         isSaving = isSavingProfile,
                                         onTogglePreference = { key, value ->
+                                            selectedCategoryName = SettingsCategory.NOTIFICATIONS.name
                                             viewModel.updateNotificationPreference(key, value)
                                         }
                                     )
@@ -334,12 +344,30 @@ fun SettingsPage(
                                     isLoadingPasskeys = isLoadingPasskeys,
                                     isAddingPasskey = isAddingPasskey,
                                     passkeyError = passkeyError,
-                                    onOpenLinkPassword = { showLinkPasswordDialog = true },
-                                    onOpenChangePassword = { showChangePasswordDialog = true },
-                                    onRequestRenamePasskey = { renamePasskeyId = it },
-                                    onRequestDeletePasskey = { deletePasskeyId = it },
-                                    onAddPasskey = { viewModel.addAdditionalPasskey() },
-                                    onClearPasskeyError = { viewModel.clearPasskeyError() },
+                                    onOpenLinkPassword = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        showLinkPasswordDialog = true
+                                    },
+                                    onOpenChangePassword = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        showChangePasswordDialog = true
+                                    },
+                                    onRequestRenamePasskey = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        renamePasskeyId = it
+                                    },
+                                    onRequestDeletePasskey = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        deletePasskeyId = it
+                                    },
+                                    onAddPasskey = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        viewModel.addAdditionalPasskey()
+                                    },
+                                    onClearPasskeyError = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        viewModel.clearPasskeyError()
+                                    },
                                 )
                             }
                             key("privacy") {
@@ -350,9 +378,16 @@ fun SettingsPage(
                                     errorMessage = blockedUsersError,
                                     unblockError = unblockError,
                                     isUnblocking = isUnblocking,
-                                    onRetry = retryBlockedUsers,
-                                    onDismissUnblockError = { unblockError = null },
+                                    onRetry = {
+                                        selectedCategoryName = SettingsCategory.PRIVACY.name
+                                        retryBlockedUsers()
+                                    },
+                                    onDismissUnblockError = {
+                                        selectedCategoryName = SettingsCategory.PRIVACY.name
+                                        unblockError = null
+                                    },
                                     onRequestUnblock = { userId ->
+                                        selectedCategoryName = SettingsCategory.PRIVACY.name
                                         unblockError = null
                                         confirmUnblockUserId = userId
                                     }
@@ -532,6 +567,27 @@ fun SettingsPage(
         )
     }
 
+    // Auto-clear dialog target IDs if the underlying item vanishes from live
+    // lists so stale IDs can never auto-reopen dialogs later (P3-AUTH-09).
+    LaunchedEffect(passkeys, renamePasskeyId) {
+        val id = renamePasskeyId
+        if (id != null && passkeys.none { it.id == id }) {
+            renamePasskeyId = null
+        }
+    }
+    LaunchedEffect(passkeys, deletePasskeyId) {
+        val id = deletePasskeyId
+        if (id != null && passkeys.none { it.id == id }) {
+            deletePasskeyId = null
+        }
+    }
+    LaunchedEffect(blockedUsers, confirmUnblockUserId) {
+        val id = confirmUnblockUserId
+        if (id != null && blockedUsers.none { it.id == id }) {
+            confirmUnblockUserId = null
+        }
+    }
+
     val passkeyDisplayCount = if (passkeys.isNotEmpty()) passkeys.size else passkeyCount
     renamePasskeyId?.let { targetId ->
         val targetPasskey = passkeys.firstOrNull { it.id == targetId }
@@ -548,7 +604,10 @@ fun SettingsPage(
                             if (success) renamePasskeyId = null
                         }
                     },
-                    onDismiss = { renamePasskeyId = null }
+                    onDismiss = {
+                        renamePasskeyId = null
+                        viewModel.clearPasskeyError()
+                    }
                 )
             }
         }
@@ -570,7 +629,10 @@ fun SettingsPage(
                             if (success) deletePasskeyId = null
                         }
                     },
-                    onDismiss = { deletePasskeyId = null }
+                    onDismiss = {
+                        deletePasskeyId = null
+                        viewModel.clearPasskeyError()
+                    }
                 )
             }
         }

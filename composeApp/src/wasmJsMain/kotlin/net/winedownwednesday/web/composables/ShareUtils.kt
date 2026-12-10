@@ -114,8 +114,13 @@ fun buildDeepLinkHash(contentType: String, id: String): String {
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    if (a.parentNode) a.parentNode.removeChild(a);
+    setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+    }, 1500);
 }
 """)
 external fun downloadIcsFile(

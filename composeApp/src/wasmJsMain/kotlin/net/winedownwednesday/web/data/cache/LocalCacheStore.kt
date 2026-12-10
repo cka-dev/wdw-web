@@ -1,5 +1,6 @@
 package net.winedownwednesday.web.data.cache
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -71,7 +72,9 @@ object LocalCacheStore {
             val raw = jsCacheGet(key.toJsString()).await<JsString?>()?.toString()
             if (raw.isNullOrBlank()) return null
             json.decodeFromString<CacheEnvelope>(raw)
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             null
         }
     }
@@ -84,7 +87,9 @@ object LocalCacheStore {
                 etag = (etag ?: "").toJsString(),
                 savedAt = nowMs().toDouble(),
             ).await<JsAny?>()
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             // Non-critical cache write failure
         }
     }
@@ -100,7 +105,7 @@ object LocalCacheStore {
                 etag = env.etag.takeIf { it.isNotBlank() },
                 savedAtMs = env.savedAt,
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -132,7 +137,7 @@ object LocalCacheStore {
         return try {
             val post = json.decodeFromString<BlogPost>(env.value)
             CachedEntry(post, env.etag.takeIf { it.isNotBlank() }, env.savedAt)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -141,7 +146,9 @@ object LocalCacheStore {
         if (post.id.isBlank()) return
         try {
             writeRaw("$PREFIX_BLOG_POST${post.id}", json.encodeToString(post))
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
     }
 
     suspend fun loadBlogSummary(postId: String): String? {
@@ -159,7 +166,7 @@ object LocalCacheStore {
         return try {
             val resp = json.decodeFromString<WineReviewsResponse>(env.value)
             CachedEntry(resp, env.etag.takeIf { it.isNotBlank() }, env.savedAt)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -167,7 +174,9 @@ object LocalCacheStore {
     suspend fun saveWineReviews(wineId: Long, response: WineReviewsResponse) {
         try {
             writeRaw("$PREFIX_WINE_REVIEWS$wineId", json.encodeToString(response))
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
     }
 
     suspend fun loadUserProfile(email: String): CachedEntry<UserProfileData>? {
@@ -178,7 +187,7 @@ object LocalCacheStore {
         return try {
             val profile = json.decodeFromString<UserProfileData>(env.value)
             CachedEntry(profile, null, env.savedAt)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -190,7 +199,9 @@ object LocalCacheStore {
             // Strip transient client-local bitmap before persisting
             val safe = profile.copy(profileImageBitmap = null, removeProfileImage = null)
             writeRaw("$PREFIX_USER_PROFILE$norm", json.encodeToString(safe))
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
     }
 
     suspend fun loadChatJson(userId: String, bucket: String): String? {
@@ -206,13 +217,21 @@ object LocalCacheStore {
     suspend fun clearAllUserCaches() {
         try {
             jsCacheRemoveByPrefix(PREFIX_USER_PROFILE.toJsString()).await<JsAny?>()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
+        try {
             jsCacheRemoveByPrefix(PREFIX_CHAT.toJsString()).await<JsAny?>()
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
     }
 
     suspend fun removeKey(key: String) {
         try {
             jsCacheRemove(key.toJsString()).await<JsAny?>()
-        } catch (_: Exception) {}
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {}
     }
 }

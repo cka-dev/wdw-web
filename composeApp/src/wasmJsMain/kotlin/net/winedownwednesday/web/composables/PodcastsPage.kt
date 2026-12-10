@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,8 +58,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +85,8 @@ private val YT_PATH_PATTERN = Regex("""/(?:shorts|embed|live)/([A-Za-z0-9_-]{11}
 
 private data class PodcastSearchParams(
     val query: String,
+    val useCompactNav: Boolean,
+    val canRestoreFocus: Boolean,
     val onQueryChange: (String) -> Unit,
 )
 
@@ -88,7 +94,9 @@ private data class PodcastPlayerParams(
     val url: String,
     val isObscured: Boolean,
     val isPlaying: Boolean,
+    val isPausedByUser: Boolean,
     val onPlayingChange: (Boolean) -> Unit,
+    val onPausedByUserChange: (Boolean) -> Unit,
     val getSavedSeconds: (String) -> Int,
     val onPlaybackPositionChange: (String, Int) -> Unit,
 )
@@ -100,15 +108,22 @@ private external fun jsSetYoutubeObscured(iframe: HTMLIFrameElement, obscured: B
 private external fun jsEncodedOrigin(): String
 
 @JsFun(
-    """(iframe, initialSec, onReadyLoad, onTimeUpdate, getSavedSec, isObscuredNow) => {
+    """(iframe, initialSec, onReadyLoad, onTimeUpdate, getSavedSec, isObscuredNow, isPausedByUserNow, onUserPauseStateChange) => {
     try {
         if (!iframe) return null;
         let disposed = false;
         let loadCount = 0;
         let hasReceivedDelivery = false;
         let handshakeAcked = false;
-        let lastKnownSec = initialSec > 0 ? initialSec : 0;
+        let mountedStartSec = initialSec > 0 ? initialSec : 0;
+        let lastKnownSec = mountedStartSec;
         let lastReportedSec = lastKnownSec;
+        let lastPlayerState = -1;
+        let hasEnded = false;
+        let userPaused = Boolean(isPausedByUserNow());
+        let pauseAfterReload = userPaused;
+        let pauseAfterReloadDeadline = userPaused ? (Date.now() + 6000) : 0;
+        let pendingSeekActive = false;
         let pendingSeekSec = 0;
         let seekSent = false;
         let pendingSeekDeadline = 0;
@@ -155,14 +170,21 @@ private external fun jsEncodedOrigin(): String
             } catch (_) {}
         };
 
+        const shouldAutoPause = () => {
+            if (isObscuredNow()) return true;
+            if (pauseAfterReload && Date.now() <= pauseAfterReloadDeadline) return true;
+            pauseAfterReload = false;
+            return false;
+        };
+
         const sendSeek = (sec) => {
             try {
-                if (disposed || !iframe.contentWindow || !(sec > 0)) return;
+                if (disposed || !iframe.contentWindow || !(sec >= 0)) return;
                 iframe.contentWindow.postMessage(
                     JSON.stringify({ event: 'command', func: 'seekTo', args: [sec, true] }),
                     '*'
                 );
-                if (isObscuredNow()) {
+                if (shouldAutoPause()) {
                     sendPause();
                 }
             } catch (_) {}
@@ -178,11 +200,22 @@ private external fun jsEncodedOrigin(): String
                 let saved = lastKnownSec;
                 try {
                     const latest = getSavedSec();
-                    if (latest > saved) saved = latest;
+                    if (typeof latest === 'number' && isFinite(latest) && latest >= 0) {
+                        saved = latest;
+                    }
                 } catch (_) {}
-                if (saved > 0) {
+                if (saved > 0 || (mountedStartSec > 0 && saved === 0)) {
+                    pendingSeekActive = true;
                     pendingSeekSec = saved;
                     pendingSeekDeadline = Date.now() + 8000;
+                } else {
+                    pendingSeekActive = false;
+                    pendingSeekSec = 0;
+                }
+                const pausedNow = userPaused || Boolean(isPausedByUserNow());
+                if (pausedNow) {
+                    pauseAfterReload = true;
+                    pauseAfterReloadDeadline = Date.now() + 6000;
                 }
             }
             startHandshake();
@@ -209,7 +242,7 @@ private external fun jsEncodedOrigin(): String
             stopHandshakeTimer();
 
             const ev = data.event;
-            if (pendingSeekSec > 0) {
+            if (pendingSeekActive) {
                 if (ev === 'onReady') {
                     seekSent = true;
                     sendSeek(pendingSeekSec);
@@ -219,7 +252,7 @@ private external fun jsEncodedOrigin(): String
                 }
             } else if (ev === 'onReady' || (ev === 'initialDelivery' && !hasReceivedDelivery)) {
                 try {
-                    if (isObscuredNow()) sendPause();
+                    if (shouldAutoPause()) sendPause();
                 } catch (_) {}
             }
 
@@ -227,24 +260,65 @@ private external fun jsEncodedOrigin(): String
                 hasReceivedDelivery = true;
                 const info = data.info;
                 if (info && typeof info === 'object') {
-                    if (info.playerState === 0 && pendingSeekSec === 0) {
-                        lastKnownSec = 0;
-                        if (lastReportedSec !== 0) {
-                            lastReportedSec = 0;
-                            try { onTimeUpdate(0); } catch (_) {}
+                    if (typeof info.playerState === 'number') {
+                        lastPlayerState = info.playerState;
+                        if (info.playerState === 0 && !pendingSeekActive) {
+                            hasEnded = true;
+                            userPaused = false;
+                            pauseAfterReload = false;
+                            try { onUserPauseStateChange(false); } catch (_) {}
+                            lastKnownSec = 0;
+                            if (lastReportedSec !== 0) {
+                                lastReportedSec = 0;
+                                try { onTimeUpdate(0); } catch (_) {}
+                            }
+                            return;
+                        } else if (info.playerState === 1) {
+                            hasEnded = false;
+                            if (shouldAutoPause()) {
+                                sendPause();
+                            } else if (userPaused) {
+                                userPaused = false;
+                                try { onUserPauseStateChange(false); } catch (_) {}
+                            }
+                        } else if (info.playerState === 2) {
+                            if (pauseAfterReload && !pendingSeekActive) {
+                                pauseAfterReload = false;
+                            }
+                            if (!isObscuredNow() && !userPaused) {
+                                userPaused = true;
+                                try { onUserPauseStateChange(true); } catch (_) {}
+                            }
+                        } else if (info.playerState === 5) {
+                            if (pauseAfterReload && !pendingSeekActive) {
+                                pauseAfterReload = false;
+                            }
+                        } else if (info.playerState === 3) {
+                            hasEnded = false;
+                            if (shouldAutoPause()) {
+                                sendPause();
+                            }
                         }
+                    }
+                    if (hasEnded && !pendingSeekActive) {
                         return;
                     }
                     if (typeof info.currentTime === 'number' && isFinite(info.currentTime)) {
                         const sec = Math.floor(info.currentTime);
-                        if (pendingSeekSec > 0) {
+                        if (pendingSeekActive) {
                             if (Math.abs(sec - pendingSeekSec) <= 3 || Date.now() > pendingSeekDeadline) {
-                                pendingSeekSec = 0;
+                                pendingSeekActive = false;
+                                if (lastPlayerState === 2 || lastPlayerState === 5) {
+                                    pauseAfterReload = false;
+                                } else if (shouldAutoPause()) {
+                                    sendPause();
+                                }
                             } else {
                                 return;
                             }
                         }
-                        if (sec > 0) {
+                        const allowZero = (lastPlayerState === 1 || lastPlayerState === 2);
+                        if (sec > 0 || (sec === 0 && allowZero)) {
                             lastKnownSec = sec;
                             if (sec !== lastReportedSec) {
                                 lastReportedSec = sec;
@@ -281,6 +355,8 @@ private external fun jsAttachYoutubeTracking(
     onTimeUpdate: (Int) -> Unit,
     getSavedSec: () -> Int,
     isObscuredNow: () -> Boolean,
+    isPausedByUserNow: () -> Boolean,
+    onUserPauseStateChange: (Boolean) -> Unit,
 ): JsAny?
 
 @JsFun("(handle) => { try { if (handle && typeof handle.dispose === 'function') handle.dispose(); } catch (_) {} }")
@@ -294,6 +370,7 @@ fun PodcastsPage(
     val viewModel: PodcastsPageViewModel = koinInject()
     val episodes by viewModel.episodes.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val hasCompletedNetworkRefresh by viewModel.hasCompletedNetworkRefresh.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
     val sortedEpisodes = remember(episodes) {
         episodes?.sortedByDescending { it.date }
@@ -304,39 +381,50 @@ fun PodcastsPage(
     }
     val selectedEpisode = viewModel.selectedEpisode.collectAsStateWithLifecycle()
     val playingEpisodeId by viewModel.playingEpisodeId.collectAsStateWithLifecycle()
+    val isPausedByUser by viewModel.isPausedByUser.collectAsStateWithLifecycle()
     val pendingPodcastId by viewModel.pendingPodcastId.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
-    // Deep-link: auto-select episode by ID; clear unmatched ID once loaded
-    LaunchedEffect(episodes, isLoading, pendingPodcastId) {
+    // Stop active playback cleanly when leaving the Podcasts tab so returning later
+    // displays the thumbnail facade instead of unexpectedly auto-playing audio.
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.pauseOnTabExit()
+        }
+    }
+
+    // Deep-link: auto-select episode by ID; clear unmatched ID only after network refresh
+    // completes (never discard on stale IndexedDB cache hydration).
+    LaunchedEffect(episodes, isLoading, hasCompletedNetworkRefresh, pendingPodcastId) {
         val id = pendingPodcastId ?: return@LaunchedEffect
         val eps = episodes
         val match = eps?.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.setSelectedEpisode(match)
             viewModel.clearPendingPodcastId()
-        } else if (!isLoading && eps != null) {
+        } else if (!isLoading && hasCompletedNetworkRefresh && eps != null) {
             viewModel.clearPendingPodcastId()
         }
     }
 
-    // URL sync for selected episode (uses replaceState & section guard)
-    DisposableEffect(selectedEpisode.value?.id) {
-        val ep = selectedEpisode.value
-        if (ep != null) {
-            kotlinx.browser.window.history.replaceState(
-                kotlinx.browser.window.history.state, "", "#podcasts?podcastId=${ep.id}"
-            )
-        }
-        onDispose {
-            val cur = kotlinx.browser.window.location.hash
-            if (selectedEpisode.value == null &&
-                (cur == "#podcasts" || cur.startsWith("#podcasts?"))
-            ) {
-                kotlinx.browser.window.history.replaceState(
-                    kotlinx.browser.window.history.state, "", "#podcasts"
-                )
+    // URL sync via LaunchedEffect (runs after AppNavigation's pushState so #home history
+    // is never clobbered when returning to Podcasts with an already-selected episode).
+    LaunchedEffect(selectedEpisode.value?.id) {
+        val id = selectedEpisode.value?.id
+        val cur = kotlinx.browser.window.location.hash
+        if (id != null) {
+            if (cur == "#podcasts" || cur.startsWith("#podcasts?")) {
+                val target = "#podcasts?podcastId=$id"
+                if (cur != target) {
+                    kotlinx.browser.window.history.replaceState(
+                        kotlinx.browser.window.history.state, "", target
+                    )
+                }
             }
+        } else if (cur.startsWith("#podcasts?")) {
+            kotlinx.browser.window.history.replaceState(
+                kotlinx.browser.window.history.state, "", "#podcasts"
+            )
         }
     }
 
@@ -345,12 +433,55 @@ fun PodcastsPage(
     // Hoisted scroll states & movable slots survive Medium <-> Expanded (840dp) transitions
     val episodeListState = rememberWdwLazyListState()
     val descriptionScrollState = rememberScrollState()
+    var lastDescEpisodeId by remember { mutableStateOf<Long?>(selectedEpisode.value?.id) }
+    var pendingDescScrollReset by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedEpisode.value?.id) {
+        val currentId = selectedEpisode.value?.id
+        if (currentId == null) {
+            pendingDescScrollReset = true
+        } else {
+            if (pendingDescScrollReset ||
+                (lastDescEpisodeId != null && currentId != lastDescEpisodeId)
+            ) {
+                descriptionScrollState.scrollTo(0)
+                pendingDescScrollReset = false
+            }
+            lastDescEpisodeId = currentId
+        }
+    }
+    val isSearchObscured = isObscured || (sizeInfo.useCompactNav && selectedEpisode.value != null)
     val sharedSearchBar = remember {
         movableContentOf<PodcastSearchParams> { params ->
+            val focusRequester = remember { FocusRequester() }
+            var isFocusedNow by remember { mutableStateOf(false) }
+            var lastLayoutKey by remember { mutableStateOf(params.useCompactNav) }
+            var shouldRestoreFocus by remember { mutableStateOf(false) }
+            if (!params.canRestoreFocus) {
+                shouldRestoreFocus = false
+            }
+            if (params.useCompactNav != lastLayoutKey) {
+                if (isFocusedNow && params.canRestoreFocus) {
+                    shouldRestoreFocus = true
+                }
+                lastLayoutKey = params.useCompactNav
+            }
+            LaunchedEffect(params.useCompactNav, shouldRestoreFocus) {
+                if (shouldRestoreFocus) {
+                    shouldRestoreFocus = false
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                        // Ignore if detached before focus restoration
+                    }
+                }
+            }
             SearchBar(
                 label = "Search Uncorked Conversations episodes",
                 query = params.query,
                 onQueryChange = params.onQueryChange,
+                modifier = Modifier
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { isFocusedNow = it.hasFocus },
             )
         }
     }
@@ -360,7 +491,9 @@ fun PodcastsPage(
                 url = params.url,
                 isObscured = params.isObscured,
                 isPlayingOverride = params.isPlaying,
+                isPausedByUserOverride = params.isPausedByUser,
                 onPlayingChange = params.onPlayingChange,
+                onPausedByUserChange = params.onPausedByUserChange,
                 getSavedSeconds = params.getSavedSeconds,
                 onPlaybackPositionChange = params.onPlaybackPositionChange,
             )
@@ -387,7 +520,12 @@ fun PodcastsPage(
                 descriptionScrollState = descriptionScrollState,
                 searchBarSlot = {
                     sharedSearchBar(
-                        PodcastSearchParams(searchQuery) { viewModel.setSearchQuery(it) }
+                        PodcastSearchParams(
+                            query = searchQuery,
+                            useCompactNav = true,
+                            canRestoreFocus = !isSearchObscured,
+                            onQueryChange = { viewModel.setSearchQuery(it) },
+                        )
                     )
                 },
                 playerSlot = { ep ->
@@ -396,8 +534,12 @@ fun PodcastsPage(
                             url = ep.videoUrl,
                             isObscured = isObscured,
                             isPlaying = isCurrentPlaying,
+                            isPausedByUser = isPausedByUser,
                             onPlayingChange = { playing ->
                                 viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
+                            },
+                            onPausedByUserChange = { paused ->
+                                viewModel.setPausedByUser(paused)
                             },
                             getSavedSeconds = { videoId -> viewModel.getPlaybackPosition(videoId) },
                             onPlaybackPositionChange = { videoId, sec ->
@@ -432,7 +574,12 @@ fun PodcastsPage(
                 listState = episodeListState,
                 searchBarSlot = {
                     sharedSearchBar(
-                        PodcastSearchParams(searchQuery) { viewModel.setSearchQuery(it) }
+                        PodcastSearchParams(
+                            query = searchQuery,
+                            useCompactNav = false,
+                            canRestoreFocus = !isSearchObscured,
+                            onQueryChange = { viewModel.setSearchQuery(it) },
+                        )
                     )
                 },
                 playerSlot = { ep ->
@@ -441,8 +588,12 @@ fun PodcastsPage(
                             url = ep.videoUrl,
                             isObscured = isObscured,
                             isPlaying = isCurrentPlaying,
+                            isPausedByUser = isPausedByUser,
                             onPlayingChange = { playing ->
                                 viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
+                            },
+                            onPausedByUserChange = { paused ->
+                                viewModel.setPausedByUser(paused)
                             },
                             getSavedSeconds = { videoId -> viewModel.getPlaybackPosition(videoId) },
                             onPlaybackPositionChange = { videoId, sec ->
@@ -722,19 +873,25 @@ fun KmpYoutubeVideoPlayer(
     url: String,
     isObscured: Boolean = false,
     isPlayingOverride: Boolean? = null,
+    isPausedByUserOverride: Boolean? = null,
     onPlayingChange: ((Boolean) -> Unit)? = null,
+    onPausedByUserChange: ((Boolean) -> Unit)? = null,
     initialStartSeconds: Int = 0,
     getSavedSeconds: ((String) -> Int)? = null,
     onPlaybackPositionChange: ((videoId: String, seconds: Int) -> Unit)? = null,
 ) {
     val videoId = remember(url) { extractYouTubeVideoId(url) }
     var localIsPlaying by remember(videoId) { mutableStateOf(false) }
+    var localIsPausedByUser by remember(videoId) { mutableStateOf(false) }
     val isPlaying = isPlayingOverride ?: localIsPlaying
+    val isPausedByUser = isPausedByUserOverride ?: localIsPausedByUser
     var isIframeReady by remember(videoId) { mutableStateOf(false) }
     var iframeEl by remember(videoId) { mutableStateOf<HTMLIFrameElement?>(null) }
     var trackingHandle by remember(videoId) { mutableStateOf<JsAny?>(null) }
 
     val latestIsObscured by rememberUpdatedState(isObscured)
+    val latestIsPausedByUser by rememberUpdatedState(isPausedByUser)
+    val latestOnPausedByUserChange by rememberUpdatedState(onPausedByUserChange)
     val latestGetSavedSeconds by rememberUpdatedState(getSavedSeconds)
     val latestOnPlaybackPositionChange by rememberUpdatedState(onPlaybackPositionChange)
 
@@ -746,8 +903,8 @@ fun KmpYoutubeVideoPlayer(
         jsSetYoutubeObscured(iframe, isObscured)
     }
 
-    // Snapshot saved playback timestamp ONLY when videoId or isPlaying changes (never on
-    // per-second updates) so embedUrl stays stable and never triggers iframe reload loops.
+    // Snapshot saved playback timestamp & autoplay ONLY when videoId or isPlaying changes
+    // (never on per-second updates) so embedUrl stays stable and never triggers reload loops.
     val mountStartSeconds = remember(videoId, isPlaying) {
         if (isPlaying && videoId.isNotEmpty()) {
             (latestGetSavedSeconds?.invoke(videoId) ?: initialStartSeconds).coerceAtLeast(0)
@@ -755,9 +912,12 @@ fun KmpYoutubeVideoPlayer(
             0
         }
     }
+    val mountAutoplay = remember(videoId, isPlaying) {
+        if (isPlaying && !latestIsPausedByUser && !latestIsObscured) 1 else 0
+    }
 
-    // Track YouTube currentTime via postMessage and resume at the saved second whenever
-    // movableContentOf reparents the iframe across 840dp and causes a browser reload.
+    // Track YouTube currentTime & pause/end state via postMessage and resume cleanly
+    // whenever movableContentOf reparents the iframe across 840dp.
     DisposableEffect(videoId, iframeEl) {
         val iframe = iframeEl
         if (iframe == null || videoId.isEmpty()) {
@@ -779,6 +939,14 @@ fun KmpYoutubeVideoPlayer(
                 (latestGetSavedSeconds?.invoke(videoId) ?: initialStartSeconds).coerceAtLeast(0)
             },
             isObscuredNow = { latestIsObscured },
+            isPausedByUserNow = { latestIsPausedByUser },
+            onUserPauseStateChange = { paused ->
+                if (latestOnPausedByUserChange != null) {
+                    latestOnPausedByUserChange?.invoke(paused)
+                } else {
+                    localIsPausedByUser = paused
+                }
+            },
         )
         trackingHandle = handle
         onDispose {
@@ -809,11 +977,13 @@ fun KmpYoutubeVideoPlayer(
         return
     }
 
-    val embedUrl = remember(videoId, mountStartSeconds) {
+    val embedUrl = remember(videoId, mountStartSeconds, mountAutoplay) {
         buildString {
             append("https://www.youtube-nocookie.com/embed/")
             append(videoId)
-            append("?autoplay=1&rel=0&modestbranding=1&enablejsapi=1")
+            append("?autoplay=")
+            append(mountAutoplay)
+            append("&rel=0&modestbranding=1&enablejsapi=1")
             val origin = jsEncodedOrigin()
             if (origin.isNotEmpty()) {
                 append("&origin=")
@@ -1168,13 +1338,20 @@ fun EpisodeVideoPopup(
     descriptionScrollState: ScrollState = rememberScrollState(),
     playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
-    BoxWithConstraints(
+    // Plain Box (never BoxWithConstraints/SubcomposeLayout) so sharedPlayer movableContentOf
+    // transfers seamlessly across the 840dp Medium <-> Expanded breakpoint without tearing
+    // down and recreating KmpYoutubeVideoPlayer or its DOM iframe.
+    val windowInfo = LocalWindowInfo.current
+    val density = LocalDensity.current
+    val maxPopupHeight = remember(windowInfo.containerSize.height, density) {
+        with(density) { (windowInfo.containerSize.height.toDp() * 0.88f).coerceAtLeast(280.dp) }
+    }
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f))
             .clickable(onClick = onDismissRequest)
     ) {
-        val maxPopupHeight = (maxHeight * 0.88f).coerceAtLeast(280.dp)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,

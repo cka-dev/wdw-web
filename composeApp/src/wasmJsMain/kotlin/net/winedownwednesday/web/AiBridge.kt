@@ -1,6 +1,9 @@
 package net.winedownwednesday.web
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.js.Promise
 
 @JsFun(
@@ -11,15 +14,32 @@ external fun isAiBridgeReady(): Boolean
 @JsFun(
     """() => {
     if (typeof window !== "undefined" && typeof window.__wdwLoadBridge === "function") {
-        window.__wdwLoadBridge("ai");
+        return window.__wdwLoadBridge("ai");
     }
+    return null;
 }"""
 )
-private external fun jsTriggerAiBridgeLoad()
+private external fun jsLoadAiBridgePromise(): Promise<JsAny?>?
 
 suspend fun awaitAiBridgeReady(timeoutMs: Int = 5000): Boolean {
     if (isAiBridgeReady()) return true
-    jsTriggerAiBridgeLoad()
+    val loadPromise = try {
+        jsLoadAiBridgePromise()
+    } catch (_: Throwable) {
+        null
+    }
+    if (loadPromise != null) {
+        return try {
+            withTimeoutOrNull(timeoutMs.toLong()) {
+                loadPromise.await<JsAny?>()
+            }
+            isAiBridgeReady()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            isAiBridgeReady()
+        }
+    }
     var elapsed = 0
     while (elapsed < timeoutMs) {
         delay(25)

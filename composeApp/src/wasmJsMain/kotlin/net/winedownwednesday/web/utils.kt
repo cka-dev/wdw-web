@@ -3,12 +3,27 @@ package net.winedownwednesday.web
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.delete
 import androidx.compose.foundation.text.input.insert
 
 internal val NON_DIGIT_REGEX = Regex("[^0-9]")
 
+/**
+ * Strips non-digits, removes a leading US country code `1` from 11-digit NANP
+ * numbers (e.g. `+1 (404) 555-1234` or `1-404-555-1234`), and caps at 10 digits.
+ */
+internal fun sanitizeNanpDigits(raw: String): String {
+    val digits = raw.replace(NON_DIGIT_REGEX, "")
+    val normalized = if (digits.length == 11 && digits.startsWith('1')) {
+        digits.drop(1)
+    } else {
+        digits
+    }
+    return normalized.take(10)
+}
+
 fun formatPhoneNumber(phoneNumber: String): String {
-    val trimmed = phoneNumber.replace(NON_DIGIT_REGEX, "").take(10)
+    val trimmed = sanitizeNanpDigits(phoneNumber)
     val builder = StringBuilder()
     if (trimmed.isNotEmpty()) {
         builder.append("(")
@@ -22,15 +37,65 @@ fun formatPhoneNumber(phoneNumber: String): String {
 }
 
 /**
- * Strips non-digit characters and caps input at 10 NANP digits for
- * state-based [androidx.compose.foundation.text.input.TextFieldState] fields.
+ * Strips non-digit characters, normalizes US `+1`/`1` 11-digit paste/autofill,
+ * and caps input at 10 NANP digits for state-based
+ * [androidx.compose.foundation.text.input.TextFieldState] fields while
+ * preserving mid-string cursor placement and avoiding trailing-digit clobber.
  */
 object NanpInputTransformation : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
         val raw = asCharSequence().toString()
-        val digits = raw.replace(NON_DIGIT_REGEX, "").take(10)
-        if (digits != raw) {
-            replace(0, length, digits)
+        val digits = raw.replace(NON_DIGIT_REGEX, "")
+        val hasChanges = changes.changeCount > 0
+        val originalDigitsCount = originalText.count { it.isDigit() }
+        val isFullReplacement = hasChanges &&
+            changes.changeCount == 1 &&
+            changes.getOriginalRange(0).length == originalText.length
+        val isPureInsertion = hasChanges &&
+            (0 until changes.changeCount).all { changes.getOriginalRange(it).length == 0 }
+
+        // Reject inserting extra digits into an already-full 10-digit number so
+        // mid-string keystrokes never clobber the trailing digit or jump cursor.
+        if (isPureInsertion && originalDigitsCount == 10 && digits.length > 10) {
+            revertAllChanges()
+            return
+        }
+
+        // Normalize US +1 / 11-digit country-code paste or browser autofill.
+        if (digits.length == 11 &&
+            digits.startsWith('1') &&
+            (raw.trimStart().startsWith("+1") ||
+                originalDigitsCount == 0 ||
+                isFullReplacement)
+        ) {
+            replace(0, length, digits.drop(1))
+            return
+        }
+
+        // Strip only non-digit spans right-to-left so TextFieldBuffer preserves
+        // the exact cursor/selection position on mid-string edits.
+        var idx = length - 1
+        while (idx >= 0) {
+            if (!charAt(idx).isDigit()) {
+                val end = idx + 1
+                while (idx > 0 && !charAt(idx - 1).isDigit()) {
+                    idx--
+                }
+                delete(idx, end)
+            }
+            idx--
+        }
+
+        // Enforce 10-digit cap without clobbering digits after the cursor on
+        // mid-string pastes.
+        if (length > 10) {
+            val excess = length - 10
+            val selEnd = selection.end
+            if (hasChanges && !isFullReplacement && selEnd >= excess && selEnd < length) {
+                delete(selEnd - excess, selEnd)
+            } else {
+                delete(10, length)
+            }
         }
     }
 }
@@ -43,7 +108,7 @@ object NanpInputTransformation : InputTransformation {
 object NanpOutputTransformation : OutputTransformation {
     override fun TextFieldBuffer.transformOutput() {
         val raw = asCharSequence().toString()
-        val digits = raw.replace(NON_DIGIT_REGEX, "").take(10)
+        val digits = sanitizeNanpDigits(raw)
         if (digits != raw) {
             replace(0, length, digits)
         }

@@ -55,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
@@ -64,6 +65,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +77,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -111,6 +114,7 @@ private data class MembersSearchParams(
     val label: String,
     val query: String,
     val useTwoColumnLayout: Boolean,
+    val isObscuredByModal: Boolean,
     val onQueryChange: (String) -> Unit,
 )
 
@@ -123,6 +127,7 @@ fun MembersPage(
     val viewModel: MembersPageViewModel = koinInject()
     val memberSections by viewModel.allMemberSections.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val hasCompletedNetworkRefresh by viewModel.hasCompletedNetworkRefresh.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
     val selectedMember by viewModel.selectedMember.collectAsStateWithLifecycle()
     val searchQuery   by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -130,30 +135,39 @@ fun MembersPage(
     val isTouchDevice = LocalIsTouchDevice.current
     val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
     val gridState = rememberWdwLazyGridState()
-    val detailScrollState = key(selectedMember?.id) { rememberScrollState() }
+    // Retain lastSelectedMember across exit animations so detailScrollState stays pinned
+    // to the exiting member's scroll offset until the exit animation completes.
+    var lastSelectedMember by remember { mutableStateOf(selectedMember) }
+    LaunchedEffect(selectedMember) {
+        if (selectedMember != null) {
+            lastSelectedMember = selectedMember
+        }
+    }
+    val detailScrollState = key((selectedMember ?: lastSelectedMember)?.id) { rememberScrollState() }
     var showFullPhoto by rememberSaveable(selectedMember?.id) { mutableStateOf(false) }
     var showQrDialog by rememberSaveable(selectedMember?.id) { mutableStateOf(false) }
     val isAuthenticated = uiState is LoginUIState.Authenticated
 
-    // Deep-link: auto-select a member by ID (and clear unmatched IDs once loaded)
+    // Deep-link: auto-select a member by ID (only clear unmatched IDs after live network refresh)
     val pendingMemberId by viewModel.pendingMemberId.collectAsStateWithLifecycle()
-    LaunchedEffect(memberSections, pendingMemberId, isLoading) {
+    LaunchedEffect(memberSections, pendingMemberId, isLoading, hasCompletedNetworkRefresh) {
         val id = pendingMemberId ?: return@LaunchedEffect
         val allMembers = memberSections.flatMap { it.members }
         val match = allMembers.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.setSelectedMember(match)
             viewModel.clearPendingMemberId()
-        } else if (!isLoading && memberSections.isNotEmpty()) {
+        } else if (!isLoading && hasCompletedNetworkRefresh) {
             viewModel.clearPendingMemberId()
         }
     }
 
     // URL sync hoisted above breakpoint switch so 840dp resizes never flicker the hash
-    // and leaving the Members tab never strips ?memberId from browser history.
+    // and leaving the Members tab never clobbers another route's browser history.
     LaunchedEffect(selectedMember?.id) {
         val id = selectedMember?.id
         val cur = kotlinx.browser.window.location.hash
+        if (!cur.startsWith("#members")) return@LaunchedEffect
         if (id != null) {
             val target = "#members?memberId=$id"
             if (cur != target) {
@@ -171,22 +185,35 @@ fun MembersPage(
     val sharedSearchBar = remember {
         movableContentOf<MembersSearchParams> { params ->
             val focusRequester = remember { FocusRequester() }
+            val focusManager = LocalFocusManager.current
             var isFocusedNow by remember { mutableStateOf(false) }
             var lastLayoutKey by remember { mutableStateOf(params.useTwoColumnLayout) }
             var shouldRestoreFocus by remember { mutableStateOf(false) }
             if (params.useTwoColumnLayout != lastLayoutKey) {
-                if (isFocusedNow) {
+                if (isFocusedNow && !params.isObscuredByModal) {
                     shouldRestoreFocus = true
                 }
                 lastLayoutKey = params.useTwoColumnLayout
             }
-            LaunchedEffect(params.useTwoColumnLayout, shouldRestoreFocus) {
-                if (shouldRestoreFocus) {
+            LaunchedEffect(params.isObscuredByModal) {
+                if (params.isObscuredByModal && isFocusedNow) {
                     shouldRestoreFocus = false
                     try {
-                        focusRequester.requestFocus()
+                        focusManager.clearFocus()
                     } catch (_: Throwable) {
-                        // Ignore if detached before focus restoration
+                        // Ignore if focus tree is detached
+                    }
+                }
+            }
+            LaunchedEffect(params.useTwoColumnLayout, shouldRestoreFocus, params.isObscuredByModal) {
+                if (shouldRestoreFocus) {
+                    shouldRestoreFocus = false
+                    if (!params.isObscuredByModal) {
+                        try {
+                            focusRequester.requestFocus()
+                        } catch (_: Throwable) {
+                            // Ignore if detached before focus restoration
+                        }
                     }
                 }
             }
@@ -201,6 +228,12 @@ fun MembersPage(
         }
     }
 
+    val onDetailExitComplete: () -> Unit = {
+        if (viewModel.selectedMember.value == null) {
+            lastSelectedMember = null
+        }
+    }
+
     val membersContent: @Composable () -> Unit = {
         if (sizeInfo.useTwoColumnLayout) {
             // ── Wide: persistent side-by-side list + detail ──────────────────
@@ -210,6 +243,8 @@ fun MembersPage(
                 lastError        = lastError,
                 onRetry          = { viewModel.refresh {} },
                 selectedMember   = selectedMember,
+                lastSelectedMember = lastSelectedMember,
+                onDetailExitComplete = onDetailExitComplete,
                 searchQuery      = searchQuery,
                 gridState        = gridState,
                 detailScrollState = detailScrollState,
@@ -227,6 +262,7 @@ fun MembersPage(
                             label = "Search members",
                             query = searchQuery,
                             useTwoColumnLayout = true,
+                            isObscuredByModal = false,
                             onQueryChange = { viewModel.setSearchQuery(it) },
                         )
                     )
@@ -242,6 +278,8 @@ fun MembersPage(
                 lastError       = lastError,
                 onRetry         = { viewModel.refresh {} },
                 selectedMember  = selectedMember,
+                lastSelectedMember = lastSelectedMember,
+                onDetailExitComplete = onDetailExitComplete,
                 searchQuery     = searchQuery,
                 gridState       = gridState,
                 detailScrollState = detailScrollState,
@@ -259,6 +297,7 @@ fun MembersPage(
                             label = "Search our members directory",
                             query = searchQuery,
                             useTwoColumnLayout = false,
+                            isObscuredByModal = selectedMember != null,
                             onQueryChange = { viewModel.setSearchQuery(it) },
                         )
                     )
@@ -331,6 +370,8 @@ private fun MembersListDetailLayout(
     lastError:         String?,
     onRetry:           () -> Unit,
     selectedMember:    Member?,
+    lastSelectedMember: Member?,
+    onDetailExitComplete: () -> Unit,
     searchQuery:       String,
     gridState:         LazyGridState,
     detailScrollState: ScrollState,
@@ -376,20 +417,13 @@ private fun MembersListDetailLayout(
     // scrollbar never snap to 100% behind the sliding-out detail pane.
     val keepGridNarrow = hasDetail || isDetailVisible
 
-    // Retain the last selected member for exit animation via LaunchedEffect
-    // (never mutating MutableState during composition).
-    var displayedMember by remember { mutableStateOf(selectedMember) }
-    LaunchedEffect(selectedMember) {
-        if (selectedMember != null) {
-            displayedMember = selectedMember
-        }
-    }
+    val latestOnDetailExitComplete by rememberUpdatedState(onDetailExitComplete)
     LaunchedEffect(isDetailVisible, hasDetail) {
         if (!isDetailVisible && !hasDetail) {
-            displayedMember = null
+            latestOnDetailExitComplete()
         }
     }
-    val activeMember = selectedMember ?: displayedMember
+    val activeMember = selectedMember ?: lastSelectedMember
 
     Box(
         modifier = Modifier
@@ -558,6 +592,8 @@ private fun MembersGridLayout(
     lastError:         String?,
     onRetry:           () -> Unit,
     selectedMember:    Member?,
+    lastSelectedMember: Member?,
+    onDetailExitComplete: () -> Unit,
     searchQuery:       String,
     gridState:         LazyGridState,
     detailScrollState: ScrollState,
@@ -680,17 +716,17 @@ private fun MembersGridLayout(
         }
     }
 
-    var lastSelectedMember by remember { mutableStateOf(selectedMember) }
-    LaunchedEffect(selectedMember) {
-        if (selectedMember != null) {
-            lastSelectedMember = selectedMember
-        }
-    }
+    val latestOnDetailExitComplete by rememberUpdatedState(onDetailExitComplete)
     AnimatedVisibility(
         visible = selectedMember != null,
         enter = fadeIn(tween(220)),
         exit = fadeOut(tween(180)),
     ) {
+        DisposableEffect(Unit) {
+            onDispose {
+                latestOnDetailExitComplete()
+            }
+        }
         val member = selectedMember ?: lastSelectedMember
         if (member != null) {
             Box(
@@ -823,6 +859,7 @@ private fun MemberDetailPane(
     modifier:        Modifier = Modifier,
 ) {
     var shareConfirmation by remember(member.id) { mutableStateOf<String?>(null) }
+    var shareConfirmationTick by remember(member.id) { mutableIntStateOf(0) }
     val isAuthenticated = uiState is LoginUIState.Authenticated
     val shareUrl = buildShareUrl("member", member.id.toString())
 
@@ -895,8 +932,12 @@ private fun MemberDetailPane(
                             member.name,
                             "Check out ${member.name}'s profile"
                         )
-                        shareConfirmation = if (usedNative) null
-                            else "Link copied!"
+                        if (usedNative) {
+                            shareConfirmation = null
+                        } else {
+                            shareConfirmation = "Link copied!"
+                            shareConfirmationTick++
+                        }
                     }
                 ) {
                     Icon(
@@ -921,7 +962,7 @@ private fun MemberDetailPane(
             }
             }
             if (shareConfirmation != null) {
-                LaunchedEffect(shareConfirmation) {
+                LaunchedEffect(shareConfirmation, shareConfirmationTick) {
                     kotlinx.coroutines.delay(1500)
                     shareConfirmation = null
                 }

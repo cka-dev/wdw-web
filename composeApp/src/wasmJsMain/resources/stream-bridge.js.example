@@ -94,12 +94,18 @@ window.wdwStreamBridge = {
                 }
 
                 this._fullHistoryLoaded.clear();
-                this.client = window.StreamChat.getInstance(apiKey);
+                const nextClient = window.StreamChat.getInstance(apiKey);
 
-                await this.client.connectUser(
-                    { id: userId },
-                    userToken
-                );
+                try {
+                    await nextClient.connectUser(
+                        { id: userId },
+                        userToken
+                    );
+                } catch (connErr) {
+                    try { await nextClient.disconnectUser(); } catch (_) {}
+                    throw connErr;
+                }
+                this.client = nextClient;
                 this._connectedToken = userToken;
 
                 // Clean up any previous listener before attaching a new one
@@ -188,7 +194,7 @@ window.wdwStreamBridge = {
             attachments: JSON.stringify(m.attachments || []),
             isDeleted: isMessageDeleted,
             readStatus: readStatus,
-            isMentioned: Array.isArray(m.mentioned_users) && m.mentioned_users.some(u => u.id === this.client.userID),
+            isMentioned: Array.isArray(m.mentioned_users) && !!this.client && m.mentioned_users.some(u => u.id === this.client.userID),
             userOnline: m.user?.online || false,
             pinned: !!m.pinned_at
         };
@@ -283,6 +289,7 @@ window.wdwStreamBridge = {
      * Helper to map a raw JS channel object to our Kotlin-friendly format
      */
     _mapChannelData: function(c) {
+        const currentUserId = this.client ? this.client.userID : '';
         let channelName = c.data.name;
         let isDM = false;
 
@@ -302,8 +309,8 @@ window.wdwStreamBridge = {
             isDM = true;
             // Find the "other" participant: prefer a human, fall back to bot
             const otherMember =
-                humanMembers.find(m => m.user_id !== this.client.userID) ||
-                allMembers.find(m => m.user_id !== this.client.userID);
+                humanMembers.find(m => m.user_id !== currentUserId) ||
+                allMembers.find(m => m.user_id !== currentUserId);
             if (otherMember && otherMember.user) {
                 const uid = otherMember.user.id || '';
                 if (uid.startsWith('deleted-user-')) {
@@ -323,8 +330,8 @@ window.wdwStreamBridge = {
         let channelImage = '';
         if (isDM) {
             const otherMember =
-                humanMembers.find(m => m.user_id !== this.client.userID) ||
-                allMembers.find(m => m.user_id !== this.client.userID);
+                humanMembers.find(m => m.user_id !== currentUserId) ||
+                allMembers.find(m => m.user_id !== currentUserId);
             if (otherMember && otherMember.user && otherMember.user.image) {
                 channelImage = this._sanitizeImageUrl(otherMember.user.image);
             }
@@ -337,8 +344,8 @@ window.wdwStreamBridge = {
         let otherUserId = '';
         if (isDM) {
             const otherMember =
-                humanMembers.find(m => m.user_id !== this.client.userID) ||
-                allMembers.find(m => m.user_id !== this.client.userID);
+                humanMembers.find(m => m.user_id !== currentUserId) ||
+                allMembers.find(m => m.user_id !== currentUserId);
             if (otherMember) {
                 otherUserOnline = otherMember.user?.online || false;
                 otherUserId = otherMember.user_id || '';
@@ -363,18 +370,21 @@ window.wdwStreamBridge = {
      * Returns a list of channels for the current user
      */
     queryChannels: async function() {
-        if (!this.client) {
+        const client = this.client;
+        if (!client || !this.initialized) {
             throw new Error("Stream client not connected");
         }
         try {
-            const filter = { type: 'messaging', members: { $in: [this.client.userID] } };
+            const filter = { type: 'messaging', members: { $in: [client.userID] } };
             const sort = [{ last_message_at: -1 }];
-            const channels = await this.client.queryChannels(filter, sort, {
+            const channels = await client.queryChannels(filter, sort, {
                 watch: true,
                 presence: true,
                 limit: 30
             });
-            
+            if (this.client !== client || !this.initialized) {
+                throw new Error("Stream client disconnected");
+            }
             return channels.map(c => this._mapChannelData(c));
         } catch (error) {
             console.error("StreamBridge: Error querying channels:", error);
@@ -388,7 +398,8 @@ window.wdwStreamBridge = {
      * WebSocket events) to avoid redundant channel.watch() / channel.query() RPCs.
      */
     getMessages: async function(channelId, forceRefresh = false) {
-        if (!this.client) {
+        const client = this.client;
+        if (!client || !this.initialized) {
             throw new Error("Stream client not connected");
         }
         try {
@@ -400,12 +411,21 @@ window.wdwStreamBridge = {
             const needsFullHistory = !this._fullHistoryLoaded.has(channelId);
             if (!channel.initialized) {
                 await channel.watch({ messages: { limit: 50 } });
+                if (this.client !== client || !this.initialized) {
+                    throw new Error("Stream client disconnected");
+                }
                 this._fullHistoryLoaded.add(channelId);
             } else if (forceRefresh || needsFullHistory) {
                 await channel.query({ messages: { limit: 50 } });
+                if (this.client !== client || !this.initialized) {
+                    throw new Error("Stream client disconnected");
+                }
                 this._fullHistoryLoaded.add(channelId);
             }
 
+            if (this.client !== client || !this.initialized) {
+                throw new Error("Stream client disconnected");
+            }
             this.currentChannel = channel;
 
             return (channel.state.messages || []).map(m => this._mapMessage(m, channel));
@@ -540,7 +560,8 @@ window.wdwStreamBridge = {
      * Gets thread replies for a parent message
      */
     getThreadReplies: async function(channelId, parentMessageId) {
-        if (!this.client) {
+        const client = this.client;
+        if (!client || !this.initialized) {
             throw new Error("Stream client not connected");
         }
         try {
@@ -550,8 +571,14 @@ window.wdwStreamBridge = {
             }
             if (!channel.initialized) {
                 await channel.watch();
+                if (this.client !== client || !this.initialized) {
+                    throw new Error("Stream client disconnected");
+                }
             }
             const response = await channel.getReplies(parentMessageId, { limit: 50 });
+            if (this.client !== client || !this.initialized) {
+                throw new Error("Stream client disconnected");
+            }
             return (response.messages || []).map(m => this._mapMessage(m, channel));
         } catch (error) {
             console.error("StreamBridge: Error getting thread replies:", error);
@@ -764,7 +791,7 @@ window.wdwStreamBridge = {
             .filter(Boolean);
         if (userIds.length === 0) return [];
         const fallback = () => userIds.map(id => ({ id, name: id, image: '' }));
-        if (!this.client) return fallback();
+        if (!this.client || !this.initialized) return fallback();
         try {
             const filter = { id: { $in: userIds } };
             const response = await this.client.queryUsers(
@@ -1004,6 +1031,7 @@ window.wdwStreamBridge = {
         try {
             const channel = this.client.channel('messaging', channelId);
             await channel.truncate();
+            this._fullHistoryLoaded.delete(channelId);
             // Reset local state so UI reflects empty channel immediately
             if (this.currentChannel && this.currentChannel.id === channelId) {
                 this.currentChannel = channel;

@@ -1,6 +1,9 @@
 package net.winedownwednesday.web
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.js.Promise
 
 @JsFun(
@@ -22,15 +25,32 @@ external fun setStreamMentionAllEnabled(enabled: Boolean)
 @JsFun(
     """() => {
     if (typeof window !== "undefined" && typeof window.__wdwLoadBridge === "function") {
-        window.__wdwLoadBridge("stream");
+        return window.__wdwLoadBridge("stream");
     }
+    return null;
 }"""
 )
-private external fun jsTriggerStreamBridgeLoad()
+private external fun jsLoadStreamBridgePromise(): Promise<JsAny?>?
 
 suspend fun awaitStreamBridgeReady(timeoutMs: Int = 5000): Boolean {
     if (isStreamBridgeReady()) return true
-    jsTriggerStreamBridgeLoad()
+    val loadPromise = try {
+        jsLoadStreamBridgePromise()
+    } catch (_: Throwable) {
+        null
+    }
+    if (loadPromise != null) {
+        return try {
+            withTimeoutOrNull(timeoutMs.toLong()) {
+                loadPromise.await<JsAny?>()
+            }
+            isStreamBridgeReady()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            isStreamBridgeReady()
+        }
+    }
     var elapsed = 0
     while (elapsed < timeoutMs) {
         delay(25)

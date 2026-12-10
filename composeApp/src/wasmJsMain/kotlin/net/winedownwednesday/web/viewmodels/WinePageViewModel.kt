@@ -49,6 +49,7 @@ class WinePageViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val lastError: StateFlow<String?> = repository.lastError
+    val hasCompletedNetworkRefresh: StateFlow<Boolean> = repository.hasCompletedNetworkRefresh
 
     private val _selectedWine = MutableStateFlow<Wine?>(null)
     val selectedWine: StateFlow<Wine?> = _selectedWine.asStateFlow()
@@ -172,6 +173,8 @@ class WinePageViewModel(
 
     fun hydrateDraftsForUser(userEmail: String? = null) {
         val userKey = resolveUserKey(userEmail) ?: return
+        if (hydratedDraftsUserKey == userKey) return
+        hydratedDraftsUserKey = userKey
         if (_reviewDraft.value == null) {
             loadPersistedReviewDraft(userKey)?.let { restored ->
                 _reviewDraft.value = restored
@@ -216,6 +219,8 @@ class WinePageViewModel(
     private var fetchRecsJob: Job? = null
     private var userSessionEpoch: Long = 0L
     private var activeUserEmailKey: String? = null
+    private var hydratedDraftsUserKey: String? = null
+    private var lastMyReviewRequestKey: Pair<Long, Long>? = null
 
     private fun resolveUserKey(userEmail: String? = null): String? {
         val explicit = DraftStorage.normalizeUserKey(userEmail)
@@ -227,7 +232,7 @@ class WinePageViewModel(
             FirebaseBridge.getCurrentUser()
                 ?.unsafeCast<net.winedownwednesday.web.FirebaseUser>()
                 ?.email
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
         val normalizedFirebase = DraftStorage.normalizeUserKey(fromFirebase)
@@ -247,7 +252,7 @@ class WinePageViewModel(
         if (raw.isBlank()) return null
         return try {
             JsonInstanceProvider.json.decodeFromString<WineReviewDraft>(raw)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -260,7 +265,7 @@ class WinePageViewModel(
         } else {
             try {
                 DraftStorage.saveString(key, JsonInstanceProvider.json.encodeToString(draft))
-            } catch (_: Exception) { }
+            } catch (_: Throwable) { }
         }
     }
 
@@ -269,7 +274,7 @@ class WinePageViewModel(
         if (raw.isBlank()) return null
         return try {
             JsonInstanceProvider.json.decodeFromString<FlagReviewDraft>(raw)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -282,7 +287,7 @@ class WinePageViewModel(
         } else {
             try {
                 DraftStorage.saveString(key, JsonInstanceProvider.json.encodeToString(draft))
-            } catch (_: Exception) { }
+            } catch (_: Throwable) { }
         }
     }
 
@@ -347,7 +352,7 @@ class WinePageViewModel(
 
     private fun isSignedIn(): Boolean = try {
         FirebaseBridge.getCurrentUser() != null
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         false
     }
 
@@ -356,6 +361,7 @@ class WinePageViewModel(
         loadMyReviewJob?.cancel()
         loadReviewsRequestId++
         loadMyReviewRequestId++
+        lastMyReviewRequestKey = null
         _selectedWine.value = null
         clearSelectionScopedModalsAndFeedback()
         _reviewsForSelectedWine.value = emptyList()
@@ -423,7 +429,7 @@ class WinePageViewModel(
                             }
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             // Keep cached reviews intact on silent revalidation failure
                         }
                     }
@@ -467,7 +473,7 @@ class WinePageViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Keep any cached reviews intact on network error
             } finally {
                 if (requestId == loadReviewsRequestId && _selectedWine.value?.id == wineId) {
@@ -477,13 +483,25 @@ class WinePageViewModel(
         }
     }
 
-    fun loadMyReview(wineId: Long) {
-        loadMyReviewJob?.cancel()
-        val requestId = ++loadMyReviewRequestId
+    fun loadMyReview(wineId: Long, forceRefresh: Boolean = false) {
         if (!isSignedIn()) {
+            loadMyReviewJob?.cancel()
+            loadMyReviewRequestId++
+            lastMyReviewRequestKey = null
             _myReviewForSelectedWine.value = null
             return
         }
+        val reqKey = wineId to userSessionEpoch
+        if (!forceRefresh &&
+            lastMyReviewRequestKey == reqKey &&
+            (loadMyReviewJob?.isActive == true || myReviewMemoryCache.containsKey(wineId))
+        ) {
+            _myReviewForSelectedWine.value = myReviewMemoryCache[wineId]
+            return
+        }
+        loadMyReviewJob?.cancel()
+        val requestId = ++loadMyReviewRequestId
+        lastMyReviewRequestKey = reqKey
         // Always update immediately (null on cache miss) so the previous wine's
         // review never leaks onto the newly selected wine while loading or offline.
         _myReviewForSelectedWine.value = myReviewMemoryCache[wineId]
@@ -501,7 +519,11 @@ class WinePageViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {
+                if (epoch == userSessionEpoch && lastMyReviewRequestKey == reqKey) {
+                    lastMyReviewRequestKey = null
+                }
+            }
         }
     }
 
@@ -622,7 +644,7 @@ class WinePageViewModel(
                 FirebaseBridge.getCurrentUser()
                     ?.unsafeCast<net.winedownwednesday.web.FirebaseUser>()
                     ?.email ?: ""
-            } catch (_: Exception) { "" }
+            } catch (_: Throwable) { "" }
 
             // Optimistic update: reflect new/edited review and aggregate locally immediately
             val optimisticReview = WineReview(
@@ -680,17 +702,17 @@ class WinePageViewModel(
                     }
                 } else {
                     rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
-                    if (_selectedWine.value?.id == wineId) {
+                    if (_selectedWine.value?.id == wineId || _reviewDraft.value?.wineId == wineId) {
                         _reviewSubmitError.value = "Failed to submit review. Please try again."
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 if (epoch == userSessionEpoch) {
                     rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
-                    if (_selectedWine.value?.id == wineId) {
-                        _reviewSubmitError.value = e.message ?: "An error occurred."
+                    if (_selectedWine.value?.id == wineId || _reviewDraft.value?.wineId == wineId) {
+                        _reviewSubmitError.value = t.message ?: "An error occurred."
                     }
                 }
             } finally {
@@ -765,11 +787,11 @@ class WinePageViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 if (epoch == userSessionEpoch) {
                     rollbackReviewMutation(wineId, previousReviews, previousMyReview, previousWine)
                     if (_selectedWine.value?.id == wineId) {
-                        _reviewDeleteError.value = e.message ?: "Failed to delete review. Please try again."
+                        _reviewDeleteError.value = t.message ?: "Failed to delete review. Please try again."
                     }
                 }
             } finally {
@@ -810,9 +832,9 @@ class WinePageViewModel(
                 persistFlagDraft(null)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 if (epoch == userSessionEpoch) {
-                    _flagError.value = e.message ?: "Failed to submit flag."
+                    _flagError.value = t.message ?: "Failed to submit flag."
                 }
             } finally {
                 if (epoch == userSessionEpoch) {
@@ -839,6 +861,8 @@ class WinePageViewModel(
     fun clearUserState() {
         val prevUserKey = resolveUserKey()
         activeUserEmailKey = null
+        hydratedDraftsUserKey = null
+        lastMyReviewRequestKey = null
         userSessionEpoch++
         loadMyReviewJob?.cancel()
         loadMyReviewJob = null
@@ -924,7 +948,7 @@ class WinePageViewModel(
                     .decodeFromString(recsJson)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Silent fail — recommendations are non-critical
             } finally {
                 if (epoch == userSessionEpoch) {

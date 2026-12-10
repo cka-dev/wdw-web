@@ -1,5 +1,6 @@
 package net.winedownwednesday.web.data.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,7 +62,7 @@ object NetworkMonitor {
                 if (wasOffline) {
                     _reconnectEpoch.value += 1
                     reconnectCallbacks.toList().forEach { cb ->
-                        try { cb() } catch (_: Exception) { }
+                        try { cb() } catch (e: CancellationException) { throw e } catch (_: Throwable) { }
                     }
                 }
             },
@@ -76,11 +77,11 @@ object NetworkMonitor {
                     if (shouldFireReconnectOnVisible(wasOnline = wasOnline, isNowOnline = true)) {
                         _reconnectEpoch.value += 1
                         reconnectCallbacks.toList().forEach { cb ->
-                            try { cb() } catch (_: Exception) { }
+                            try { cb() } catch (e: CancellationException) { throw e } catch (_: Throwable) { }
                         }
                     }
                     resumeCallbacks.toList().forEach { cb ->
-                        try { cb() } catch (_: Exception) { }
+                        try { cb() } catch (e: CancellationException) { throw e } catch (_: Throwable) { }
                     }
                 }
             },

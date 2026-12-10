@@ -267,7 +267,7 @@ fun AppNavigation(
     // Nav3 back stack never grows unboundedly on repeated tab clicks.
     fun navigateTo(route: Route, syncHistory: Boolean = true) {
         if (isLoggingOut && isAuthGatedRoute(route)) return
-        if (syncHistory && route != Route.Login) {
+        if (route != Route.Login && (!isAuthGatedRoute(route) || syncHistory)) {
             postLoginRoute = null
             pendingPostLoginChannelId = null
         }
@@ -578,14 +578,52 @@ fun AppNavigation(
                 historyIndex += 1
             }
 
+            if (isLoggingOut && isAuthGatedRoute(targetRoute)) {
+                jsReplaceHistoryHash("#home", historyIndex)
+                lastHandledHash = "#home"
+                lastHandledHistoryIdx = historyIndex
+                return
+            }
+
             val prevRoute = if (backStack.size >= 2) {
                 backStack[backStack.lastIndex - 1] as? Route
             } else {
                 null
             }
-            if (isBrowserBack && prevRoute == targetRoute) {
+            if (isBrowserBack) {
+                if (targetRoute != Route.Login && !isAuthGatedRoute(targetRoute)) {
+                    postLoginRoute = null
+                    pendingPostLoginChannelId = null
+                }
                 pendingHistorySync = HistorySyncMode.NONE
-                backStack.removeAt(backStack.lastIndex)
+                when {
+                    prevRoute == targetRoute -> {
+                        backStack.removeAt(backStack.lastIndex)
+                    }
+                    backStack.lastOrNull() == targetRoute -> Unit
+                    historyIndex == 0 -> {
+                        while (backStack.size > 1) {
+                            backStack.removeAt(backStack.lastIndex)
+                        }
+                        if (backStack.isEmpty()) {
+                            backStack.add(targetRoute)
+                        } else {
+                            backStack[0] = targetRoute
+                        }
+                    }
+                    else -> {
+                        val existingIdx = backStack.indexOf(targetRoute)
+                        if (existingIdx >= 0) {
+                            while (backStack.lastIndex > existingIdx) {
+                                backStack.removeAt(backStack.lastIndex)
+                            }
+                        } else if (backStack.isEmpty()) {
+                            backStack.add(targetRoute)
+                        } else {
+                            backStack[backStack.lastIndex] = targetRoute
+                        }
+                    }
+                }
             } else if (backStack.lastOrNull() != targetRoute) {
                 navigateTo(targetRoute, syncHistory = false)
             }
@@ -617,6 +655,7 @@ fun AppNavigation(
     CompositionLocalProvider(LocalFeatureFlags provides featureFlags) {
     WdwTheme(isDark = isDarkTheme) {
         val activeUserKey = userEmail.trim().lowercase().takeIf { isLoggedIn && it.isNotBlank() }
+        val authAndProfileSettled = isAuthReady && (!isLoggedIn || !isFetchingProfile)
 
         // ── Contact Us modal (hoisted once across all breakpoints) ──
         var showContactForm by rememberSaveable { mutableStateOf(false) }
@@ -625,9 +664,9 @@ fun AppNavigation(
         }
 
         // ── What's New dialog ─────────────────────────────
-        // Show once per version when feature flag is enabled; also track
-        // in-memory dismissal so restricted localStorage never re-triggers mid-session.
-        var showWhatsNew by remember { mutableStateOf(false) }
+        // Priority: ContactForm > WhatsNew > PasskeyPromo > EventPromo.
+        // Derive synchronously via remember(...) so higher-priority overlays
+        // gate lower-priority ones on the exact same frame (zero 1-frame flash).
         var dismissedWhatsNewKeys by remember { mutableStateOf(emptySet<String>()) }
 
         // Sync @all flag to the JS bridge so _extractMentions
@@ -636,10 +675,19 @@ fun AppNavigation(
             setStreamMentionAllEnabled(featureFlags.mentionAll)
         }
 
-        LaunchedEffect(featureFlags.whatsNew, whatsNew, activeUserKey, dismissedWhatsNewKeys) {
+        val showWhatsNew = remember(
+            featureFlags.whatsNew,
+            whatsNew,
+            activeUserKey,
+            dismissedWhatsNewKeys,
+            authAndProfileSettled,
+            showContactForm,
+        ) {
             val wn = whatsNew
             val wnKey = wn?.let { "${activeUserKey ?: "anon"}:${it.version}" }
-            showWhatsNew = featureFlags.whatsNew &&
+            authAndProfileSettled &&
+                !showContactForm &&
+                featureFlags.whatsNew &&
                 wn != null &&
                 wn.items.isNotEmpty() &&
                 wnKey !in dismissedWhatsNewKeys &&
@@ -652,7 +700,6 @@ fun AppNavigation(
                     whatsNew = wn,
                     onDismiss = {
                         dismissedWhatsNewKeys = dismissedWhatsNewKeys + wnKey
-                        showWhatsNew = false
                     },
                     userKey = activeUserKey,
                 )
@@ -662,9 +709,13 @@ fun AppNavigation(
         // ── Passkey promotion dialog ──────────────────────
         val showPasskeyPromo by authViewModel
             .showPasskeyPromotion.collectAsStateWithLifecycle()
-        if (featureFlags.autoPasskeyPrompt &&
-            showPasskeyPromo && isLoggedIn
-        ) {
+        val isPasskeyDialogVisible = authAndProfileSettled &&
+            featureFlags.autoPasskeyPrompt &&
+            showPasskeyPromo &&
+            isLoggedIn &&
+            !showContactForm &&
+            !showWhatsNew
+        if (isPasskeyDialogVisible) {
             PasskeyPromotionDialog(
                 onSetUp = { onResult ->
                     authViewModel.addAdditionalPasskey(onResult = onResult)
@@ -729,17 +780,17 @@ fun AppNavigation(
         }
 
         // ── Event Promo dialog ───────────────────────────
-        // Priority: WhatsNew > PasskeyPromo > EventPromo
+        // Priority: ContactForm > WhatsNew > PasskeyPromo > EventPromo
         val eventPromo by appRepository.eventPromo.collectAsStateWithLifecycle()
-        var showEventPromo by remember { mutableStateOf(false) }
         var dismissedPromoKeys by remember { mutableStateOf(emptySet<String>()) }
 
-        LaunchedEffect(
+        val showEventPromo = remember(
             featureFlags.eventPromo,
             eventPromo,
+            showContactForm,
             showWhatsNew,
-            showPasskeyPromo,
-            isLoggedIn,
+            isPasskeyDialogVisible,
+            authAndProfileSettled,
             userProfileData,
             activeUserKey,
             dismissedPromoKeys,
@@ -749,13 +800,13 @@ fun AppNavigation(
                 val urgencyTag = if (isPromoUrgent(it.promoEndDate)) "u" else "n"
                 "${activeUserKey ?: "anon"}:${it.eventId}:$urgencyTag"
             }
-            val isPasskeyActive = featureFlags.autoPasskeyPrompt &&
-                showPasskeyPromo && isLoggedIn
-            showEventPromo = featureFlags.eventPromo &&
+            authAndProfileSettled &&
+                !showContactForm &&
+                featureFlags.eventPromo &&
                 promo != null &&
                 promo.eventId > 0 &&
                 !showWhatsNew &&
-                !isPasskeyActive &&
+                !isPasskeyDialogVisible &&
                 promoKey !in dismissedPromoKeys &&
                 !isPromoExpired(promo.promoEndDate) &&
                 !authViewModel.hasUserRsvped(promo.eventId) &&
@@ -769,7 +820,6 @@ fun AppNavigation(
                     promo = promo,
                     onRsvp = {
                         dismissedPromoKeys = dismissedPromoKeys + promoKey
-                        showEventPromo = false
                         eventsViewModel.setShowUpcoming(true)
                         navigateTo(Route.Events)
                         // Read current snapshot on click instead of collecting
@@ -785,7 +835,6 @@ fun AppNavigation(
                     },
                     onDismiss = {
                         dismissedPromoKeys = dismissedPromoKeys + promoKey
-                        showEventPromo = false
                     },
                     userKey = activeUserKey,
                 )
@@ -795,16 +844,14 @@ fun AppNavigation(
         val isOverlayBlockingPlayer by remember(
             showContactForm,
             showWhatsNew,
-            featureFlags.autoPasskeyPrompt,
-            showPasskeyPromo,
-            isLoggedIn,
+            isPasskeyDialogVisible,
             showEventPromo,
             sizeInfo.usePhoneBottomNav,
         ) {
             derivedStateOf {
                 showContactForm ||
                     showWhatsNew ||
-                    (featureFlags.autoPasskeyPrompt && showPasskeyPromo && isLoggedIn) ||
+                    isPasskeyDialogVisible ||
                     showEventPromo ||
                     (sizeInfo.usePhoneBottomNav && (
                         drawerState.currentValue != DrawerValue.Closed ||
@@ -1197,9 +1244,11 @@ private fun PasskeyPromotionDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val latestOnSuccess by rememberUpdatedState(onSuccess)
     var successClosed by remember { mutableStateOf(false) }
+    var isDisposed by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            isDisposed = true
             if (promoState == PromoState.SUCCESS && !successClosed) {
                 successClosed = true
                 latestOnSuccess()
@@ -1362,11 +1411,18 @@ private fun PasskeyPromotionDialog(
                             onSetUp { success, err ->
                                 if (success) {
                                     promoState = PromoState.SUCCESS
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(1500)
+                                    if (isDisposed) {
                                         if (!successClosed) {
                                             successClosed = true
                                             latestOnSuccess()
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            kotlinx.coroutines.delay(1500)
+                                            if (!successClosed) {
+                                                successClosed = true
+                                                latestOnSuccess()
+                                            }
                                         }
                                     }
                                 } else {

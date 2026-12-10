@@ -30,12 +30,16 @@ class PodcastsPageViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val lastError: StateFlow<String?> = repository.lastError
+    val hasCompletedNetworkRefresh: StateFlow<Boolean> = repository.hasCompletedNetworkRefresh
 
     private val _selectedEpisode = MutableStateFlow<Episode?>(null)
     val selectedEpisode = _selectedEpisode.asStateFlow()
 
     private val _playingEpisodeId = MutableStateFlow<Long?>(null)
     val playingEpisodeId: StateFlow<Long?> = _playingEpisodeId.asStateFlow()
+
+    private val _isPausedByUser = MutableStateFlow(false)
+    val isPausedByUser: StateFlow<Boolean> = _isPausedByUser.asStateFlow()
 
     private val _episodePlaybackSeconds = MutableStateFlow<Map<String, Int>>(emptyMap())
     val episodePlaybackSeconds: StateFlow<Map<String, Int>> = _episodePlaybackSeconds.asStateFlow()
@@ -70,7 +74,7 @@ class PodcastsPageViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) { }
+            } catch (_: Throwable) { }
         }
     }
 
@@ -83,16 +87,35 @@ class PodcastsPageViewModel(
         _selectedEpisode.value = episode
         if (previousId != null && previousId != episode.id) {
             _playingEpisodeId.value = null
+            _isPausedByUser.value = false
         }
     }
 
     fun clearSelectedEpisode() {
         _selectedEpisode.value = null
         _playingEpisodeId.value = null
+        _isPausedByUser.value = false
     }
 
     fun setPlayingEpisodeId(id: Long?) {
         _playingEpisodeId.value = id
+        if (id != null) {
+            _isPausedByUser.value = false
+        }
+    }
+
+    fun setPausedByUser(paused: Boolean) {
+        _isPausedByUser.value = paused
+    }
+
+    /**
+     * Stops active iframe playback when navigating away from the Podcasts tab while
+     * retaining [selectedEpisode] and saved playback timestamps so returning shows
+     * the facade instead of unexpectedly blasting autoplay audio.
+     */
+    fun pauseOnTabExit() {
+        _playingEpisodeId.value = null
+        _isPausedByUser.value = false
     }
 
     private fun playbackDraftKey(videoId: String): String = "public:yt_time:$videoId"

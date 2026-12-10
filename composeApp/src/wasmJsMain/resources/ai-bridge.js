@@ -15,6 +15,7 @@ window.wdwAiBridge = {
     _translators: new Map(), // LRU Map<pairKey, translator>, capped at _MAX_TRANSLATORS
     _translatorPromises: {},
     _MAX_TRANSLATORS: 5,
+    _destroyGen: 0,
 
     // ─── Internal Helpers ──────────────────────────────────────────────────
 
@@ -73,6 +74,7 @@ window.wdwAiBridge = {
      * Destroys all cached on-device handles (session, detector, translators).
      */
     destroy: function() {
+        this._destroyGen += 1;
         this._safeDestroy(this.session);
         this.session = null;
         this._sessionPromise = null;
@@ -189,10 +191,15 @@ window.wdwAiBridge = {
         if (!this.isOnDeviceAvailable()) return null;
         if (this._sessionPromise) return await this._sessionPromise;
 
+        const gen = this._destroyGen;
         const promise = (async () => {
             try {
                 const created = await this._createLanguageModelSession();
                 if (!created) return null;
+                if (gen !== this._destroyGen) {
+                    this._safeDestroy(created);
+                    return null;
+                }
                 if (this.session && this.session !== created) {
                     this._safeDestroy(this.session);
                 }
@@ -391,6 +398,7 @@ window.wdwAiBridge = {
         if (this._languageDetector) return this._languageDetector;
         if (this._detectorPromise) return await this._detectorPromise;
 
+        const gen = this._destroyGen;
         const promise = (async () => {
             try {
                 let detector = null;
@@ -421,6 +429,10 @@ window.wdwAiBridge = {
                 }
 
                 if (!detector) return null;
+                if (gen !== this._destroyGen) {
+                    this._safeDestroy(detector);
+                    return null;
+                }
                 if (this._languageDetector && this._languageDetector !== detector) {
                     this._safeDestroy(this._languageDetector);
                 }
@@ -487,6 +499,7 @@ window.wdwAiBridge = {
             return await this._translatorPromises[pairKey];
         }
 
+        const gen = this._destroyGen;
         const opts = { sourceLanguage, targetLanguage };
         const promise = (async () => {
             try {
@@ -505,6 +518,10 @@ window.wdwAiBridge = {
 
                 const created = await self.Translator.create(opts);
                 if (!created) return null;
+                if (gen !== this._destroyGen) {
+                    this._safeDestroy(created);
+                    return null;
+                }
 
                 if (this._translators.has(pairKey)) {
                     const prev = this._translators.get(pairKey);

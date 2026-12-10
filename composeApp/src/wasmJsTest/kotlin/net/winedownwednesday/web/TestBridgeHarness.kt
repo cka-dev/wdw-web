@@ -19,6 +19,8 @@ import kotlin.js.Promise
         window.__wdwTestOrigFirebase = window.wdwFirebaseBridge;
         window.__wdwTestOrigStream = window.wdwStreamBridge;
         window.__wdwTestOrigAi = window.wdwAiBridge;
+        window.__wdwTestOrigWebAuthn = window.myWebAuthnBridge;
+        window.__wdwTestOrigCache = window.wdwCacheBridge;
     }
 
     const routes = Object.create(null);
@@ -31,6 +33,18 @@ import kotlin.js.Promise
         signInDelayMs: 0,
         fetchCalls: [],
         streamDisconnectCount: 0,
+        firebaseSignOutCount: 0,
+        webAuthnRejectMsg: null,
+        streamConnectRejectMsg: null,
+        streamChannels: [],
+        streamMessages: [],
+        streamThreadReplies: [],
+        streamMessageNewCb: null,
+        streamUploadedFiles: [],
+        aiCallAuthRejectMsg: null,
+        aiChatBotResponseJson: null,
+        aiChatBotDelayMs: 0,
+        aiRewriteResult: null,
         routes: routes,
     };
     window.__wdwTestState = state;
@@ -69,6 +83,7 @@ import kotlin.js.Promise
             return state.currentUser;
         },
         signOut: async () => {
+            state.firebaseSignOutCount += 1;
             state.currentUser = null;
             return true;
         },
@@ -80,21 +95,132 @@ import kotlin.js.Promise
         getOsName: () => 'TestOS',
     };
 
+    window.myWebAuthnBridge = {
+        startRegistration: async () => {
+            if (state.webAuthnRejectMsg) {
+                throw new DOMException(state.webAuthnRejectMsg, 'NotAllowedError');
+            }
+            return {};
+        },
+        startAuthentication: async () => {
+            if (state.webAuthnRejectMsg) {
+                throw new DOMException(state.webAuthnRejectMsg, 'NotAllowedError');
+            }
+            return {};
+        },
+    };
+
     window.wdwStreamBridge = {
+        connectUser: async () => {
+            if (state.streamConnectRejectMsg) {
+                throw new Error(state.streamConnectRejectMsg);
+            }
+            return true;
+        },
         disconnectUser: async () => {
             state.streamDisconnectCount += 1;
             return true;
         },
         stopTyping: async () => true,
-        queryChannels: async () => [],
-        getMessages: async () => [],
+        joinCommunityChannel: async () => null,
+        queryChannels: async () => state.streamChannels,
+        getMessages: async () => state.streamMessages,
+        getThreadReplies: async () => state.streamThreadReplies,
         getChannelMembers: async () => [],
-        onMessageNew: () => {},
+        markRead: async () => true,
+        sendMessage: async (channelId, text) => ({
+            id: 'sent-' + Date.now(),
+            text: text || '',
+            userId: state.currentUser ? state.currentUser.uid : 'u1',
+            userName: 'Tester',
+            userImage: '',
+            createdAt: '2026-12-10T12:00:00.000Z',
+            parentId: '',
+            replyCount: 0,
+            quotedText: '',
+            quotedUserName: '',
+            reactions: '{}',
+            attachments: '[]',
+            isDeleted: false,
+            readStatus: 'sent',
+            isMentioned: false,
+            userOnline: false,
+            pinned: false,
+        }),
+        sendImageMessage: async (channelId, text, file, parentId) => {
+            state.streamUploadedFiles.push(file ? file.name : '');
+            return {
+                id: 'img-' + Date.now(),
+                text: text || '',
+                userId: state.currentUser ? state.currentUser.uid : 'u1',
+                userName: 'Tester',
+                userImage: '',
+                createdAt: '2026-12-10T12:00:00.000Z',
+                parentId: parentId || '',
+                replyCount: 0,
+                quotedText: '',
+                quotedUserName: '',
+                reactions: '{}',
+                attachments: '[]',
+                isDeleted: false,
+                readStatus: 'sent',
+                isMentioned: false,
+                userOnline: false,
+                pinned: false,
+            };
+        },
+        sendFileMessage: async (channelId, text, file, parentId) => {
+            state.streamUploadedFiles.push(file ? file.name : '');
+            return {
+                id: 'file-' + Date.now(),
+                text: text || '',
+                userId: state.currentUser ? state.currentUser.uid : 'u1',
+                userName: 'Tester',
+                userImage: '',
+                createdAt: '2026-12-10T12:00:00.000Z',
+                parentId: parentId || '',
+                replyCount: 0,
+                quotedText: '',
+                quotedUserName: '',
+                reactions: '{}',
+                attachments: '[]',
+                isDeleted: false,
+                readStatus: 'sent',
+                isMentioned: false,
+                userOnline: false,
+                pinned: false,
+            };
+        },
+        onMessageNew: (cb) => {
+            state.streamMessageNewCb = cb;
+        },
         isAdmin: () => false,
     };
 
     window.wdwAiBridge = {
         destroy: () => {},
+        isOnDeviceAvailable: () => false,
+        callAuthenticatedApi: async (url, body, token) => {
+            if (state.aiCallAuthRejectMsg) {
+                throw new Error(state.aiCallAuthRejectMsg);
+            }
+            return '{"summary":"Mock TL;DR"}';
+        },
+        chatWithBot: async (channelCid, message, idToken, parentId) => {
+            if (state.aiChatBotDelayMs > 0) {
+                await new Promise(r => setTimeout(r, state.aiChatBotDelayMs));
+            }
+            if (state.aiCallAuthRejectMsg) {
+                throw new Error(state.aiCallAuthRejectMsg);
+            }
+            return state.aiChatBotResponseJson || '{}';
+        },
+        rewriteMessage: async (text, instruction, idToken) => {
+            if (state.aiCallAuthRejectMsg) {
+                throw new Error(state.aiCallAuthRejectMsg);
+            }
+            return state.aiRewriteResult || ('Rewritten: ' + text);
+        },
     };
 
     window.fetch = async (input, init) => {
@@ -112,6 +238,9 @@ import kotlin.js.Promise
                 const cfg = routes[pattern];
                 if (cfg.delayMs > 0) {
                     await new Promise(r => setTimeout(r, cfg.delayMs));
+                }
+                if (cfg.rejectMsg) {
+                    throw new TypeError(cfg.rejectMsg);
                 }
                 const status = cfg.status || 200;
                 const body = cfg.body || '{}';
@@ -140,11 +269,174 @@ internal external fun installTestBridgeHarness()
         st.fireNullOnObserve = false;
         st.fireUserOnObserve = false;
         st.signInDelayMs = 0;
+        st.firebaseSignOutCount = 0;
+        st.webAuthnRejectMsg = null;
+        st.streamConnectRejectMsg = null;
+        st.streamChannels = [];
+        st.streamMessages = [];
+        st.streamThreadReplies = [];
+        st.streamMessageNewCb = null;
+        st.streamUploadedFiles = [];
+        st.aiCallAuthRejectMsg = null;
+        st.aiChatBotResponseJson = null;
+        st.aiChatBotDelayMs = 0;
+        st.aiRewriteResult = null;
         st.routes = Object.create(null);
+    }
+    if (window.__wdwTestOrigCache !== undefined) {
+        window.wdwCacheBridge = window.__wdwTestOrigCache;
     }
 }"""
 )
 internal external fun uninstallTestBridgeHarness()
+
+@JsFun(
+    """(pattern, message, delayMs) => {
+    const st = window.__wdwTestState;
+    if (st) {
+        st.routes[pattern] = { rejectMsg: message, delayMs: delayMs };
+    }
+}"""
+)
+internal external fun jsSetMockFetchReject(
+    pattern: String,
+    message: String,
+    delayMs: Int,
+)
+
+internal fun setMockFetchReject(
+    pattern: String,
+    message: String = "Failed to fetch",
+    delayMs: Int = 0,
+) = jsSetMockFetchReject(pattern, message, delayMs)
+
+@JsFun(
+    """(message) => {
+    const st = window.__wdwTestState;
+    if (st) st.webAuthnRejectMsg = message;
+}"""
+)
+internal external fun setMockWebAuthnReject(message: String?)
+
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    return st ? (st.firebaseSignOutCount || 0) : 0;
+}"""
+)
+internal external fun getMockFirebaseSignOutCount(): Int
+
+@JsFun(
+    """(message) => {
+    const st = window.__wdwTestState;
+    if (st) st.streamConnectRejectMsg = message;
+}"""
+)
+internal external fun setMockStreamConnectReject(message: String?)
+
+@JsFun(
+    """(channels) => {
+    const st = window.__wdwTestState;
+    if (st) st.streamChannels = channels;
+}"""
+)
+internal external fun setMockStreamChannels(channels: JsArray<JsChatChannel>)
+
+@JsFun(
+    """(messages) => {
+    const st = window.__wdwTestState;
+    if (st) st.streamMessages = messages;
+}"""
+)
+internal external fun setMockStreamMessages(messages: JsArray<JsChatMessage>)
+
+@JsFun(
+    """(replies) => {
+    const st = window.__wdwTestState;
+    if (st) st.streamThreadReplies = replies;
+}"""
+)
+internal external fun setMockStreamThreadReplies(replies: JsArray<JsChatMessage>)
+
+@JsFun(
+    """(channelId, userId, parentId) => {
+    const st = window.__wdwTestState;
+    if (st && typeof st.streamMessageNewCb === 'function') {
+        st.streamMessageNewCb({
+            channelId: channelId,
+            userId: userId,
+            userName: userId === 'vino-bot' ? 'Vino' : 'User',
+            parentId: parentId || null,
+            type: 'message.new',
+        });
+    }
+}"""
+)
+internal external fun jsEmitMockStreamMessageNew(
+    channelId: String,
+    userId: String,
+    parentId: String?,
+)
+
+internal fun emitMockStreamMessageNew(
+    channelId: String,
+    userId: String,
+    parentId: String? = null,
+) = jsEmitMockStreamMessageNew(channelId, userId, parentId)
+
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    return st && st.streamUploadedFiles ? st.streamUploadedFiles.length : 0;
+}"""
+)
+internal external fun getMockStreamUploadedCount(): Int
+
+@JsFun(
+    """(name, mimeType) => new File(['test-data'], name, { type: mimeType })"""
+)
+internal external fun makeMockJsFile(name: String, mimeType: String): org.w3c.files.File
+
+@JsFun(
+    """(callAuthRejectMsg, chatBotResponseJson, chatBotDelayMs, rewriteResult) => {
+    const st = window.__wdwTestState;
+    if (st) {
+        st.aiCallAuthRejectMsg = callAuthRejectMsg;
+        st.aiChatBotResponseJson = chatBotResponseJson;
+        st.aiChatBotDelayMs = chatBotDelayMs;
+        st.aiRewriteResult = rewriteResult;
+    }
+}"""
+)
+internal external fun jsConfigureMockAiBridge(
+    callAuthRejectMsg: String?,
+    chatBotResponseJson: String?,
+    chatBotDelayMs: Int,
+    rewriteResult: String?,
+)
+
+internal fun configureMockAiBridge(
+    callAuthRejectMsg: String? = null,
+    chatBotResponseJson: String? = null,
+    chatBotDelayMs: Int = 0,
+    rewriteResult: String? = null,
+) = jsConfigureMockAiBridge(callAuthRejectMsg, chatBotResponseJson, chatBotDelayMs, rewriteResult)
+
+@JsFun(
+    """(shouldReject) => {
+    if (shouldReject) {
+        window.wdwCacheBridge = {
+            get: async () => { throw new Error('Simulated IDB SecurityError'); },
+            set: async () => { throw new Error('Simulated IDB QuotaExceededError'); },
+            remove: async () => { throw new Error('Simulated IDB Error'); },
+            removeByPrefix: async () => { throw new Error('Simulated IDB Error'); },
+        };
+    } else if (window.__wdwTestOrigCache !== undefined) {
+        window.wdwCacheBridge = window.__wdwTestOrigCache;
+    }
+}"""
+)
+internal external fun setMockCacheBridgeReject(shouldReject: Boolean)
 
 @JsFun(
     """(pattern, body, status, delayMs) => {
@@ -239,6 +531,59 @@ internal external fun makeJsChatMessage(
 ): JsChatMessage
 
 @JsFun(
+    """(id, text, userId, userName, parentId) => ({
+    id: id,
+    text: text,
+    userId: userId,
+    userName: userName,
+    userImage: '',
+    createdAt: '2026-12-10T12:00:00.000Z',
+    parentId: parentId || '',
+    replyCount: 0,
+    quotedText: '',
+    quotedUserName: '',
+    reactions: '{}',
+    attachments: '[]',
+    isDeleted: false,
+    readStatus: 'read',
+    isMentioned: false,
+    userOnline: false,
+    pinned: false,
+})"""
+)
+internal external fun makeJsChatMessageWithParent(
+    id: String,
+    text: String,
+    userId: String,
+    userName: String,
+    parentId: String?,
+): JsChatMessage
+
+@JsFun("() => []")
+internal external fun emptyJsChannels(): JsArray<JsChatChannel>
+
+@JsFun("(arr, item) => { arr.push(item); }")
+internal external fun pushJsChannel(arr: JsArray<JsChatChannel>, item: JsChatChannel)
+
+@JsFun("() => []")
+internal external fun emptyJsMessages(): JsArray<JsChatMessage>
+
+@JsFun("(arr, item) => { arr.push(item); }")
+internal external fun pushJsMessage(arr: JsArray<JsChatMessage>, item: JsChatMessage)
+
+internal fun jsChannelArrayOf(vararg items: JsChatChannel): JsArray<JsChatChannel> {
+    val arr = emptyJsChannels()
+    items.forEach { pushJsChannel(arr, it) }
+    return arr
+}
+
+internal fun jsMessageArrayOf(vararg items: JsChatMessage): JsArray<JsChatMessage> {
+    val arr = emptyJsMessages()
+    items.forEach { pushJsMessage(arr, it) }
+    return arr
+}
+
+@JsFun(
     """(id, name, unreadCount) => ({
     id: id,
     cid: 'messaging:' + id,
@@ -247,8 +592,11 @@ internal external fun makeJsChatMessage(
     memberCount: 2,
     unreadCount: unreadCount,
     lastMessage: '',
+    lastMessageUserId: '',
     lastMessageAt: '',
     isDirectMessage: true,
+    otherUserId: 'other-user',
+    otherUserOnline: false,
     otherMemberId: 'other-user',
     otherMemberName: name,
     otherMemberImage: '',

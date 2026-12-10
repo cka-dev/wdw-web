@@ -15,6 +15,7 @@ import io.ktor.http.contentType
 import io.ktor.http.headers
 import net.winedownwednesday.web.data.network.CloudFunctionUrls.SERVER_URL
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
 import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.FirebaseBridge
@@ -116,7 +117,14 @@ private external fun jsEarlyNonJson(obj: JsAny): Boolean
 
 internal fun shouldConsumeEarlyInitialData(useCompact: Boolean): Boolean = useCompact
 
-internal fun shouldAcceptEarly304(ifNoneMatch: String?): Boolean = !ifNoneMatch.isNullOrBlank()
+internal fun shouldAcceptEarly304(
+    ifNoneMatch: String?,
+    earlyEtag: String? = null,
+): Boolean {
+    if (ifNoneMatch.isNullOrBlank()) return false
+    if (earlyEtag != null && earlyEtag != ifNoneMatch) return false
+    return true
+}
 
 sealed class InitialDataFetchResult {
     data class Fresh(
@@ -139,7 +147,7 @@ class RemoteDataSource (
     private val client: HttpClient
 ): ApiService {
 
-    private fun logError(endpoint: String, e: Exception) {
+    private fun logError(endpoint: String, e: Throwable) {
         consoleError(
             "$TAG $endpoint failed: ${e.message}".toJsString()
         )
@@ -157,7 +165,7 @@ class RemoteDataSource (
                 if (!value.isNullOrBlank()) return value
             }
             null
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -171,7 +179,9 @@ class RemoteDataSource (
             FirebaseBridge.getIdToken()
                 .await<JsAny?>()?.toString()
                 ?.takeIf { it.isNotBlank() && it != "null" }
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             null
         }
     }
@@ -197,7 +207,9 @@ class RemoteDataSource (
 
         try {
             FirebaseBridge.whenAppCheckSettled(1500).await<JsAny?>()
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
             // Fall through to cached read
         }
         return cachedAppCheckTokenOrNull()
@@ -236,7 +248,9 @@ class RemoteDataSource (
                 if (resp.status.isSuccess() && ct.contains("application/json")) {
                     return resp
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
                 // Fall through to direct Cloud Functions URL
             }
         }
@@ -285,8 +299,8 @@ class RemoteDataSource (
                         val nonJson = jsEarlyNonJson(earlyResult)
                         if (status == 304) {
                             // Reject early 304 when caller has no cached payload/ETag
-                            // (prevents blank-app 304 loop from orphaned localStorage ETag).
-                            if (shouldAcceptEarly304(ifNoneMatch)) {
+                            // or when the early fetch's ETag differs from the hydrated cache's ETag.
+                            if (shouldAcceptEarly304(ifNoneMatch, etag)) {
                                 return InitialDataFetchResult.NotModified(etag ?: ifNoneMatch)
                             }
                         } else if (!failed && status in 200..299) {
@@ -309,7 +323,9 @@ class RemoteDataSource (
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
                 // Fall through to standard Ktor request
             }
         }
@@ -337,8 +353,10 @@ class RemoteDataSource (
             val raw = response.bodyAsText()
             val parsed = JsonInstanceProvider.json.decodeFromString<InitialDataResponse>(raw)
             InitialDataFetchResult.Fresh(parsed, raw, respEtag)
-        } catch (e: Exception) {
-            logError("fetchInitialData", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchInitialData", t)
             InitialDataFetchResult.Failed
         }
     }
@@ -357,8 +375,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getEpisodes",
             ) ?: return null
             if (response.status.isSuccess()) response.body() else null
-        } catch (e: Exception) {
-            logError("fetchEpisodes", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchEpisodes", t)
             null
         }
     }
@@ -370,8 +390,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getBlogPosts?summaryOnly=1",
             ) ?: return null
             if (response.status.isSuccess()) response.body() else null
-        } catch (e: Exception) {
-            logError("fetchBlogPosts", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchBlogPosts", t)
             null
         }
     }
@@ -384,8 +406,10 @@ class RemoteDataSource (
                 queryParams = mapOf("id" to id),
             ) ?: return null
             if (response.status.isSuccess()) response.body() else null
-        } catch (e: Exception) {
-            logError("fetchBlogPost", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchBlogPost", t)
             null
         }
     }
@@ -397,8 +421,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getAboutItems",
             ) ?: return listOf()
             if (response.status.isSuccess()) response.body() else listOf()
-        } catch (e: Exception) {
-            logError("fetchAboutItems", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchAboutItems", t)
             listOf()
         }
     }
@@ -410,8 +436,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getWines",
             ) ?: return null
             if (response.status.isSuccess()) response.body() else null
-        } catch (e: Exception) {
-            logError("fetchWines", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchWines", t)
             null
         }
     }
@@ -423,8 +451,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getFeaturedWines",
             ) ?: return null
             if (response.status.isSuccess()) response.body() else null
-        } catch (e: Exception) {
-            logError("fetchFeaturedWines", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchFeaturedWines", t)
             null
         }
     }
@@ -436,8 +466,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getMembers",
             ) ?: return null
             if (response.status.isSuccess()) return response.body()
-        } catch (e: Exception) {
-            logError("fetchMembers", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchMembers", t)
         }
         return null
     }
@@ -449,8 +481,10 @@ class RemoteDataSource (
                 fallbackUrl = "$SERVER_URL/getEvents",
             ) ?: return null
             if (response.status.isSuccess()) response.body() else null
-        } catch (e: Exception) {
-            logError("fetchEvents", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchEvents", t)
             null
         }
     }
@@ -474,8 +508,10 @@ class RemoteDataSource (
                     emptyList()
                 }
             }
-        } catch (e: Exception) {
-            logError("fetchMemberSpotlight", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchMemberSpotlight", t)
             emptyList()
         }
     }
@@ -509,8 +545,10 @@ class RemoteDataSource (
                 val options: PublicKeyCredentialCreationOptions = response.body()
                 ApiResult.Success(options)
             }
-        } catch (e: Exception) {
-            logError("generatePasskeyRegistrationOptions", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("generatePasskeyRegistrationOptions", t)
             ApiResult.Error("Unknown error occurred")
         }
     }
@@ -551,8 +589,10 @@ class RemoteDataSource (
                 val options: PublicKeyCredentialRequestOptions = response.body()
                 ApiResult.Success(options)
             }
-        } catch (e: Exception) {
-            logError("generatePasskeyAuthenticationOptions", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("generatePasskeyAuthenticationOptions", t)
             ApiResult.Error("Unknown error occurred")
         }
     }
@@ -591,8 +631,10 @@ class RemoteDataSource (
             } else {
                 ProfileFetchResult.NetworkError
             }
-        } catch (e: Exception) {
-            logError("fetchUserProfile", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchUserProfile", t)
             ProfileFetchResult.NetworkError
         }
     }
@@ -615,8 +657,10 @@ class RemoteDataSource (
                 setBody(profileData)
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("updateProfile", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("updateProfile", t)
             false
         }
     }
@@ -654,8 +698,10 @@ class RemoteDataSource (
                 }
                 ApiResult.Error(message = friendlyMessage, code = code)
             }
-        } catch (e: Exception) {
-            logError("addRsvpToEvent", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("addRsvpToEvent", t)
             ApiResult.Error("Network error while submitting RSVP. Please try again.")
         }
     }
@@ -673,8 +719,10 @@ class RemoteDataSource (
                 setBody(CancelRsvpRequest(eventId = eventId, email = email))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("cancelRsvp", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("cancelRsvp", t)
             false
         }
     }
@@ -695,8 +743,10 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 return true
             }
-        } catch (e: Exception) {
-            logError("registerFcmInstanceId", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("registerFcmInstanceId", t)
         }
         return false
     }
@@ -717,8 +767,10 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 return true
             }
-        } catch (e: Exception) {
-            logError("unRegisterFcmInstanceId", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("unRegisterFcmInstanceId", t)
         }
         return false
     }
@@ -734,8 +786,10 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 return true
             }
-        } catch (e: Exception) {
-            logError("sendEmailVerification", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("sendEmailVerification", t)
         }
         return false
     }
@@ -772,7 +826,7 @@ class RemoteDataSource (
                     put("email", email)
                     val browserLabel = try {
                         FirebaseBridge.getBrowserName()
-                    } catch (_: Exception) { "Passkey" }
+                    } catch (_: Throwable) { "Passkey" }
                     put("label", browserLabel)
                     put("platform", "web")
                 })
@@ -786,8 +840,10 @@ class RemoteDataSource (
                     errorMsg ?: "Passkey registration failed"
                 )
             }
-        } catch (e: Exception) {
-            logError("verifyPasskeyRegistrationWithToken", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("verifyPasskeyRegistrationWithToken", t)
             ApiResult.Error("Unknown error during registration verification")
         }
     }
@@ -813,8 +869,10 @@ class RemoteDataSource (
                 ApiResult.Error("Passkey auth failed")
             }
 
-        } catch (e: Exception) {
-            logError("verifyPasskeyAuthenticationWithToken", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("verifyPasskeyAuthenticationWithToken", t)
             ApiResult.Error("Unknown error during authentication verification")
         }
     }
@@ -836,8 +894,10 @@ class RemoteDataSource (
             } else {
                 ApiResult.Error("Registration failed")
             }
-        } catch (e: Exception) {
-            logError("registerWithEmailPassword", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("registerWithEmailPassword", t)
             ApiResult.Error("Registration failed")
         }
     }
@@ -858,8 +918,10 @@ class RemoteDataSource (
             } else {
                 ApiResult.Error("Sign in failed")
             }
-        } catch (e: Exception) {
-            logError("signInWithEmailPassword", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("signInWithEmailPassword", t)
             ApiResult.Error("Sign in failed")
         }
     }
@@ -876,8 +938,10 @@ class RemoteDataSource (
                     setBody(request)
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("linkPasswordToAccount", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("linkPasswordToAccount", t)
             false
         }
     }
@@ -900,8 +964,10 @@ class RemoteDataSource (
                     msg ?: "Failed to update password. Please verify your current password and try again."
                 )
             }
-        } catch (e: Exception) {
-            logError("changePassword", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("changePassword", t)
             ApiResult.Error("Unable to update password right now. Please try again.")
         }
     }
@@ -916,8 +982,10 @@ class RemoteDataSource (
                     setBody(mapOf("email" to email))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("sendPasswordResetEmail", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("sendPasswordResetEmail", t)
             false
         }
     }
@@ -959,8 +1027,10 @@ class RemoteDataSource (
                 }
                 ApiResult.Error(message)
             }
-        } catch (e: Exception) {
-            logError("fetchStreamToken", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("fetchStreamToken", t)
             ApiResult.Error("Failed to fetch chat token")
         }
     }
@@ -981,8 +1051,10 @@ class RemoteDataSource (
                 setBody(mapOf(targetKey to targetEmail))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("blockUser", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("blockUser", t)
             false
         }
     }
@@ -1001,8 +1073,10 @@ class RemoteDataSource (
                 setBody(mapOf(targetKey to targetEmail))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("unblockUser", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("unblockUser", t)
             false
         }
     }
@@ -1029,8 +1103,10 @@ class RemoteDataSource (
                 ))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("flagUser", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("flagUser", t)
             false
         }
     }
@@ -1056,8 +1132,10 @@ class RemoteDataSource (
                 ))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("flagMessage", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("flagMessage", t)
             false
         }
     }
@@ -1085,8 +1163,10 @@ class RemoteDataSource (
             } else {
                 ApiResult.Error("Failed to fetch blocked users (${response.status.value})")
             }
-        } catch (e: Exception) {
-            logError("getBlockedUsers", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("getBlockedUsers", t)
             ApiResult.Error("Network error while fetching blocked users")
         }
     }
@@ -1114,8 +1194,10 @@ class RemoteDataSource (
                 )
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("deleteAccount", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("deleteAccount", t)
             false
         }
     }
@@ -1132,8 +1214,10 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 response.body()
             } else null
-        } catch (e: Exception) {
-            logError("getWineReviews", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("getWineReviews", t)
             null
         }
     }
@@ -1154,8 +1238,10 @@ class RemoteDataSource (
                 if (text == "null" || text.isBlank()) null
                 else JsonInstanceProvider.json.decodeFromString(text)
             } else null
-        } catch (e: Exception) {
-            logError("getMyWineReview", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("getMyWineReview", t)
             null
         }
     }
@@ -1175,8 +1261,10 @@ class RemoteDataSource (
                 setBody(request)
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("submitWineReview", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("submitWineReview", t)
             false
         }
     }
@@ -1194,8 +1282,10 @@ class RemoteDataSource (
                 setBody(mapOf("wineId" to wineId))
             }
             response.status.isSuccess()
-        } catch (e: Exception) {
-            logError("deleteMyWineReview", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("deleteMyWineReview", t)
             false
         }
     }
@@ -1206,13 +1296,23 @@ class RemoteDataSource (
         val act = appCheckToken()
         val idToken = validIdToken()
             ?: throw Exception("Please sign in to flag a review.")
-        val response: HttpResponse = client.post(
-            "$SERVER_URL/flagWineReview"
-        ) {
-            act?.let { header(APP_CHECK_HEADER, it) }
-            header(HttpHeaders.Authorization, "Bearer $idToken")
-            contentType(ContentType.Application.Json)
-            setBody(request)
+        val response: HttpResponse = try {
+            client.post(
+                "$SERVER_URL/flagWineReview"
+            ) {
+                act?.let { header(APP_CHECK_HEADER, it) }
+                header(HttpHeaders.Authorization, "Bearer $idToken")
+                contentType(ContentType.Application.Json)
+                setBody(request)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logError("flagWineReview", e)
+            throw e
+        } catch (t: Throwable) {
+            logError("flagWineReview", t)
+            throw Exception(t.message ?: "Network error while flagging review.", t)
         }
         if (!response.status.isSuccess()) {
             val body = response.bodyAsText()
@@ -1247,8 +1347,10 @@ class RemoteDataSource (
                     msg ?: "Failed to fetch passkeys"
                 )
             }
-        } catch (e: Exception) {
-            logError("getPasskeys", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("getPasskeys", t)
             ApiResult.Error("Unknown error")
         }
     }
@@ -1279,8 +1381,10 @@ class RemoteDataSource (
                     msg ?: "Failed to delete passkey"
                 )
             }
-        } catch (e: Exception) {
-            logError("deletePasskey", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("deletePasskey", t)
             ApiResult.Error("Unknown error")
         }
     }
@@ -1314,8 +1418,10 @@ class RemoteDataSource (
                     msg ?: "Failed to rename passkey"
                 )
             }
-        } catch (e: Exception) {
-            logError("renamePasskey", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logError("renamePasskey", t)
             ApiResult.Error("Unknown error")
         }
     }

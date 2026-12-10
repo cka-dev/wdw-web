@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import net.winedownwednesday.web.AiBridgeExt
 import net.winedownwednesday.web.FirebaseBridge
+import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.network.CloudFunctionUrls
@@ -39,6 +40,7 @@ class BlogPageViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val lastError: StateFlow<String?> = appRepository.lastError
+    val hasCompletedNetworkRefresh: StateFlow<Boolean> = appRepository.hasCompletedNetworkRefresh
 
     // ─── UI State (retained across navigation) ──────────────────────────────
 
@@ -65,7 +67,7 @@ class BlogPageViewModel(
 
     private fun isSignedIn(): Boolean = try {
         FirebaseBridge.getCurrentUser() != null
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         false
     }
 
@@ -137,7 +139,7 @@ class BlogPageViewModel(
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     if (requestId == loadPostBodyRequestId &&
                         _selectedPost.value?.id == post.id &&
                         _selectedPost.value?.content.isNullOrEmpty()
@@ -230,6 +232,22 @@ class BlogPageViewModel(
                     })
                 }.toString()
 
+                if (!awaitAiBridgeReady()) {
+                    if (epoch == userSessionEpoch) {
+                        _summaryErrors.update {
+                            it + (
+                                postId to if (!NetworkMonitor.isOnline.value) {
+                                    "You're offline. Reconnect to generate a TL;DR summary."
+                                } else {
+                                    "Couldn't generate a summary right now. Please try again."
+                                }
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                if (!isActive || epoch != userSessionEpoch) return@launch
+
                 val url = CloudFunctionUrls.AI_INFER
                 val raw = AiBridgeExt
                     .callAuthenticatedApi(url, bodyJson, idToken)
@@ -259,7 +277,7 @@ class BlogPageViewModel(
                 LocalCacheStore.saveBlogSummary(postId, result)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (epoch == userSessionEpoch) {
                     _summaryErrors.update {
                         it + (

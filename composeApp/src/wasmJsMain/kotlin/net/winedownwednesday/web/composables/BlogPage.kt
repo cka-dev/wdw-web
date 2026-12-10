@@ -44,7 +44,6 @@ import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -81,6 +80,7 @@ fun BlogPage(
 ) {
     val blogPosts by viewModel.blogPosts.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val hasCompletedNetworkRefresh by viewModel.hasCompletedNetworkRefresh.collectAsStateWithLifecycle()
     val lastError by viewModel.lastError.collectAsStateWithLifecycle()
     val summaries by viewModel.summaries.collectAsStateWithLifecycle()
     val summarizing by viewModel.summarizing.collectAsStateWithLifecycle()
@@ -89,16 +89,17 @@ fun BlogPage(
     val postBodyError by viewModel.postBodyError.collectAsStateWithLifecycle()
     val showTldr by viewModel.showTldr.collectAsStateWithLifecycle()
 
-    // Deep-link: auto-select a blog post by ID; clear unmatched ID once loaded
+    // Deep-link: auto-select a blog post by ID; clear unmatched ID only after network refresh
+    // completes (never discard on stale IndexedDB cache hydration).
     val pendingPostId by viewModel.pendingPostId.collectAsStateWithLifecycle()
-    LaunchedEffect(blogPosts, isLoading, pendingPostId) {
+    LaunchedEffect(blogPosts, isLoading, hasCompletedNetworkRefresh, pendingPostId) {
         val id = pendingPostId ?: return@LaunchedEffect
         val posts = blogPosts
         val match = posts?.firstOrNull { it.id == id }
         if (match != null) {
             viewModel.selectPost(match)
             viewModel.clearPendingPostId()
-        } else if (!isLoading && posts != null) {
+        } else if (!isLoading && hasCompletedNetworkRefresh && posts != null) {
             viewModel.clearPendingPostId()
         }
     }
@@ -111,22 +112,24 @@ fun BlogPage(
         }
     }
 
-    // URL sync for selected post (uses replaceState & section guard)
-    DisposableEffect(selectedPost?.id) {
-        val post = selectedPost
-        if (post != null) {
-            val hash = "#blog?postId=${post.id}"
-            kotlinx.browser.window.history.replaceState(
-                kotlinx.browser.window.history.state, "", hash
-            )
-        }
-        onDispose {
-            val cur = kotlinx.browser.window.location.hash
-            if (selectedPost == null && (cur == "#blog" || cur.startsWith("#blog?"))) {
-                kotlinx.browser.window.history.replaceState(
-                    kotlinx.browser.window.history.state, "", "#blog"
-                )
+    // URL sync via LaunchedEffect (runs after AppNavigation's pushState so #home history
+    // is never clobbered when returning to Blog with an already-selected article).
+    LaunchedEffect(selectedPost?.id) {
+        val id = selectedPost?.id
+        val cur = kotlinx.browser.window.location.hash
+        if (id != null) {
+            if (cur == "#blog" || cur.startsWith("#blog?")) {
+                val hash = "#blog?postId=$id"
+                if (cur != hash) {
+                    kotlinx.browser.window.history.replaceState(
+                        kotlinx.browser.window.history.state, "", hash
+                    )
+                }
             }
+        } else if (cur.startsWith("#blog?")) {
+            kotlinx.browser.window.history.replaceState(
+                kotlinx.browser.window.history.state, "", "#blog"
+            )
         }
     }
 

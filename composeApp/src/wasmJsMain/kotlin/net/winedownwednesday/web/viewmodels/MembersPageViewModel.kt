@@ -2,6 +2,7 @@ package net.winedownwednesday.web.viewmodels
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,8 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
     ) { sections, initialDone ->
         sections.isEmpty() && !initialDone
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val hasCompletedNetworkRefresh: StateFlow<Boolean> = repository.hasCompletedNetworkRefresh
 
     val lastError: StateFlow<String?> = repository.lastError
 
@@ -130,6 +133,10 @@ private val _organizers = MutableStateFlow<List<Member>>(emptyList())
             _isManualRefreshing.value = true
             try {
                 repository.refreshAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Repository exposes lastError; prevent unhandled WasmJs Throwable crashes
             } finally {
                 _isManualRefreshing.value = false
                 onComplete()

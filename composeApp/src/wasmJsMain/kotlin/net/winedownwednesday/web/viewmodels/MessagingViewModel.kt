@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -36,6 +37,7 @@ import net.winedownwednesday.web.data.network.CloudFunctionUrls
 import net.winedownwednesday.web.JsChatMessage
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.StreamBridge
+import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.awaitStreamBridgeReady
 import net.winedownwednesday.web.isAiBridgeReady
 import net.winedownwednesday.web.isStreamBridgeReady
@@ -255,8 +257,11 @@ class MessagingViewModel(
         CoroutineScope(viewModelScope.coroutineContext + sessionJob)
     private var _connectJob: Job? = null
     private var _loadMessagesJob: Job? = null
+    private var _loadMessagesSeq: Long = 0L
     private var _loadThreadJob: Job? = null
     private var _loadMembersJob: Job? = null
+    private var _blockedProfilesJob: Job? = null
+    private var _blockedProfilesSeq: Long = 0L
     private var _searchUsersJob: Job? = null
     private var _searchGeneration: Long = 0L
     private var _localMsgCounter: Long = 0L
@@ -305,11 +310,23 @@ class MessagingViewModel(
     val threadPendingFiles: StateFlow<Map<String, org.w3c.files.File>> =
         _threadPendingFiles.asStateFlow()
 
-    private val _uploadingFileChannels = MutableStateFlow<Set<String>>(emptySet())
-    val uploadingFileChannels: StateFlow<Set<String>> = _uploadingFileChannels.asStateFlow()
+    private val _uploadingFileChannelCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val uploadingFileChannels: StateFlow<Set<String>> = _uploadingFileChannelCounts
+        .map { it.keys }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
-    private val _uploadingThreadIds = MutableStateFlow<Set<String>>(emptySet())
-    val uploadingThreadIds: StateFlow<Set<String>> = _uploadingThreadIds.asStateFlow()
+    private val _uploadingThreadIdCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val uploadingThreadIds: StateFlow<Set<String>> = _uploadingThreadIdCounts
+        .map { it.keys }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    // Monotonic nonces incremented on accepted composer send so MessageInput clears reliably
+    // even when StateFlow conflates rapid "" -> text -> "" transitions within one frame.
+    private val _channelComposerResetNonce = MutableStateFlow(0L)
+    val channelComposerResetNonce: StateFlow<Long> = _channelComposerResetNonce.asStateFlow()
+
+    private val _threadComposerResetNonce = MutableStateFlow(0L)
+    val threadComposerResetNonce: StateFlow<Long> = _threadComposerResetNonce.asStateFlow()
 
     // Thread panel transient UI state hoisted so 840dp resize / tab switches preserve it
     private val _threadEmojiPickerOpen = MutableStateFlow(false)
@@ -320,6 +337,52 @@ class MessagingViewModel(
 
     private val _threadLightboxUrl = MutableStateFlow<String?>(null)
     val threadLightboxUrl: StateFlow<String?> = _threadLightboxUrl.asStateFlow()
+
+    // Hoisted sidebar & chat transient panels/dialogs so 840dp resize, LazyColumn recycling,
+    // and tab switches preserve open modals, pickers, and search state.
+    private val _blockedExpanded = MutableStateFlow(false)
+    val blockedExpanded: StateFlow<Boolean> = _blockedExpanded.asStateFlow()
+
+    private val _unblockTarget = MutableStateFlow<JsChatChannel?>(null)
+    val unblockTarget: StateFlow<JsChatChannel?> = _unblockTarget.asStateFlow()
+
+    private val _deleteConfirmChannelId = MutableStateFlow<String?>(null)
+    val deleteConfirmChannelId: StateFlow<String?> = _deleteConfirmChannelId.asStateFlow()
+
+    private val _forwardingMessage = MutableStateFlow<JsChatMessage?>(null)
+    val forwardingMessage: StateFlow<JsChatMessage?> = _forwardingMessage.asStateFlow()
+
+    private val _lightboxImageUrl = MutableStateFlow<String?>(null)
+    val lightboxImageUrl: StateFlow<String?> = _lightboxImageUrl.asStateFlow()
+
+    private val _showClearConfirm = MutableStateFlow(false)
+    val showClearConfirm: StateFlow<Boolean> = _showClearConfirm.asStateFlow()
+
+    private val _isChannelInfoOpen = MutableStateFlow(false)
+    val isChannelInfoOpen: StateFlow<Boolean> = _isChannelInfoOpen.asStateFlow()
+
+    private val _isGifPanelOpen = MutableStateFlow(false)
+    val isGifPanelOpen: StateFlow<Boolean> = _isGifPanelOpen.asStateFlow()
+
+    private val _isInputEmojiPickerOpen = MutableStateFlow(false)
+    val isInputEmojiPickerOpen: StateFlow<Boolean> = _isInputEmojiPickerOpen.asStateFlow()
+
+    private val _gifSearchQuery = MutableStateFlow("")
+    val gifSearchQuery: StateFlow<String> = _gifSearchQuery.asStateFlow()
+
+    private val _gifResults = MutableStateFlow<List<Triple<String, String, String>>>(emptyList())
+    val gifResults: StateFlow<List<Triple<String, String, String>>> = _gifResults.asStateFlow()
+
+    data class ProfilePopoverTarget(
+        val userId: String,
+        val userName: String,
+        val userImage: String,
+        val isOnline: Boolean,
+        val showConfirmBlock: Boolean = false,
+    )
+
+    private val _profilePopoverTarget = MutableStateFlow<ProfilePopoverTarget?>(null)
+    val profilePopoverTarget: StateFlow<ProfilePopoverTarget?> = _profilePopoverTarget.asStateFlow()
 
     // Dialog visibility & form state hoisted so tab switches / resizes preserve inputs
     private val _showNewChatDialog = MutableStateFlow(false)
@@ -336,6 +399,9 @@ class MessagingViewModel(
 
     private val _reportReason = MutableStateFlow("")
     val reportReason: StateFlow<String> = _reportReason.asStateFlow()
+
+    private val _reportError = MutableStateFlow<String?>(null)
+    val reportError: StateFlow<String?> = _reportError.asStateFlow()
 
     data class ScrollPosition(
         val index: Int,
@@ -359,7 +425,16 @@ class MessagingViewModel(
     val threadParentMessage = _threadParentMessage.asStateFlow()
 
     private val _threadReplies = MutableStateFlow<List<JsChatMessage>>(emptyList())
-    val threadReplies = _threadReplies.asStateFlow()
+    val threadReplies: StateFlow<List<JsChatMessage>> = combine(
+        _threadReplies, _blockedEmails
+    ) { replies, blocked ->
+        if (blocked.isEmpty()) replies
+        else replies.filter { it.userId !in blocked }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        emptyList()
+    )
 
     private val _typingUsers = MutableStateFlow<List<String>>(emptyList())
     val typingUsers = _typingUsers.asStateFlow()
@@ -398,7 +473,7 @@ class MessagingViewModel(
         }
         NetworkMonitor.onReconnect {
             if (!_chatConnectionRequested) return@onReconnect
-            if (_streamToken.value == null) {
+            if (!isStreamConnected()) {
                 connectToChat()
                 fetchBlockedUsers()
             } else {
@@ -408,7 +483,7 @@ class MessagingViewModel(
                 sessionScope.launch {
                     loadChannelsInternal()
                     _selectedChannelId.value?.let { chId ->
-                        loadMessagesInternal(chId, forceRefresh = true)
+                        loadMessagesTracked(chId, forceRefresh = true)
                         refreshChannelMembers(chId, forceRefresh = false)
                         _threadParentMessage.value?.let { parent ->
                             loadThreadReplies(chId, parent.id)
@@ -488,15 +563,96 @@ class MessagingViewModel(
     }
 
     fun setThreadEmojiPickerOpen(open: Boolean) {
+        if (open) {
+            _threadGifPanelOpen.value = false
+        }
         _threadEmojiPickerOpen.value = open
     }
 
     fun setThreadGifPanelOpen(open: Boolean) {
+        if (open) {
+            _threadEmojiPickerOpen.value = false
+        }
         _threadGifPanelOpen.value = open
     }
 
     fun setThreadLightboxUrl(url: String?) {
         _threadLightboxUrl.value = url
+    }
+
+    fun setBlockedExpanded(expanded: Boolean) {
+        _blockedExpanded.value = expanded
+    }
+
+    fun setUnblockTarget(channel: JsChatChannel?) {
+        _unblockTarget.value = channel
+    }
+
+    fun setDeleteConfirmChannelId(channelId: String?) {
+        _deleteConfirmChannelId.value = channelId
+    }
+
+    fun setForwardingMessage(message: JsChatMessage?) {
+        _forwardingMessage.value = message
+    }
+
+    fun setLightboxImageUrl(url: String?) {
+        _lightboxImageUrl.value = url
+    }
+
+    fun setShowClearConfirm(show: Boolean) {
+        _showClearConfirm.value = show
+    }
+
+    fun setChannelInfoOpen(open: Boolean) {
+        _isChannelInfoOpen.value = open
+    }
+
+    fun setGifPanelOpen(open: Boolean) {
+        if (open) {
+            _isInputEmojiPickerOpen.value = false
+        }
+        _isGifPanelOpen.value = open
+    }
+
+    fun setInputEmojiPickerOpen(open: Boolean) {
+        if (open) {
+            _isGifPanelOpen.value = false
+        }
+        _isInputEmojiPickerOpen.value = open
+    }
+
+    fun setGifSearchQuery(query: String) {
+        _gifSearchQuery.value = query
+    }
+
+    fun setGifResults(results: List<Triple<String, String, String>>) {
+        _gifResults.value = results
+    }
+
+    fun openProfilePopover(
+        userId: String,
+        userName: String,
+        userImage: String,
+        isOnline: Boolean,
+    ) {
+        _profilePopoverTarget.value = ProfilePopoverTarget(
+            userId = userId,
+            userName = userName,
+            userImage = userImage,
+            isOnline = isOnline,
+            showConfirmBlock = false,
+        )
+    }
+
+    fun setProfilePopoverConfirmBlock(show: Boolean) {
+        _profilePopoverTarget.update { current ->
+            current?.copy(showConfirmBlock = show)
+        }
+    }
+
+    fun dismissProfilePopover() {
+        _profilePopoverTarget.value = null
     }
 
     fun setShowNewChatDialog(show: Boolean) {
@@ -516,10 +672,12 @@ class MessagingViewModel(
 
     fun setReportCategory(category: String) {
         _reportCategory.value = category
+        _reportError.value = null
     }
 
     fun setReportReason(reason: String) {
         _reportReason.value = reason
+        _reportError.value = null
     }
 
     fun getChannelScrollPosition(channelId: String): ScrollPosition? =
@@ -577,8 +735,56 @@ class MessagingViewModel(
                 ?.uid
                 ?.takeIf { it.isNotBlank() }
                 ?.let { sanitizeStreamUserId(it) }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
+        }
+    }
+
+    private fun isStreamConnected(): Boolean =
+        _streamToken.value != null && isStreamBridgeReady()
+
+    private fun incrementChannelUploadCount(channelId: String) {
+        _uploadingFileChannelCounts.update { map ->
+            map + (channelId to ((map[channelId] ?: 0) + 1))
+        }
+    }
+
+    private fun decrementChannelUploadCount(channelId: String) {
+        _uploadingFileChannelCounts.update { map ->
+            val next = (map[channelId] ?: 0) - 1
+            if (next <= 0) map - channelId else map + (channelId to next)
+        }
+    }
+
+    private fun incrementThreadUploadCount(parentId: String) {
+        _uploadingThreadIdCounts.update { map ->
+            map + (parentId to ((map[parentId] ?: 0) + 1))
+        }
+    }
+
+    private fun decrementThreadUploadCount(parentId: String) {
+        _uploadingThreadIdCounts.update { map ->
+            val next = (map[parentId] ?: 0) - 1
+            if (next <= 0) map - parentId else map + (parentId to next)
+        }
+    }
+
+    private fun flushInMemoryDraftsToStorage() {
+        val uid = currentDraftUserKey() ?: return
+        _channelDrafts.value.forEach { (chId, text) ->
+            if (chId.isNotBlank() && text.isNotEmpty()) {
+                DraftStorage.saveString(channelDraftStorageKey(uid, chId), text)
+            }
+        }
+        _threadDrafts.value.forEach { (parentId, text) ->
+            if (parentId.isNotBlank() && text.isNotEmpty()) {
+                DraftStorage.saveString(threadDraftStorageKey(uid, parentId), text)
+            }
+        }
+        _vinoRsvpDraftGuests.value.forEach { (msgId, guests) ->
+            if (msgId.isNotBlank()) {
+                DraftStorage.saveString(vinoGuestsDraftStorageKey(uid, msgId), guests.toString())
+            }
         }
     }
 
@@ -646,6 +852,7 @@ class MessagingViewModel(
         if (_effectiveCurrentUserId.value == null) {
             _effectiveCurrentUserId.value = uid
         }
+        flushInMemoryDraftsToStorage()
         _selectedChannelId.value?.let { hydrateChannelDraftIfAbsent(it) }
         _threadParentMessage.value?.let { hydrateThreadDraftIfAbsent(it.id) }
         val raw = LocalCacheStore.loadChatJson(uid, "channels") ?: return
@@ -701,7 +908,16 @@ class MessagingViewModel(
                         // Wait for deferred stream-bridge.js if Wasm booted ahead of it
                         if (!awaitStreamBridgeReady()) {
                             if (gen == sessionGeneration) {
-                                _error.value = "Chat bridge is still loading. Please try again."
+                                val timeoutMsg = "Chat bridge is still loading. Please try again."
+                                _error.value = timeoutMsg
+                                if (_selectedChannelId.value != null && _messages.value.isEmpty()) {
+                                    _isLoadingMessages.value = false
+                                    _messagesLoadError.value = timeoutMsg
+                                }
+                                if (_threadParentMessage.value != null && _threadReplies.value.isEmpty()) {
+                                    _isLoadingThread.value = false
+                                    _threadLoadError.value = timeoutMsg
+                                }
                             }
                             return@launch
                         }
@@ -718,6 +934,7 @@ class MessagingViewModel(
                         _streamToken.value = response
                         _effectiveCurrentUserId.value = response.userId
                         _isAdmin.value = StreamBridge.isAdmin()
+                        flushInMemoryDraftsToStorage()
                         _selectedChannelId.value?.let { hydrateChannelDraftIfAbsent(it) }
                         _threadParentMessage.value?.let { hydrateThreadDraftIfAbsent(it.id) }
 
@@ -748,7 +965,7 @@ class MessagingViewModel(
 
                         // If user already opened a cached channel before connecting, refresh it live
                         _selectedChannelId.value?.let { activeChannelId ->
-                            loadMessagesInternal(activeChannelId, forceRefresh = true)
+                            loadMessagesTracked(activeChannelId, forceRefresh = true)
                             refreshChannelMembers(activeChannelId, forceRefresh = false)
                             _threadParentMessage.value?.let { parent ->
                                 loadThreadReplies(activeChannelId, parent.id)
@@ -781,7 +998,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (gen != sessionGeneration) return@launch
                 _streamToken.value = null
                 val errMsg = e.message ?: "Unknown error connecting to chat"
@@ -811,6 +1028,7 @@ class MessagingViewModel(
     private suspend fun loadChannelsInternal(): List<JsChatChannel> {
         val gen = sessionGeneration
         val uid = currentCacheUserKey()
+        if (!isStreamBridgeReady()) return _channels.value
         if (_channels.value.isEmpty()) _isLoadingChannels.value = true
         return try {
             val jsChannels = StreamBridge.queryChannels().await<JsArray<JsChatChannel>>()
@@ -830,7 +1048,7 @@ class MessagingViewModel(
             list
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             _channels.value
         } finally {
             if (gen == sessionGeneration) {
@@ -853,6 +1071,13 @@ class MessagingViewModel(
         _typingUsers.value = emptyList()
         _messageSearchQuery.value = ""
         _isMessageSearchOpen.value = false
+        _forwardingMessage.value = null
+        _lightboxImageUrl.value = null
+        _showClearConfirm.value = false
+        _isChannelInfoOpen.value = false
+        _isGifPanelOpen.value = false
+        _isInputEmojiPickerOpen.value = false
+        _profilePopoverTarget.value = null
         _vinoReplyRefreshJob?.cancel()
         _vinoReplyRefreshJob = null
         _summarizeJob?.cancel()
@@ -871,6 +1096,7 @@ class MessagingViewModel(
     fun selectChannel(channelId: String) {
         val previousChannelId = _selectedChannelId.value
         if (channelId.isBlank()) {
+            ++_loadMessagesSeq
             _loadMessagesJob?.cancel()
             _loadMessagesJob = null
             _loadMembersJob?.cancel()
@@ -889,6 +1115,7 @@ class MessagingViewModel(
         if (_effectiveCurrentUserId.value == null) {
             _effectiveCurrentUserId.value = currentCacheUserKey()
         }
+        flushInMemoryDraftsToStorage()
         hydrateChannelDraftIfAbsent(channelId)
         // Snapshot unread count before loadMessages marks the channel as read
         val unreadCount = _channels.value.find { it.id == channelId }?.unreadCount ?: 0
@@ -920,7 +1147,7 @@ class MessagingViewModel(
         if (!forceRefresh) {
             _channelMembers.value = emptyList()
         }
-        if (!NetworkMonitor.isOnline.value || _streamToken.value == null) return
+        if (!NetworkMonitor.isOnline.value || !isStreamConnected()) return
         val gen = sessionGeneration
         val requestedChannelId = channelId
         _loadMembersJob = sessionScope.launch {
@@ -934,7 +1161,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
@@ -951,7 +1178,7 @@ class MessagingViewModel(
                     ?.unsafeCast<FirebaseUser>()
                     ?.email
                     ?.takeIf { it.isNotBlank() }
-            } catch (_: Exception) { null }
+            } catch (_: Throwable) { null }
         if (currentEmail == null) return
         try {
             val request = FcmInstanceRegistrationRequest(
@@ -961,13 +1188,15 @@ class MessagingViewModel(
                 appVersion = BuildConfig.VERSION,
                 deviceModel = try {
                     FirebaseBridge.getBrowserName()
-                } catch (_: Exception) { null },
+                } catch (_: Throwable) { null },
                 osVersion = try {
                     FirebaseBridge.getOsName()
-                } catch (_: Exception) { null },
+                } catch (_: Throwable) { null },
             )
             appRepository.registerFcmInstanceId(request)
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
         }
     }
 
@@ -976,7 +1205,7 @@ class MessagingViewModel(
      * Only runs if browser notification permission is already granted (never prompts).
      */
     private fun tryRegisterStreamDevice() {
-        if (!isNotificationPermissionGranted()) return
+        if (!isNotificationPermissionGranted() || !isStreamConnected()) return
         val gen = sessionGeneration
         sessionScope.launch {
             try {
@@ -985,7 +1214,7 @@ class MessagingViewModel(
                 if (gen != sessionGeneration) return@launch
                 val fcmToken = fcmTokenJs?.toString()
                     ?.takeIf { it.isNotBlank() && it != "null" }
-                if (fcmToken != null) {
+                if (fcmToken != null && isStreamConnected()) {
                     StreamBridge.addDevice(fcmToken, "firebase")
                         .await<JsBoolean>()
                     if (gen != sessionGeneration) return@launch
@@ -996,7 +1225,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Permission not granted yet or token unavailable — that's OK.
                 // User can enable via the bell icon.
             }
@@ -1008,6 +1237,7 @@ class MessagingViewModel(
      * Called when the user clicks the notification bell to enable.
      */
     fun enableNotifications() {
+        if (!isStreamConnected()) return
         val gen = sessionGeneration
         sessionScope.launch {
             try {
@@ -1020,7 +1250,7 @@ class MessagingViewModel(
                     if (gen != sessionGeneration) return@launch
                     val fcmToken = fcmTokenJs?.toString()
                         ?.takeIf { it.isNotBlank() && it != "null" }
-                    if (fcmToken != null) {
+                    if (fcmToken != null && isStreamConnected()) {
                         StreamBridge.addDevice(fcmToken, "firebase")
                             .await<JsBoolean>()
                         if (gen != sessionGeneration) return@launch
@@ -1032,12 +1262,13 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
 
     fun disableNotifications() {
+        if (!isStreamConnected()) return
         val gen = sessionGeneration
         sessionScope.launch {
             try {
@@ -1050,7 +1281,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
@@ -1070,14 +1301,14 @@ class MessagingViewModel(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             val cachedAll = _allUsersCache
-            if (cachedAll != null && cachedAll.isNotEmpty() && _streamToken.value != null) {
+            if (cachedAll != null && cachedAll.isNotEmpty() && isStreamConnected()) {
                 _searchResults.value = cachedAll
                 _isSearchingUsers.value = false
                 _userSearchError.value = null
                 return
             }
         }
-        if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
+        if (!NetworkMonitor.isOnline.value || !isStreamConnected()) {
             _searchResults.value = emptyList()
             _isSearchingUsers.value = false
             _userSearchError.value = if (!NetworkMonitor.isOnline.value) {
@@ -1104,14 +1335,15 @@ class MessagingViewModel(
                 for (i in 0 until jsUsers.length) {
                     jsUsers[i]?.let { list.add(it) }
                 }
-                if (trimmed.isEmpty() && list.isNotEmpty() && _streamToken.value != null) {
+                if (trimmed.isEmpty() && list.isNotEmpty() && isStreamConnected()) {
                     _allUsersCache = list
                 }
                 _searchResults.value = list
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration && generation == _searchGeneration) {
+                    _searchResults.value = emptyList()
                     _userSearchError.value = "Unable to load users. Check your connection and try again."
                 }
             } finally {
@@ -1152,9 +1384,9 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (gen == sessionGeneration) {
-                    showModerationFeedback("Error reporting message: ${e.message}")
+                    showModerationFeedback("Error reporting message: ${e.message ?: "Please try again."}")
                 }
             }
         }
@@ -1193,6 +1425,10 @@ class MessagingViewModel(
             showModerationFeedback("You're offline — reconnect to clear chat.")
             return
         }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
+            return
+        }
         val gen = sessionGeneration
         val uid = currentCacheUserKey()
         sessionScope.launch {
@@ -1214,8 +1450,9 @@ class MessagingViewModel(
                     if (uid != null) {
                         LocalCacheStore.removeKey("chat_${uid}:msgs:$channelId")
                     }
-                    _pendingVinoCardsByChannel.remove(channelId)
-                    _pendingVinoActionByChannel.remove(channelId)
+                    _pendingVinoCardsByScope.keys.removeAll { it.first == channelId }
+                    _pendingVinoActionByScope.keys.removeAll { it.first == channelId }
+                    _lastArrivedVinoMessageByScope.keys.removeAll { it.first == channelId }
                     if (_selectedChannelId.value == channelId) {
                         _messages.value = emptyList()
                         _replyingTo.value = null
@@ -1230,7 +1467,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback("Failed to clear chat. Please try again.")
                 }
@@ -1247,6 +1484,10 @@ class MessagingViewModel(
             showModerationFeedback("You're offline — reconnect to hide conversations.")
             return
         }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
+            return
+        }
         val gen = sessionGeneration
         val uid = currentCacheUserKey()
         val prevChannels = _channels.value
@@ -1259,6 +1500,7 @@ class MessagingViewModel(
         // Optimistic removal
         _channels.update { list -> list.filter { it.id != channelId } }
         if (wasSelected) {
+            ++_loadMessagesSeq
             _loadMessagesJob?.cancel()
             _loadMessagesJob = null
             _loadMembersJob?.cancel()
@@ -1318,7 +1560,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 rollbackHide()
             }
         }
@@ -1327,6 +1569,10 @@ class MessagingViewModel(
     fun startDirectMessage(userId: String) {
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to start a conversation.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1351,7 +1597,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback("Couldn't start conversation. Please try again.")
                 }
@@ -1359,30 +1605,44 @@ class MessagingViewModel(
         }
     }
 
-    private fun loadMessages(channelId: String) {
+    private fun loadMessagesTracked(
+        channelId: String,
+        forceRefresh: Boolean = false,
+    ): Job {
         _loadMessagesJob?.cancel()
-        _loadMessagesJob = sessionScope.launch {
-            loadMessagesInternal(channelId)
+        val seq = ++_loadMessagesSeq
+        val job = sessionScope.launch {
+            loadMessagesInternal(channelId, forceRefresh = forceRefresh, requestSeq = seq)
         }
+        _loadMessagesJob = job
+        return job
+    }
+
+    private fun loadMessages(channelId: String) {
+        loadMessagesTracked(channelId, forceRefresh = false)
     }
 
     /**
-     * Suspend version of loadMessages — used internally when the caller
-     * needs to await completion before acting on the updated message list.
+     * Suspend version of loadMessages — always executed via [loadMessagesTracked]
+     * with a monotonic [requestSeq] so concurrent reconnect/channel-switch loads never race.
      */
     private suspend fun loadMessagesInternal(
         channelId: String,
         forceRefresh: Boolean = false,
+        requestSeq: Long = _loadMessagesSeq,
     ) {
         val gen = sessionGeneration
         val uid = currentCacheUserKey()
-        if (channelId != _selectedChannelId.value) return
+        if (channelId != _selectedChannelId.value || requestSeq != _loadMessagesSeq) return
         var hasCachedMessages = false
         // 1. Serve from in-memory cache immediately if available
         val inMem = messageCache[channelId]
         if (inMem != null) {
             hasCachedMessages = true
-            if (channelId == _selectedChannelId.value && gen == sessionGeneration) {
+            if (channelId == _selectedChannelId.value &&
+                gen == sessionGeneration &&
+                requestSeq == _loadMessagesSeq
+            ) {
                 _messages.value = inMem
                 _messagesLoadError.value = null
                 _isLoadingMessages.value = false
@@ -1391,7 +1651,7 @@ class MessagingViewModel(
             // 2. Hydrate recent messages from IndexedDB before Stream responds
             if (uid != null) {
                 val raw = LocalCacheStore.loadChatJson(uid, "msgs:$channelId")
-                if (gen != sessionGeneration) return
+                if (gen != sessionGeneration || requestSeq != _loadMessagesSeq) return
                 val jsArr = raw?.let { jsParseChatMessages(it.toJsString()) }
                 if (jsArr != null) {
                     val cachedList = mutableListOf<JsChatMessage>()
@@ -1400,7 +1660,8 @@ class MessagingViewModel(
                     }
                     if (cachedList.isNotEmpty() &&
                         channelId == _selectedChannelId.value &&
-                        gen == sessionGeneration
+                        gen == sessionGeneration &&
+                        requestSeq == _loadMessagesSeq
                     ) {
                         hasCachedMessages = true
                         messageCache[channelId] = cachedList
@@ -1412,8 +1673,11 @@ class MessagingViewModel(
             }
         }
 
-        if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
-            if (channelId == _selectedChannelId.value && gen == sessionGeneration) {
+        if (!NetworkMonitor.isOnline.value || !isStreamConnected()) {
+            if (channelId == _selectedChannelId.value &&
+                gen == sessionGeneration &&
+                requestSeq == _loadMessagesSeq
+            ) {
                 val waitingForLiveConnect = NetworkMonitor.isOnline.value &&
                     _streamToken.value == null &&
                     _connectJob?.isActive == true
@@ -1457,8 +1721,11 @@ class MessagingViewModel(
                     LocalCacheStore.saveChatJson(uid, "msgs:$channelId", serialized)
                 }
             }
-            // Guard against stale responses after rapid channel switching
-            if (gen != sessionGeneration || channelId != _selectedChannelId.value) return
+            // Guard against stale responses after rapid channel switching or newer tracked loads
+            if (gen != sessionGeneration ||
+                channelId != _selectedChannelId.value ||
+                requestSeq != _loadMessagesSeq
+            ) return
             _messages.value = merged
             merged.forEach { msg ->
                 if (msg.userId == VINO_BOT_ID) {
@@ -1475,15 +1742,16 @@ class MessagingViewModel(
                     StreamBridge.markRead(channelId).await<JsBoolean>()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                     // Ignore silent read receipt errors
                 }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             if (gen == sessionGeneration &&
                 channelId == _selectedChannelId.value &&
+                requestSeq == _loadMessagesSeq &&
                 !hasCachedMessages &&
                 _messages.value.isEmpty()
             ) {
@@ -1494,7 +1762,10 @@ class MessagingViewModel(
                 }
             }
         } finally {
-            if (gen == sessionGeneration && channelId == _selectedChannelId.value) {
+            if (gen == sessionGeneration &&
+                channelId == _selectedChannelId.value &&
+                requestSeq == _loadMessagesSeq
+            ) {
                 _isLoadingMessages.value = false
             }
         }
@@ -1513,13 +1784,10 @@ class MessagingViewModel(
         if (_messages.value.isEmpty()) {
             _isLoadingMessages.value = true
         }
-        if (_streamToken.value == null) {
+        if (!isStreamConnected()) {
             connectToChat()
         } else {
-            _loadMessagesJob?.cancel()
-            _loadMessagesJob = sessionScope.launch {
-                loadMessagesInternal(channelId, forceRefresh = true)
-            }
+            loadMessagesTracked(channelId, forceRefresh = true)
         }
     }
 
@@ -1569,32 +1837,49 @@ class MessagingViewModel(
         }
     }
 
-    fun sendMessage(text: String, file: org.w3c.files.File? = null) {
+    fun sendDroppedFile(file: org.w3c.files.File) {
+        sendMessage(text = "", file = file, preserveDraft = true)
+    }
+
+    fun sendMessage(
+        text: String,
+        file: org.w3c.files.File? = null,
+        preserveDraft: Boolean = false,
+    ) {
         val channelId = _selectedChannelId.value ?: return
         if (text.isBlank() && file == null) return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to send messages.")
             return
         }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — your draft has been preserved.")
+            return
+        }
 
         val gen = sessionGeneration
-        stopTyping(channelId) // Immediately stop typing when sending
-        typingJob?.cancel()
-        typingJob = null
+        if (!preserveDraft) {
+            stopTyping(channelId) // Immediately stop typing when sending
+            typingJob?.cancel()
+            typingJob = null
+        }
 
-        val replyTarget = _replyingTo.value
+        val replyTarget = if (preserveDraft) null else _replyingTo.value
         if (replyTarget != null) {
             _replyingTo.value = null
         }
 
-        // Clear hoisted draft/attachment only now that the send is accepted online
-        setChannelDraft(channelId, "")
-        setChannelPendingFile(channelId, null)
-        clearRewriteState()
+        if (!preserveDraft) {
+            // Clear hoisted draft/attachment only now that the send is accepted online
+            setChannelDraft(channelId, "")
+            setChannelPendingFile(channelId, null)
+            _channelComposerResetNonce.value += 1
+            clearRewriteState()
+        }
 
         fun restoreFailedSend() {
             if (gen != sessionGeneration) return
-            if (_channelDrafts.value[channelId].isNullOrEmpty() && text.isNotEmpty()) {
+            if (!preserveDraft && _channelDrafts.value[channelId].isNullOrEmpty() && text.isNotEmpty()) {
                 setChannelDraft(channelId, text)
             }
             if (_channelPendingFiles.value[channelId] == null && file != null) {
@@ -1606,12 +1891,15 @@ class MessagingViewModel(
             ) {
                 _replyingTo.value = replyTarget
             }
-            showModerationFeedback("Failed to send message. Please try again.")
+            showModerationFeedback(
+                if (preserveDraft) "Failed to upload file. Please try again."
+                else "Failed to send message. Please try again."
+            )
         }
 
         sessionScope.launch {
             if (file != null) {
-                _uploadingFileChannels.update { it + channelId }
+                incrementChannelUploadCount(channelId)
             }
             val localTempId = if (file == null) {
                 val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
@@ -1661,7 +1949,7 @@ class MessagingViewModel(
                     }
                     // Trigger Vino if @mentioned, OR if this is a Vino DM (always respond)
                     val isVinoDm = isVinoDmChannel(channelId)
-                    if (isVinoMention(text) || isVinoDm) {
+                    if (text.isNotBlank() && (isVinoMention(text) || isVinoDm)) {
                         // Client-side cooldown: prevent rapid-fire @Vino messages
                         val now = kotlin.time.Clock.System
                             .now().toEpochMilliseconds()
@@ -1690,7 +1978,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     if (localTempId != null) {
                         updateChannelMessages(channelId) { it.filterNot { m -> m.id == localTempId } }
@@ -1699,7 +1987,7 @@ class MessagingViewModel(
                 }
             } finally {
                 if (file != null && gen == sessionGeneration) {
-                    _uploadingFileChannels.update { it - channelId }
+                    decrementChannelUploadCount(channelId)
                 }
             }
         }
@@ -1713,6 +2001,10 @@ class MessagingViewModel(
         val channelId = _selectedChannelId.value ?: return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to react to messages.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1738,7 +2030,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     rollbackReaction()
                     showModerationFeedback("Failed to add reaction. Please try again.")
@@ -1751,6 +2043,10 @@ class MessagingViewModel(
         val channelId = _selectedChannelId.value ?: return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to update reactions.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1776,7 +2072,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     rollbackReaction()
                     showModerationFeedback("Failed to remove reaction. Please try again.")
@@ -1789,6 +2085,10 @@ class MessagingViewModel(
         val channelId = _selectedChannelId.value ?: return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to delete messages.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1805,7 +2105,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     if (prevMessage != null) rollbackMessage(channelId, messageId, prevMessage)
                     showModerationFeedback("Failed to delete message. Please try again.")
@@ -1818,6 +2118,10 @@ class MessagingViewModel(
         val channelId = _selectedChannelId.value ?: return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to pin messages.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1840,7 +2144,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     rollbackPin()
                     showModerationFeedback("Failed to pin message. Please try again.")
@@ -1853,6 +2157,10 @@ class MessagingViewModel(
         val channelId = _selectedChannelId.value ?: return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to unpin messages.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1875,7 +2183,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     rollbackUnpin()
                     showModerationFeedback("Failed to unpin message. Please try again.")
@@ -1887,8 +2195,11 @@ class MessagingViewModel(
     fun setEditingMessage(message: JsChatMessage?) {
         _editingMessage.value = message
         _editingDraftText.value = message?.text.orEmpty()
-        // Clear reply state when entering edit mode
-        if (message != null) _replyingTo.value = null
+        // Clear reply & AI rewrite state when entering edit mode so undo never overwrites edit text
+        if (message != null) {
+            _replyingTo.value = null
+            clearRewriteState()
+        }
     }
 
     fun cancelEditing() {
@@ -1900,6 +2211,10 @@ class MessagingViewModel(
         val channelId = _selectedChannelId.value ?: return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to edit messages.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -1934,7 +2249,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 rollbackEdit()
             }
         }
@@ -1946,7 +2261,21 @@ class MessagingViewModel(
             showModerationFeedback("You're offline — reconnect to send GIFs.")
             return
         }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
+            return
+        }
         val gen = sessionGeneration
+        // Snapshot thread context before awaiting network so closing/switching threads or
+        // appending our own GIF reply never corrupts Vino follow-up detection.
+        val matchingParent = if (parentId != null && _threadParentMessage.value?.id == parentId) {
+            _threadParentMessage.value
+        } else null
+        val wasParentVino = matchingParent?.userId == VINO_BOT_ID
+        val wasLastReplyVino = if (matchingParent != null) {
+            _threadReplies.value.lastOrNull()?.userId == VINO_BOT_ID
+        } else false
+
         sessionScope.launch {
             try {
                 val newMessage = StreamBridge.sendGiphyMessage(channelId, gifUrl, gifTitle, parentId)
@@ -1970,8 +2299,6 @@ class MessagingViewModel(
                             loadMessages(channelId)
                         }
 
-                        val wasParentVino = _threadParentMessage.value?.userId == VINO_BOT_ID
-                        val wasLastReplyVino = _threadReplies.value.lastOrNull()?.userId == VINO_BOT_ID
                         if (wasParentVino || wasLastReplyVino) {
                             val channelCid = _channels.value
                                 .find { it.id == channelId }?.cid ?: "messaging:$channelId"
@@ -1987,7 +2314,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback("Failed to send GIF. Please try again.")
                 }
@@ -1998,6 +2325,10 @@ class MessagingViewModel(
     fun forwardMessage(messageText: String, targetChannelId: String) {
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to forward messages.")
+            return
+        }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — please try again in a moment.")
             return
         }
         val gen = sessionGeneration
@@ -2017,7 +2348,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback("Failed to forward message. Please try again.")
                 }
@@ -2027,6 +2358,7 @@ class MessagingViewModel(
 
     fun notifyTyping() {
         val channelId = _selectedChannelId.value ?: return
+        if (!isStreamConnected()) return
         // Only send typing.start if the timer was not already running
         if (typingJob?.isActive != true) {
             startTyping(channelId)
@@ -2040,13 +2372,13 @@ class MessagingViewModel(
     }
 
     private fun startTyping(channelId: String = _selectedChannelId.value ?: "") {
-        if (channelId.isBlank()) return
+        if (channelId.isBlank() || !isStreamConnected()) return
         sessionScope.launch {
             try {
                 StreamBridge.startTyping(channelId).await<JsBoolean>()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Ignore silent typing errors
             }
         }
@@ -2054,12 +2386,13 @@ class MessagingViewModel(
 
     fun stopTyping(channelId: String? = _selectedChannelId.value) {
         val targetChannelId = channelId?.takeIf { it.isNotBlank() } ?: return
+        if (!isStreamConnected()) return
         sessionScope.launch {
             try {
                 StreamBridge.stopTyping(targetChannelId).await<JsBoolean>()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Ignore silent typing errors
             }
         }
@@ -2071,6 +2404,7 @@ class MessagingViewModel(
             _threadRefreshJob?.cancel()
             _threadRefreshJob = null
             clearThreadSmartReplies()
+            clearRewriteState()
             _threadEmojiPickerOpen.value = false
             _threadGifPanelOpen.value = false
             _threadLightboxUrl.value = null
@@ -2086,7 +2420,7 @@ class MessagingViewModel(
     private fun loadThreadReplies(channelId: String, parentId: String) {
         _loadThreadJob?.cancel()
         _threadLoadError.value = null
-        if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
+        if (!NetworkMonitor.isOnline.value || !isStreamConnected()) {
             val waitingForLiveConnect = NetworkMonitor.isOnline.value &&
                 _streamToken.value == null &&
                 _connectJob?.isActive == true
@@ -2120,7 +2454,7 @@ class MessagingViewModel(
                 _threadLoadError.value = null
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration &&
                     _selectedChannelId.value == channelId &&
                     _threadParentMessage.value?.id == parentId &&
@@ -2154,7 +2488,7 @@ class MessagingViewModel(
             }
             return
         }
-        if (_streamToken.value == null) {
+        if (!isStreamConnected()) {
             _isLoadingThread.value = true
             connectToChat()
         } else {
@@ -2168,6 +2502,7 @@ class MessagingViewModel(
         _threadRefreshJob?.cancel()
         _threadRefreshJob = null
         clearThreadSmartReplies()
+        clearRewriteState()
         _threadParentMessage.value = null
         _threadReplies.value = emptyList()
         _isLoadingThread.value = false
@@ -2179,15 +2514,25 @@ class MessagingViewModel(
 
     fun sendThreadReply(text: String, file: org.w3c.files.File? = null) {
         val channelId = _selectedChannelId.value ?: return
-        val parentId = _threadParentMessage.value?.id ?: return
+        val parentSnapshot = _threadParentMessage.value ?: return
+        val parentId = parentSnapshot.id
         if (text.isBlank() && file == null) return
         if (!NetworkMonitor.isOnline.value) {
             showModerationFeedback("You're offline — reconnect to send replies.")
             return
         }
+        if (!isStreamConnected()) {
+            showModerationFeedback("Chat is still connecting — your reply draft has been preserved.")
+            return
+        }
         val gen = sessionGeneration
+        // Snapshot thread context before awaiting network so closing/switching threads never drops Vino follow-up
+        val wasParentVino = parentSnapshot.userId == VINO_BOT_ID
+        val wasLastReplyVino = _threadReplies.value.lastOrNull()?.userId == VINO_BOT_ID
+
         setThreadDraft(parentId, "")
         setThreadPendingFile(parentId, null)
+        _threadComposerResetNonce.value += 1
         clearRewriteState()
 
         fun restoreFailedReply() {
@@ -2203,7 +2548,7 @@ class MessagingViewModel(
 
         sessionScope.launch {
             if (file != null) {
-                _uploadingThreadIds.update { it + parentId }
+                incrementThreadUploadCount(parentId)
             }
             try {
                 val newMessage = if (file != null) {
@@ -2219,9 +2564,7 @@ class MessagingViewModel(
                 if (gen != sessionGeneration) return@launch
 
                 if (newMessage != null) {
-                    val wasParentVino = _threadParentMessage.value?.userId == VINO_BOT_ID
-                    val wasLastReplyVino = _threadReplies.value.lastOrNull()?.userId == VINO_BOT_ID
-                    if (isVinoMention(text) || wasParentVino || wasLastReplyVino) {
+                    if (text.isNotBlank() && (isVinoMention(text) || wasParentVino || wasLastReplyVino)) {
                         val channelCid = _channels.value
                             .find { it.id == channelId }?.cid ?: "messaging:$channelId"
                         chatWithVino(text, parentId, channelCid)
@@ -2249,11 +2592,11 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 restoreFailedReply()
             } finally {
                 if (file != null && gen == sessionGeneration) {
-                    _uploadingThreadIds.update { it - parentId }
+                    decrementThreadUploadCount(parentId)
                 }
             }
         }
@@ -2271,24 +2614,10 @@ class MessagingViewModel(
                     if (gen != sessionGeneration) return@launch
                     val chId = _selectedChannelId.value
                     if (chId != null) {
-                        loadMessagesInternal(chId, forceRefresh = true)
-                        if (gen != sessionGeneration) return@launch
+                        loadMessagesTracked(chId, forceRefresh = true)
                         val parentId = _threadParentMessage.value?.id
                         if (parentId != null) {
-                            try {
-                                val replies = StreamBridge.getThreadReplies(chId, parentId)
-                                    .await<JsArray<JsChatMessage>>()
-                                if (gen == sessionGeneration &&
-                                    _selectedChannelId.value == chId &&
-                                    _threadParentMessage.value?.id == parentId
-                                ) {
-                                    _threadReplies.value = (0 until replies.length)
-                                        .mapNotNull { replies[it] }
-                                    _threadLoadError.value = null
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {}
+                            loadThreadReplies(chId, parentId)
                         }
                     }
                 }
@@ -2307,7 +2636,7 @@ class MessagingViewModel(
                     if (gen != sessionGeneration) return@launch
                     val activeId = _selectedChannelId.value
                     if (activeId != null && (truncatedId.isBlank() || truncatedId == activeId)) {
-                        loadMessagesInternal(activeId, forceRefresh = true)
+                        loadMessagesTracked(activeId, forceRefresh = true)
                     }
                 }
             }
@@ -2341,38 +2670,60 @@ class MessagingViewModel(
                     event.userId != currentUserId &&
                     event.channelId == _selectedChannelId.value
                 ) {
-                    // Vino replies bypass the throttle — refresh immediately
+                    // Vino replies bypass the throttle — refresh immediately and attach any pending payload
                     if (event.userId == VINO_BOT_ID) {
                         val eventChannelId = event.channelId
+                        val eventParentId = event.parentId?.takeIf { it.isNotBlank() }
+                        val eventScopeKey = vinoScopeKey(eventChannelId, eventParentId)
                         _vinoReplyRefreshJob?.cancel()
                         _vinoReplyRefreshJob = sessionScope.launch {
                             if (gen != sessionGeneration ||
                                 _selectedChannelId.value != eventChannelId
                             ) return@launch
-                            // Await a fresh server query before flushing Vino cards
-                            loadMessagesInternal(eventChannelId, forceRefresh = true)
+                            val vinoMsg: JsChatMessage? = if (eventParentId != null &&
+                                _threadParentMessage.value?.id == eventParentId &&
+                                isStreamConnected()
+                            ) {
+                                try {
+                                    val replies = StreamBridge
+                                        .getThreadReplies(eventChannelId, eventParentId)
+                                        .await<JsArray<JsChatMessage>>()
+                                    if (gen == sessionGeneration &&
+                                        _selectedChannelId.value == eventChannelId &&
+                                        _threadParentMessage.value?.id == eventParentId
+                                    ) {
+                                        val list = (0 until replies.length).mapNotNull { replies[it] }
+                                        _threadReplies.value = list
+                                        list.lastOrNull { it.userId == VINO_BOT_ID }
+                                    } else null
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                            } else {
+                                // Await tracked server query before flushing Vino cards/actions
+                                loadMessagesTracked(eventChannelId, forceRefresh = true).join()
+                                if (gen != sessionGeneration ||
+                                    _selectedChannelId.value != eventChannelId
+                                ) return@launch
+                                _messages.value.lastOrNull { msg ->
+                                    msg.userId == VINO_BOT_ID && (
+                                        if (eventParentId != null) msg.parentId == eventParentId
+                                        else msg.parentId.isBlank()
+                                    )
+                                }
+                            }
                             if (gen != sessionGeneration ||
                                 _selectedChannelId.value != eventChannelId
                             ) return@launch
-                            val pendingCards = _pendingVinoCardsByChannel[eventChannelId].orEmpty()
-                            val pendingAction = _pendingVinoActionByChannel[eventChannelId]
-                            if (pendingCards.isNotEmpty() || pendingAction != null) {
-                                val vinoMsg = _messages.value
-                                    .lastOrNull { it.userId == VINO_BOT_ID }
-                                if (vinoMsg != null) {
-                                    if (pendingCards.isNotEmpty()) {
-                                        _vinoCardsByMessageId.value =
-                                            _vinoCardsByMessageId.value +
-                                            mapOf(vinoMsg.id to pendingCards)
-                                        _pendingVinoCardsByChannel.remove(eventChannelId)
-                                    }
-                                    if (pendingAction != null) {
-                                        _vinoActionsByMessageId.value =
-                                            _vinoActionsByMessageId.value +
-                                            mapOf(vinoMsg.id to pendingAction)
-                                        _pendingVinoActionByChannel.remove(eventChannelId)
-                                        hydrateVinoRsvpDraftGuestsIfAbsent(vinoMsg.id)
-                                    }
+                            if (vinoMsg != null && vinoMsg.id.isNotBlank()) {
+                                val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
+                                _lastArrivedVinoMessageByScope[eventScopeKey] = vinoMsg.id to nowMs
+                                val pendingCards = _pendingVinoCardsByScope.remove(eventScopeKey).orEmpty()
+                                val pendingAction = _pendingVinoActionByScope.remove(eventScopeKey)
+                                if (pendingCards.isNotEmpty() || pendingAction != null) {
+                                    attachVinoPayloadToMessage(vinoMsg.id, pendingCards, pendingAction)
                                 }
                             }
                         }
@@ -2394,7 +2745,7 @@ class MessagingViewModel(
         val gen = sessionGeneration
 
         // Always refresh thread replies on a dedicated job — never throttled, guarded by channel & parentId
-        if (refreshMessages && _threadParentMessage.value != null) {
+        if (refreshMessages && _threadParentMessage.value != null && isStreamConnected()) {
             val targetChannelId = _selectedChannelId.value
             val targetParentId = _threadParentMessage.value?.id
             if (targetChannelId != null && targetParentId != null) {
@@ -2411,7 +2762,7 @@ class MessagingViewModel(
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) {}
                 }
             }
         }
@@ -2456,9 +2807,12 @@ class MessagingViewModel(
         resetSessionScope()
         _chatConnectionRequested = false
         _connectJob = null
+        ++_loadMessagesSeq
         _loadMessagesJob = null
         _loadThreadJob = null
         _loadMembersJob = null
+        ++_blockedProfilesSeq
+        _blockedProfilesJob = null
         ++_searchGeneration
         _searchUsersJob = null
         _allUsersCache = null
@@ -2504,16 +2858,31 @@ class MessagingViewModel(
         _editingDraftText.value = ""
         _threadDrafts.value = emptyMap()
         _threadPendingFiles.value = emptyMap()
-        _uploadingFileChannels.value = emptySet()
-        _uploadingThreadIds.value = emptySet()
+        _uploadingFileChannelCounts.value = emptyMap()
+        _uploadingThreadIdCounts.value = emptyMap()
+        _channelComposerResetNonce.value += 1
+        _threadComposerResetNonce.value += 1
         _threadEmojiPickerOpen.value = false
         _threadGifPanelOpen.value = false
         _threadLightboxUrl.value = null
+        _blockedExpanded.value = false
+        _unblockTarget.value = null
+        _deleteConfirmChannelId.value = null
+        _forwardingMessage.value = null
+        _lightboxImageUrl.value = null
+        _showClearConfirm.value = false
+        _isChannelInfoOpen.value = false
+        _isGifPanelOpen.value = false
+        _isInputEmojiPickerOpen.value = false
+        _gifSearchQuery.value = ""
+        _gifResults.value = emptyList()
+        _profilePopoverTarget.value = null
         _showNewChatDialog.value = false
         _newChatSearchQuery.value = ""
         _showSettingsDialog.value = false
         _reportCategory.value = "OTHER"
         _reportReason.value = ""
+        _reportError.value = null
         _channelScrollPositions.clear()
         _threadScrollPositions.clear()
         _replyingTo.value = null
@@ -2531,8 +2900,9 @@ class MessagingViewModel(
         _lastVinoSentAt = 0L
         _vinoRsvpLoading.value = emptySet()
         _vinoRsvpDraftGuests.value = emptyMap()
-        _pendingVinoCardsByChannel.clear()
-        _pendingVinoActionByChannel.clear()
+        _pendingVinoCardsByScope.clear()
+        _pendingVinoActionByScope.clear()
+        _lastArrivedVinoMessageByScope.clear()
         clearSmartReplies()
         clearThreadSmartReplies()
         clearAllTranslations()
@@ -2598,6 +2968,7 @@ class MessagingViewModel(
     fun openReportDialog(userName: String, userId: String) {
         _reportCategory.value = "OTHER"
         _reportReason.value = ""
+        _reportError.value = null
         _reportDialogTarget.value = ReportTarget(userName, userId)
     }
 
@@ -2605,18 +2976,27 @@ class MessagingViewModel(
         _reportDialogTarget.value = null
         _reportCategory.value = "OTHER"
         _reportReason.value = ""
+        _reportError.value = null
+    }
+
+    fun dismissReportDialogIfTarget(userId: String) {
+        if (_reportDialogTarget.value?.userId == userId) {
+            dismissReportDialog()
+        }
     }
 
     fun fetchBlockedUserProfiles(forceRefresh: Boolean = false) {
         val gen = sessionGeneration
-        sessionScope.launch {
+        val seq = ++_blockedProfilesSeq
+        _blockedProfilesJob?.cancel()
+        _blockedProfilesJob = sessionScope.launch {
             _isLoadingBlockedProfiles.value = true
             _blockedProfilesError.value = null
             try {
                 if (forceRefresh || !appRepository.blockedUsersLoaded.value) {
                     appRepository.getBlockedUsers(forceRefresh = forceRefresh)
                 }
-                if (gen != sessionGeneration) return@launch
+                if (gen != sessionGeneration || seq != _blockedProfilesSeq) return@launch
                 if (!appRepository.blockedUsersLoaded.value) {
                     return@launch
                 }
@@ -2627,7 +3007,7 @@ class MessagingViewModel(
                     _blockedProfilesResolved.value = true
                     return@launch
                 }
-                if (!NetworkMonitor.isOnline.value || _streamToken.value == null) {
+                if (!NetworkMonitor.isOnline.value || !isStreamConnected()) {
                     if (_blockedUserProfiles.value.isEmpty()) {
                         _blockedProfilesError.value = if (!NetworkMonitor.isOnline.value) {
                             "You're offline. Connect to the internet to load blocked users."
@@ -2639,7 +3019,7 @@ class MessagingViewModel(
                 }
                 val csv = ids.joinToString(",")
                 val users = StreamBridge.queryUsersByIds(csv).await<JsArray<JsStreamUser>>()
-                if (gen != sessionGeneration) return@launch
+                if (gen != sessionGeneration || seq != _blockedProfilesSeq) return@launch
                 val result = mutableListOf<JsStreamUser>()
                 for (i in 0 until users.length) {
                     users[i]?.let { result.add(it) }
@@ -2649,8 +3029,11 @@ class MessagingViewModel(
                 _blockedProfilesError.value = null
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                if (gen == sessionGeneration && _blockedUserProfiles.value.isEmpty()) {
+            } catch (_: Throwable) {
+                if (gen == sessionGeneration &&
+                    seq == _blockedProfilesSeq &&
+                    _blockedUserProfiles.value.isEmpty()
+                ) {
                     _blockedProfilesError.value = if (!NetworkMonitor.isOnline.value) {
                         "You're offline. Connect to the internet to load blocked users."
                     } else {
@@ -2658,7 +3041,7 @@ class MessagingViewModel(
                     }
                 }
             } finally {
-                if (gen == sessionGeneration) {
+                if (gen == sessionGeneration && seq == _blockedProfilesSeq) {
                     _isLoadingBlockedProfiles.value = false
                 }
             }
@@ -2679,7 +3062,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
         }
     }
@@ -2705,7 +3088,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback("Failed to block user. Please try again.")
                 }
@@ -2737,7 +3120,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback("Failed to unblock user. Please try again.")
                 }
@@ -2757,6 +3140,7 @@ class MessagingViewModel(
         onComplete: (Boolean) -> Unit = {}
     ) {
         val gen = sessionGeneration
+        _reportError.value = null
         sessionScope.launch {
             _moderationLoading.value = true
             var success = false
@@ -2764,14 +3148,21 @@ class MessagingViewModel(
                 success = appRepository.flagUser(targetUserId, reason, category)
                 if (gen != sessionGeneration) return@launch
                 if (success) {
+                    _reportError.value = null
                     showModerationFeedback("Report submitted. Thank you.")
                 } else {
+                    if (_reportDialogTarget.value?.userId == targetUserId) {
+                        _reportError.value = "Failed to submit report. Please try again."
+                    }
                     showModerationFeedback("Failed to submit report. Please try again.")
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration) {
+                    if (_reportDialogTarget.value?.userId == targetUserId) {
+                        _reportError.value = "Failed to submit report. Please try again."
+                    }
                     showModerationFeedback("Failed to submit report. Please try again.")
                 }
             } finally {
@@ -2828,8 +3219,8 @@ class MessagingViewModel(
         MutableStateFlow<Map<String, List<VinoCard>>>(emptyMap())
     val vinoCardsByMessageId = _vinoCardsByMessageId.asStateFlow()
 
-    // Pending cards keyed by channelId so cards never attach to another channel's Vino message.
-    private val _pendingVinoCardsByChannel = mutableMapOf<String, List<VinoCard>>()
+    // Pending cards keyed by (channelId, parentId) so cards never attach across channels or threads.
+    private val _pendingVinoCardsByScope = mutableMapOf<Pair<String, String?>, List<VinoCard>>()
 
     // The topic domain of Vino's most recent response ("wines", "events",
     // "both", or "general"). Used to seed domain-aware smart replies.
@@ -2861,8 +3252,55 @@ class MessagingViewModel(
         MutableStateFlow<Map<String, VinoAction>>(emptyMap())
     val vinoActionsByMessageId = _vinoActionsByMessageId.asStateFlow()
 
-    // Pending action holding slot keyed by channelId, flushed to the map on message.new.
-    private val _pendingVinoActionByChannel = mutableMapOf<String, VinoAction>()
+    // Pending action holding slot keyed by (channelId, parentId), flushed to the map on message.new.
+    private val _pendingVinoActionByScope = mutableMapOf<Pair<String, String?>, VinoAction>()
+
+    // Tracks the latest Vino message ID that arrived via message.new per (channelId, parentId)
+    // scope (with timestamp) so when chatWithVino HTTP JSON resolves AFTER Stream WebSocket
+    // message.new, cards & RSVP actions attach immediately instead of stranding in pending slots.
+    private val _lastArrivedVinoMessageByScope =
+        mutableMapOf<Pair<String, String?>, Pair<String, Long>>()
+
+    private fun vinoScopeKey(channelId: String, parentMessageId: String?): Pair<String, String?> =
+        channelId to parentMessageId?.takeIf { it.isNotBlank() }
+
+    private fun findLatestVinoMessageId(channelId: String, parentMessageId: String?): String? {
+        val normalizedParent = parentMessageId?.takeIf { it.isNotBlank() }
+        if (normalizedParent != null) {
+            if (_threadParentMessage.value?.id == normalizedParent) {
+                val fromThread = _threadReplies.value
+                    .lastOrNull { it.userId == VINO_BOT_ID }
+                    ?.id?.takeIf { it.isNotBlank() }
+                if (fromThread != null) return fromThread
+            }
+            // Also check channel list in case Stream posted the threaded reply with show_in_channel
+            val channelMsgs = messageCache[channelId]
+                ?: if (_selectedChannelId.value == channelId) _messages.value else emptyList()
+            return channelMsgs
+                .lastOrNull { it.userId == VINO_BOT_ID && it.parentId == normalizedParent }
+                ?.id?.takeIf { it.isNotBlank() }
+        }
+        val channelMsgs = messageCache[channelId]
+            ?: if (_selectedChannelId.value == channelId) _messages.value else emptyList()
+        return channelMsgs
+            .lastOrNull { it.userId == VINO_BOT_ID && it.parentId.isBlank() }
+            ?.id?.takeIf { it.isNotBlank() }
+    }
+
+    private fun attachVinoPayloadToMessage(
+        messageId: String,
+        cards: List<VinoCard>,
+        action: VinoAction?,
+    ) {
+        if (messageId.isBlank()) return
+        if (cards.isNotEmpty()) {
+            _vinoCardsByMessageId.update { it + (messageId to cards) }
+        }
+        if (action != null) {
+            _vinoActionsByMessageId.update { it + (messageId to action) }
+            hydrateVinoRsvpDraftGuestsIfAbsent(messageId)
+        }
+    }
 
     // True while an RSVP submission is in flight (per message ID).
     private val _vinoRsvpLoading =
@@ -2983,7 +3421,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (gen == sessionGeneration) {
                     showModerationFeedback(
                         e.message?.takeIf { it.isNotBlank() } ?: "RSVP failed — please try again. 🍷"
@@ -2999,9 +3437,10 @@ class MessagingViewModel(
 
     fun clearVinoCards() {
         _vinoCardsByMessageId.value = emptyMap()
-        _pendingVinoCardsByChannel.clear()
+        _pendingVinoCardsByScope.clear()
         _vinoActionsByMessageId.value = emptyMap()
-        _pendingVinoActionByChannel.clear()
+        _pendingVinoActionByScope.clear()
+        _lastArrivedVinoMessageByScope.clear()
         _vinoRsvpDraftGuests.value = emptyMap()
         _lastVinoTopic.value = "general"
     }
@@ -3031,11 +3470,25 @@ class MessagingViewModel(
             }
             ?: return
         val targetChannelId = cid.removePrefix("messaging:")
+        val scopeKey = vinoScopeKey(targetChannelId, parentMessageId)
         val gen = sessionGeneration
+        val preRequestVinoId = findLatestVinoMessageId(targetChannelId, parentMessageId)
+        val requestStartMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        // Clear any stale pending payload from an earlier unfulfilled Vino request in this scope
+        _pendingVinoCardsByScope.remove(scopeKey)
+        _pendingVinoActionByScope.remove(scopeKey)
 
         sessionScope.launch {
             _vinoRespondingChannels.update { it + targetChannelId }
             try {
+                if (!awaitAiBridgeReady()) {
+                    if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
+                        showModerationFeedback("Vino is still waking up. Try again in a moment! 🍷")
+                    }
+                    return@launch
+                }
+                if (gen != sessionGeneration) return@launch
+
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString()
                 if (gen != sessionGeneration) return@launch
@@ -3093,9 +3546,10 @@ class MessagingViewModel(
                             _lastVinoTopic.value = topic
                         }
 
+                        var parsedCards: List<VinoCard> = emptyList()
                         val cardsArray = obj["cards"]?.jsonArray
                         if (cardsArray != null && cardsArray.isNotEmpty()) {
-                            val cards = cardsArray.mapNotNull { el ->
+                            parsedCards = cardsArray.mapNotNull { el ->
                                 val cardObj = el.jsonObject
                                 val str = { key: String ->
                                     cardObj[key]?.jsonPrimitive?.content ?: ""
@@ -3117,18 +3571,13 @@ class MessagingViewModel(
                                     else -> null
                                 }
                             }
-                            if (cards.isNotEmpty() && _selectedChannelId.value == targetChannelId) {
-                                // Hold cards in channel-scoped pending slot — keyed to the
-                                // Vino message ID once message.new fires in this channel.
-                                _pendingVinoCardsByChannel[targetChannelId] = cards
-                            }
                         }
 
                         // Parse optional RSVP action
+                        var parsedAction: VinoAction? = null
                         val actionObj = obj["action"]?.jsonObject
                         if (actionObj != null &&
-                            actionObj["type"]?.jsonPrimitive?.content == "rsvp_pending" &&
-                            _selectedChannelId.value == targetChannelId
+                            actionObj["type"]?.jsonPrimitive?.content == "rsvp_pending"
                         ) {
                             val str = { key: String ->
                                 actionObj[key]?.jsonPrimitive?.content ?: ""
@@ -3136,7 +3585,7 @@ class MessagingViewModel(
                             val eventIdStr = str("eventId")
                             val eid = eventIdStr.toLongOrNull()
                             if (eid != null) {
-                                _pendingVinoActionByChannel[targetChannelId] = VinoAction.RsvpPending(
+                                parsedAction = VinoAction.RsvpPending(
                                     eventId = eid,
                                     eventName = str("eventName"),
                                     eventDate = str("eventDate"),
@@ -3147,9 +3596,38 @@ class MessagingViewModel(
                                 )
                             }
                         }
+
+                        if ((parsedCards.isNotEmpty() || parsedAction != null) &&
+                            _selectedChannelId.value == targetChannelId
+                        ) {
+                            // Server sends Stream message.new BEFORE resolving HTTP JSON, so the
+                            // Vino message may already be in _messages/_threadReplies or recorded
+                            // in _lastArrivedVinoMessageByScope. Attach immediately if so;
+                            // otherwise stage in scope-keyed pending slots for message.new to flush.
+                            val currentLatestId = findLatestVinoMessageId(targetChannelId, parentMessageId)
+                            val arrivedEntry = _lastArrivedVinoMessageByScope[scopeKey]
+                            val alreadyArrivedId = when {
+                                currentLatestId != null && currentLatestId != preRequestVinoId -> currentLatestId
+                                arrivedEntry != null &&
+                                    arrivedEntry.second >= requestStartMs &&
+                                    arrivedEntry.first != preRequestVinoId ->
+                                    arrivedEntry.first
+                                else -> null
+                            }
+                            if (alreadyArrivedId != null) {
+                                attachVinoPayloadToMessage(alreadyArrivedId, parsedCards, parsedAction)
+                            } else {
+                                if (parsedCards.isNotEmpty()) {
+                                    _pendingVinoCardsByScope[scopeKey] = parsedCards
+                                }
+                                if (parsedAction != null) {
+                                    _pendingVinoActionByScope[scopeKey] = parsedAction
+                                }
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         // Parsing failed — cards remain empty, text still posts via Stream
                     }
                     // Bot text response comes through Stream’s real-time event system,
@@ -3157,7 +3635,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
                     // Handle Gemini quota / 503 errors specifically
                     val msg = e.message ?: ""
@@ -3238,6 +3716,8 @@ class MessagingViewModel(
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString() ?: return@launch
                 if (gen != sessionGeneration || _selectedChannelId.value != targetChannelId) return@launch
+                if (!awaitAiBridgeReady()) return@launch
+                if (gen != sessionGeneration || _selectedChannelId.value != targetChannelId) return@launch
 
                 val result = AiBridge.generateSmartReplies(
                     contextJson = contextJson,
@@ -3254,7 +3734,7 @@ class MessagingViewModel(
                 _smartReplies.value = parsed.take(3)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
                     _smartReplies.value = emptyList()
                 }
@@ -3292,7 +3772,7 @@ class MessagingViewModel(
                 _threadParentMessage.value?.id != targetParentId
             ) return@launch
             try {
-                val msgs = _threadReplies.value.takeLast(5).ifEmpty {
+                val msgs = threadReplies.value.takeLast(5).ifEmpty {
                     listOf(_threadParentMessage.value ?: return@launch)
                 }
 
@@ -3309,6 +3789,11 @@ class MessagingViewModel(
 
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString() ?: return@launch
+                if (gen != sessionGeneration ||
+                    _selectedChannelId.value != targetChannelId ||
+                    _threadParentMessage.value?.id != targetParentId
+                ) return@launch
+                if (!awaitAiBridgeReady()) return@launch
                 if (gen != sessionGeneration ||
                     _selectedChannelId.value != targetChannelId ||
                     _threadParentMessage.value?.id != targetParentId
@@ -3331,7 +3816,7 @@ class MessagingViewModel(
                 _threadSmartReplies.value = parsed.take(3)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration &&
                     _selectedChannelId.value == targetChannelId &&
                     _threadParentMessage.value?.id == targetParentId
@@ -3357,7 +3842,10 @@ class MessagingViewModel(
 
     sealed class AiRewriteState {
         data object Idle : AiRewriteState()
-        data object Loading : AiRewriteState()
+        data class Loading(
+            val channelId: String? = null,
+            val threadParentId: String? = null,
+        ) : AiRewriteState()
         data class Done(
             val original: String,
             val rewritten: String,
@@ -3384,11 +3872,22 @@ class MessagingViewModel(
         if (text.isBlank()) return
         val targetChannelId = _selectedChannelId.value ?: return
         val targetParentId = if (isThread) _threadParentMessage.value?.id ?: return else null
+        if (!isThread && _editingMessage.value != null) return
         val gen = sessionGeneration
         _rewriteJob?.cancel()
         _rewriteJob = sessionScope.launch {
-            _aiRewriteState.value = AiRewriteState.Loading
+            _aiRewriteState.value = AiRewriteState.Loading(
+                channelId = targetChannelId,
+                threadParentId = targetParentId,
+            )
             try {
+                if (!awaitAiBridgeReady()) {
+                    if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
+                        _aiRewriteState.value = AiRewriteState.Idle
+                        showModerationFeedback("AI rewrite is still loading. Try again in a moment! ✨")
+                    }
+                    return@launch
+                }
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString()
                     ?.takeIf { it.isNotBlank() && it != "null" }
@@ -3433,7 +3932,7 @@ class MessagingViewModel(
                 onResult(result)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
                     _aiRewriteState.value = AiRewriteState.Idle
                     showModerationFeedback("AI rewrite failed. Try again! ✨")
@@ -3451,10 +3950,11 @@ class MessagingViewModel(
     fun undoRewrite(isThread: Boolean = false): String? {
         val state = _aiRewriteState.value
         if (state !is AiRewriteState.Done) return null
+        if (state.channelId != _selectedChannelId.value) return null
         val matchesScope = if (isThread) {
-            state.threadParentId != null
+            state.threadParentId != null && state.threadParentId == _threadParentMessage.value?.id
         } else {
-            state.threadParentId == null
+            state.threadParentId == null && _editingMessage.value == null
         }
         if (!matchesScope) return null
         _aiRewriteState.value = AiRewriteState.Idle
@@ -3507,6 +4007,14 @@ class MessagingViewModel(
         _summarizeJob = sessionScope.launch {
             _catchUpState.value = CatchUpState.Loading
             try {
+                if (!awaitAiBridgeReady()) {
+                    if (gen == sessionGeneration && _selectedChannelId.value == channelId) {
+                        _catchUpState.value = CatchUpState.Error(
+                            "AI summary is still loading. Try again! ✨"
+                        )
+                    }
+                    return@launch
+                }
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString()
                     ?.takeIf { it.isNotBlank() && it != "null" }
@@ -3538,7 +4046,7 @@ class MessagingViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration && _selectedChannelId.value == channelId) {
                     _catchUpState.value = CatchUpState.Error(
                         "Couldn't summarize. Try again! ✨"
@@ -3580,6 +4088,13 @@ class MessagingViewModel(
             _translations.update { it + (messageId to TranslationResult("Translating...", "")) }
 
             try {
+                if (!awaitAiBridgeReady()) {
+                    if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
+                        _translations.update { it - messageId }
+                        showModerationFeedback("Translation is still loading. Try again! 🌐")
+                    }
+                    return@launch
+                }
                 val idToken = net.winedownwednesday.web.FirebaseBridge
                     .getIdToken().await<JsString?>()?.toString()
                     ?.takeIf { it.isNotBlank() && it != "null" }
@@ -3626,7 +4141,7 @@ class MessagingViewModel(
                 _translations.update { it + (messageId to TranslationResult(translated, langName)) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 if (gen == sessionGeneration && _selectedChannelId.value == targetChannelId) {
                     _translations.update { it - messageId }
                     showModerationFeedback("Translation failed. Try again! 🌐")

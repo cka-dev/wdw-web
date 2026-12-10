@@ -92,6 +92,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
@@ -160,6 +163,7 @@ private external fun jsRestoreVideoTime(video: HTMLVideoElement, sec: Double)
 private data class RsvpFieldParams(
     val value: String,
     val error: String,
+    val isCompactLayout: Boolean,
     val onValueChange: (String) -> Unit,
     val modifier: Modifier,
 )
@@ -168,8 +172,36 @@ private data class RsvpGuestsParams(
     val guestsCount: Int,
     val guestsCountText: String,
     val guestsError: String,
+    val isCompactLayout: Boolean,
     val onGuestsCountChange: (String) -> Unit,
 )
+
+@Composable
+private fun rememberMovableRsvpFocusModifier(layoutKey: Boolean): Modifier {
+    val focusRequester = remember { FocusRequester() }
+    var isFocusedNow by remember { mutableStateOf(false) }
+    var lastLayoutKey by remember { mutableStateOf(layoutKey) }
+    var shouldRestoreFocus by remember { mutableStateOf(false) }
+    if (layoutKey != lastLayoutKey) {
+        if (isFocusedNow) {
+            shouldRestoreFocus = true
+        }
+        lastLayoutKey = layoutKey
+    }
+    LaunchedEffect(layoutKey, shouldRestoreFocus) {
+        if (shouldRestoreFocus) {
+            shouldRestoreFocus = false
+            try {
+                focusRequester.requestFocus()
+            } catch (_: Throwable) {
+                // Ignore if detached before focus restoration
+            }
+        }
+    }
+    return Modifier
+        .focusRequester(focusRequester)
+        .onFocusChanged { isFocusedNow = it.hasFocus }
+}
 
 @Composable
 fun EventsPage(
@@ -182,6 +214,7 @@ fun EventsPage(
     val upcomingEvents by viewModel.upcomingEvents.collectAsStateWithLifecycle()
     val pastEvents by viewModel.pastEvents.collectAsStateWithLifecycle()
     val isLoadingEvents by viewModel.isLoading.collectAsStateWithLifecycle()
+    val hasCompletedNetworkRefresh by viewModel.hasCompletedNetworkRefresh.collectAsStateWithLifecycle()
     val eventsLastError by viewModel.lastError.collectAsStateWithLifecycle()
     val pendingEventName by viewModel.pendingEventName.collectAsStateWithLifecycle()
     val pendingEventId by viewModel.pendingEventId.collectAsStateWithLifecycle()
@@ -256,9 +289,10 @@ fun EventsPage(
         }
     }
 
-    // Auto-select an event by name when navigated from a Vino card; clear if unmatched once loaded
+    // Auto-select an event by name when navigated from a Vino card; clear if unmatched once
+    // network refresh completes (never discard on stale IndexedDB cache hydration).
     androidx.compose.runtime.LaunchedEffect(
-        upcomingEvents, pastEvents, isLoadingEvents, pendingEventName
+        upcomingEvents, pastEvents, isLoadingEvents, hasCompletedNetworkRefresh, pendingEventName
     ) {
         val name = pendingEventName ?: return@LaunchedEffect
         val allEventsFlat = (upcomingEvents ?: emptyList()) + (pastEvents ?: emptyList())
@@ -268,14 +302,17 @@ fun EventsPage(
             viewModel.setShowUpcoming((upcomingEvents ?: emptyList()).contains(match))
             viewModel.setSelectedEvent(match)
             viewModel.clearPendingEventName()
-        } else if (!isLoadingEvents && upcomingEvents != null && pastEvents != null) {
+        } else if (!isLoadingEvents && hasCompletedNetworkRefresh &&
+            upcomingEvents != null && pastEvents != null
+        ) {
             viewModel.clearPendingEventName()
         }
     }
 
-    // Auto-select an event by ID when navigated from a shared deep link; clear if unmatched once loaded
+    // Auto-select an event by ID when navigated from a shared deep link; clear if unmatched once
+    // network refresh completes (never discard on stale IndexedDB cache hydration).
     androidx.compose.runtime.LaunchedEffect(
-        upcomingEvents, pastEvents, isLoadingEvents, pendingEventId
+        upcomingEvents, pastEvents, isLoadingEvents, hasCompletedNetworkRefresh, pendingEventId
     ) {
         val id = pendingEventId ?: return@LaunchedEffect
         val allEventsFlat = (upcomingEvents ?: emptyList()) + (pastEvents ?: emptyList())
@@ -284,8 +321,27 @@ fun EventsPage(
             viewModel.setShowUpcoming((upcomingEvents ?: emptyList()).contains(match))
             viewModel.setSelectedEvent(match)
             viewModel.clearPendingEventId()
-        } else if (!isLoadingEvents && upcomingEvents != null && pastEvents != null) {
+        } else if (!isLoadingEvents && hasCompletedNetworkRefresh &&
+            upcomingEvents != null && pastEvents != null
+        ) {
             viewModel.clearPendingEventId()
+        }
+    }
+
+    // URL sync hoisted via LaunchedEffect (runs after AppNavigation's pushState so #home
+    // history is never clobbered when navigating to Events with an already-selected event).
+    LaunchedEffect(selectedEvent?.id) {
+        val id = selectedEvent?.id
+        val cur = window.location.hash
+        if (id != null) {
+            if (cur == "#events" || cur.startsWith("#events?")) {
+                val target = "#events?eventId=$id"
+                if (cur != target) {
+                    window.history.replaceState(window.history.state, "", target)
+                }
+            }
+        } else if (cur.startsWith("#events?")) {
+            window.history.replaceState(window.history.state, "", "#events")
         }
     }
 
@@ -562,29 +618,43 @@ fun EventsPage(
                                     return@Button
                                 }
                                 val targetId = cancelTarget.id
+                                val authEpoch = authPageViewModel.sessionEpochFlow.value
                                 viewModel.setEventForCancelRsvp(null)
                                 viewModel.markCancellingEvent(targetId, true)
                                 val prevSnapshot = authPageViewModel
                                     .applyOptimisticCancelRsvp(targetId)
                                 viewModel.cancelRsvpForEvent(targetId, email) { serverOk ->
+                                    if (authPageViewModel.sessionEpochFlow.value != authEpoch) {
+                                        return@cancelRsvpForEvent
+                                    }
                                     if (serverOk) {
-                                        authPageViewModel.removeRsvpFromProfile(targetId) { profileOk ->
-                                            viewModel.markCancellingEvent(targetId, false)
-                                            if (!profileOk) {
-                                                authPageViewModel.fetchProfile(email, force = true)
-                                            }
-                                            hapticVibrate(
-                                                HapticDuration.MEDIUM,
-                                                HapticCategory.ALERTS
-                                            )
-                                            viewModel.showToast(
-                                                "Registration cancelled.",
-                                                isError = false,
-                                            )
-                                        }
+                                        viewModel.clearRsvpDraft(targetId, email)
+                                        authPageViewModel.removeRsvpFromProfile(
+                                            eventId = targetId,
+                                            expectedEpoch = authEpoch,
+                                            onResult = { profileOk ->
+                                                if (authPageViewModel.sessionEpochFlow.value == authEpoch) {
+                                                    viewModel.markCancellingEvent(targetId, false)
+                                                    if (!profileOk) {
+                                                        authPageViewModel.fetchProfile(email, force = true)
+                                                    }
+                                                    hapticVibrate(
+                                                        HapticDuration.MEDIUM,
+                                                        HapticCategory.ALERTS
+                                                    )
+                                                    viewModel.showToast(
+                                                        "Registration cancelled.",
+                                                        isError = false,
+                                                    )
+                                                }
+                                            },
+                                        )
                                     } else {
                                         viewModel.markCancellingEvent(targetId, false)
-                                        authPageViewModel.restoreProfileSnapshot(prevSnapshot)
+                                        authPageViewModel.restoreProfileSnapshot(
+                                            snapshot = prevSnapshot,
+                                            expectedEpoch = authEpoch,
+                                        )
                                         hapticVibrate(
                                             HapticDuration.HEAVY,
                                             HapticCategory.ALERTS
@@ -639,33 +709,46 @@ fun EventsPage(
                     )
                     return@RSVPComponent
                 }
+                val authEpoch = authPageViewModel.sessionEpochFlow.value
                 viewModel.setSubmittingRsvp(true)
                 val prevProfileSnapshot = authPageViewModel.applyOptimisticRsvp(rsvpRequest)
                 // Close immediately for snappy optimistic feedback; revert if server rejects
                 viewModel.setEventForRsvp(null)
                 viewModel.addRsvpToEvent(rsvpRequest) { result ->
+                    if (authPageViewModel.sessionEpochFlow.value != authEpoch) {
+                        return@addRsvpToEvent
+                    }
                     when (result) {
                         is ApiResult.Success -> {
                             viewModel.clearRsvpDraft(rsvpRequest.eventId, activeRsvpUserEmail)
                             viewModel.clearRsvpDraft(rsvpRequest.eventId, rsvpRequest.email)
-                            authPageViewModel.saveRsvpInProfile(rsvpRequest) { profileOk ->
-                                viewModel.setSubmittingRsvp(false)
-                                if (!profileOk) {
-                                    val emailToRefresh = userProfileData?.email ?: rsvpRequest.email
-                                    if (emailToRefresh.isNotBlank()) {
-                                        authPageViewModel.fetchProfile(emailToRefresh, force = true)
+                            authPageViewModel.saveRsvpInProfile(
+                                rsvp = rsvpRequest,
+                                expectedEpoch = authEpoch,
+                                onResult = { profileOk ->
+                                    if (authPageViewModel.sessionEpochFlow.value == authEpoch) {
+                                        viewModel.setSubmittingRsvp(false)
+                                        if (!profileOk) {
+                                            val emailToRefresh = userProfileData?.email ?: rsvpRequest.email
+                                            if (emailToRefresh.isNotBlank()) {
+                                                authPageViewModel.fetchProfile(emailToRefresh, force = true)
+                                            }
+                                        }
+                                        hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
+                                        viewModel.showToast(
+                                            "RSVP submitted successfully!",
+                                            isError = false,
+                                        )
                                     }
-                                }
-                                hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
-                                viewModel.showToast(
-                                    "RSVP submitted successfully!",
-                                    isError = false,
-                                )
-                            }
+                                },
+                            )
                         }
                         is ApiResult.Error -> {
                             viewModel.setSubmittingRsvp(false)
-                            authPageViewModel.restoreProfileSnapshot(prevProfileSnapshot)
+                            authPageViewModel.restoreProfileSnapshot(
+                                snapshot = prevProfileSnapshot,
+                                expectedEpoch = authEpoch,
+                            )
                             hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
                             viewModel.showToast(
                                 result.message,
@@ -1006,23 +1089,9 @@ fun EventDetailContent(
     }
     var showCalendarMenu by rememberSaveable(event.id) { mutableStateOf(false) }
 
-    // URL sync: update hash while popup is open without clobbering newly navigated routes
-    DisposableEffect(event.id) {
-        val hash = "#events?eventId=${event.id}"
-        window.history.replaceState(window.history.state, "", hash)
-        onDispose {
-            val cur = window.location.hash
-            if (cur == "#events" || cur.startsWith("#events?")) {
-                window.history.replaceState(
-                    window.history.state, "", "#events"
-                )
-            }
-        }
-    }
-
     val shareUrl = buildShareUrl("event", event.id.toString())
 
-    val scrollState = rememberScrollState()
+    val scrollState = key(event.id) { rememberScrollState() }
     Box(modifier = modifier) {
         SelectionContainer {
         Column(
@@ -1381,7 +1450,7 @@ fun MediaGallery(
             .height(124.dp)
             .padding(vertical = 8.dp),
     ) { index ->
-        val mediaItem = mediaItems[index]
+        val mediaItem = mediaItems.getOrNull(index) ?: return@HorizontalMultiBrowseCarousel
         MediaItemThumbnail(
             mediaItem = mediaItem,
             modifier = Modifier
@@ -1497,7 +1566,7 @@ fun GalleryViewer(
                     pageSpacing = 16.dp,
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
-                    val mediaItem = mediaItems[page]
+                    val mediaItem = mediaItems.getOrNull(page) ?: return@HorizontalPager
                     when {
                         mediaItem.type == MediaType.IMAGE &&
                                 !mediaItem.contentUrl.isNullOrEmpty() -> {
@@ -1745,14 +1814,16 @@ fun KmpVideoPlayer(
                         style.height = "100%"
                         style.objectFit = "contain"
                         style.backgroundColor = "#000000"
+                        setAttribute("data-wdw-src", url)
                         src = url
                         jsRestoreVideoTime(this, savedTimeSec)
                     }.also { videoEl = it }
                 },
                 update = { video ->
                     videoEl = video
-                    if (video.src != url) {
+                    if (video.getAttribute("data-wdw-src") != url) {
                         savedTimeSec = 0.0
+                        video.setAttribute("data-wdw-src", url)
                         video.src = url
                     }
                 },
@@ -1762,6 +1833,7 @@ fun KmpVideoPlayer(
                     }
                     if (videoEl === video) videoEl = null
                     video.pause()
+                    video.removeAttribute("data-wdw-src")
                     video.removeAttribute("src")
                     video.load()
                 }
@@ -1803,7 +1875,9 @@ fun RSVPComponent(
 
     val defaultFirstName = existingRsvp?.firstName ?: profileDataFirstName
     val defaultLastName = existingRsvp?.lastName ?: profileDataLastName
-    val defaultEmail = existingRsvp?.email ?: userProfileData?.email.orEmpty()
+    val defaultEmail = existingRsvp?.email
+        ?: userProfileData?.email?.takeIf { it.isNotBlank() }
+        ?: effectiveDraftUserEmail.orEmpty()
     val defaultPhone = existingRsvp?.phoneNumber?.replace(numericRegex, "")?.take(10)
         ?: userProfileData?.phone?.replace(numericRegex, "")?.take(10)
         ?: ""
@@ -1818,8 +1892,8 @@ fun RSVPComponent(
         mutableStateOf(restoredDraft?.lastName ?: defaultLastName)
     }
     var email by rememberSaveable(formKey) {
-        mutableStateOf(
-            restoredDraft?.email ?: (existingRsvp?.email ?: userProfileData?.email)
+        mutableStateOf<String?>(
+            restoredDraft?.email ?: defaultEmail.takeIf { it.isNotEmpty() }
         )
     }
     var phoneNumber by rememberSaveable(formKey) {
@@ -1835,6 +1909,57 @@ fun RSVPComponent(
     }
     var guestsCountText by rememberSaveable(formKey) {
         mutableStateOf(restoredDraft?.guestsCountText ?: defaultGuestsCountText)
+    }
+
+    // Hydrate untouched fields when userProfileData / existingRsvp resolves asynchronously
+    // after the RSVP modal is already open, without overwriting any user-edited field.
+    var lastDefaultFirstName by remember(formKey) { mutableStateOf(defaultFirstName) }
+    var lastDefaultLastName by remember(formKey) { mutableStateOf(defaultLastName) }
+    var lastDefaultEmail by remember(formKey) { mutableStateOf(defaultEmail) }
+    var lastDefaultPhone by remember(formKey) { mutableStateOf(defaultPhone) }
+    var lastDefaultGuestsCount by remember(formKey) { mutableIntStateOf(defaultGuestsCount) }
+    var lastDefaultAllowUpdates by remember(formKey) { mutableStateOf(defaultAllowUpdates) }
+    LaunchedEffect(
+        formKey,
+        defaultFirstName,
+        defaultLastName,
+        defaultEmail,
+        defaultPhone,
+        defaultGuestsCount,
+        defaultAllowUpdates,
+    ) {
+        if (restoredDraft == null) {
+            if (firstName == lastDefaultFirstName && defaultFirstName != lastDefaultFirstName) {
+                firstName = defaultFirstName
+            }
+            if (lastName == lastDefaultLastName && defaultLastName != lastDefaultLastName) {
+                lastName = defaultLastName
+            }
+            if ((email ?: "") == lastDefaultEmail && defaultEmail != lastDefaultEmail) {
+                email = defaultEmail
+            }
+            if (phoneNumber == lastDefaultPhone && defaultPhone != lastDefaultPhone) {
+                phoneNumber = defaultPhone
+            }
+            if (guestsCount == lastDefaultGuestsCount &&
+                guestsCountText == lastDefaultGuestsCount.toString() &&
+                defaultGuestsCount != lastDefaultGuestsCount
+            ) {
+                guestsCount = defaultGuestsCount
+                guestsCountText = defaultGuestsCount.toString()
+            }
+            if (allowUpdates == lastDefaultAllowUpdates &&
+                defaultAllowUpdates != lastDefaultAllowUpdates
+            ) {
+                allowUpdates = defaultAllowUpdates
+            }
+        }
+        lastDefaultFirstName = defaultFirstName
+        lastDefaultLastName = defaultLastName
+        lastDefaultEmail = defaultEmail
+        lastDefaultPhone = defaultPhone
+        lastDefaultGuestsCount = defaultGuestsCount
+        lastDefaultAllowUpdates = defaultAllowUpdates
     }
 
     LaunchedEffect(
@@ -1931,6 +2056,7 @@ fun RSVPComponent(
     val listState = rememberWdwLazyListState()
     val firstNameField = remember(formKey) {
         movableContentOf<RsvpFieldParams> { p ->
+            val focusMod = rememberMovableRsvpFocusModifier(p.isCompactLayout)
             WdwOutlinedTextField(
                 value = p.value,
                 onValueChange = p.onValueChange,
@@ -1942,12 +2068,13 @@ fun RSVPComponent(
                     }
                 },
                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                modifier = p.modifier,
+                modifier = p.modifier.then(focusMod),
             )
         }
     }
     val lastNameField = remember(formKey) {
         movableContentOf<RsvpFieldParams> { p ->
+            val focusMod = rememberMovableRsvpFocusModifier(p.isCompactLayout)
             WdwOutlinedTextField(
                 value = p.value,
                 onValueChange = p.onValueChange,
@@ -1959,12 +2086,13 @@ fun RSVPComponent(
                     }
                 },
                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                modifier = p.modifier,
+                modifier = p.modifier.then(focusMod),
             )
         }
     }
     val emailField = remember(formKey) {
         movableContentOf<RsvpFieldParams> { p ->
+            val focusMod = rememberMovableRsvpFocusModifier(p.isCompactLayout)
             WdwOutlinedTextField(
                 value = p.value,
                 onValueChange = p.onValueChange,
@@ -1976,12 +2104,13 @@ fun RSVPComponent(
                     }
                 },
                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
-                modifier = p.modifier,
+                modifier = p.modifier.then(focusMod),
             )
         }
     }
     val phoneField = remember(formKey) {
         movableContentOf<RsvpFieldParams> { p ->
+            val focusMod = rememberMovableRsvpFocusModifier(p.isCompactLayout)
             WdwPhoneOutlinedTextField(
                 phone = p.value,
                 onPhoneChange = p.onValueChange,
@@ -1992,12 +2121,13 @@ fun RSVPComponent(
                         Text(text = p.error, color = MaterialTheme.colorScheme.error)
                     }
                 },
-                modifier = p.modifier,
+                modifier = p.modifier.then(focusMod),
             )
         }
     }
     val guestsStepperSlot = remember(formKey) {
         movableContentOf<RsvpGuestsParams> { p ->
+            val focusMod = rememberMovableRsvpFocusModifier(p.isCompactLayout)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Card(
                     colors = CardDefaults.cardColors(
@@ -2029,7 +2159,7 @@ fun RSVPComponent(
                     },
                     lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.width(80.dp)
+                    modifier = Modifier.width(80.dp).then(focusMod)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Card(
@@ -2158,6 +2288,7 @@ fun RSVPComponent(
                             val firstParams = RsvpFieldParams(
                                 value = firstName,
                                 error = firstNameError,
+                                isCompactLayout = isCompactScreen,
                                 onValueChange = {
                                     firstName = it
                                     firstNameError = ""
@@ -2167,6 +2298,7 @@ fun RSVPComponent(
                             val lastParams = RsvpFieldParams(
                                 value = lastName,
                                 error = lastNameError,
+                                isCompactLayout = isCompactScreen,
                                 onValueChange = {
                                     lastName = it
                                     lastNameError = ""
@@ -2196,6 +2328,7 @@ fun RSVPComponent(
                             val emailParams = RsvpFieldParams(
                                 value = email ?: "",
                                 error = emailError,
+                                isCompactLayout = isCompactScreen,
                                 onValueChange = {
                                     email = it
                                     emailError = ""
@@ -2205,6 +2338,7 @@ fun RSVPComponent(
                             val phoneParams = RsvpFieldParams(
                                 value = phoneNumber,
                                 error = phoneError,
+                                isCompactLayout = isCompactScreen,
                                 onValueChange = {
                                     val stripped = numericRegex.replace(it, "")
                                     phoneNumber = stripped.take(10)
@@ -2236,6 +2370,7 @@ fun RSVPComponent(
                                 guestsCount = guestsCount,
                                 guestsCountText = guestsCountText,
                                 guestsError = guestsError,
+                                isCompactLayout = isCompactScreen,
                                 onGuestsCountChange = onGuestsCountChange,
                             )
                             if (isCompactScreen) {

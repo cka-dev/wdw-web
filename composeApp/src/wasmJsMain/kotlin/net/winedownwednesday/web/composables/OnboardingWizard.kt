@@ -63,13 +63,14 @@ fun OnboardingWizard(
     profile: UserProfileData?,
     userEmail: String,
     onComplete: (UserProfileData, (Boolean) -> Unit) -> Unit,
-    onEmailVerification: () -> Unit,
+    onEmailVerification: ((Boolean) -> Unit) -> Unit,
     viewModel: AuthPageViewModel
 ) {
     // Hoisted in AuthPageViewModel so step progress, form inputs, cropped avatar,
     // and verification polling survive tab switches, resizes, and reconnects (AUTH-03, AUTH-07).
     val draft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
     val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
+    val isSendingVerification by viewModel.isSendingVerificationEmail.collectAsStateWithLifecycle()
 
     LaunchedEffect(userEmail, profile?.email, profile?.isVerified, profile?.profileImageUrl) {
         viewModel.startOnboardingIfNeeded(profile, userEmail)
@@ -294,10 +295,29 @@ fun OnboardingWizard(
                                 }
                             } else {
                                 Button(
+                                    enabled = !isSendingVerification,
                                     onClick = {
-                                        onEmailVerification()
-                                        viewModel.updateOnboardingDraft {
-                                            it.copy(isPollingVerification = true)
+                                        val startEpoch = viewModel.sessionEpochFlow.value
+                                        viewModel.updateOnboardingDraft { it.copy(saveError = null) }
+                                        onEmailVerification { success ->
+                                            if (viewModel.sessionEpochFlow.value != startEpoch) {
+                                                return@onEmailVerification
+                                            }
+                                            if (success) {
+                                                viewModel.updateOnboardingDraft {
+                                                    it.copy(
+                                                        isPollingVerification = true,
+                                                        saveError = null,
+                                                    )
+                                                }
+                                            } else {
+                                                viewModel.updateOnboardingDraft {
+                                                    it.copy(
+                                                        isPollingVerification = false,
+                                                        saveError = "Could not send verification email. Please check your connection and try again.",
+                                                    )
+                                                }
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(
@@ -305,7 +325,17 @@ fun OnboardingWizard(
                                     ),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
-                                    Text("Send Verification Link")
+                                    if (isSendingVerification) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Sending...")
+                                    } else {
+                                        Text("Send Verification Link")
+                                    }
                                 }
 
                                 if (draft.isPollingVerification) {
@@ -547,6 +577,7 @@ fun OnboardingWizard(
                                     viewModel.updateOnboardingDraft { it.copy(bitmapToCrop = bmp) }
                                 },
                                 onDecodeImage = viewModel::launchProfileImageDecode,
+                                enabled = !isSavingProfile,
                             )
                         }
                         
@@ -705,14 +736,13 @@ fun OnboardingWizard(
                                 it.copy(currentStep = steps[currentIndex + 1].name)
                             }
                         } else if (currentStep == OnboardingStep.PHOTO && !isSavingProfile) {
+                            val startEpoch = viewModel.sessionEpochFlow.value
                             onComplete(buildUpdatedProfile()) { success ->
+                                if (viewModel.sessionEpochFlow.value != startEpoch) {
+                                    return@onComplete
+                                }
                                 if (success) {
-                                    viewModel.updateOnboardingDraft {
-                                        it.copy(
-                                            currentStep = OnboardingStep.COMPLETE.name,
-                                            saveError = null,
-                                        )
-                                    }
+                                    viewModel.scheduleOnboardingCompletion()
                                 } else {
                                     viewModel.updateOnboardingDraft {
                                         it.copy(

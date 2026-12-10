@@ -55,6 +55,7 @@ import net.winedownwednesday.web.composables.LocalFeatureFlags
 import net.winedownwednesday.web.composables.LocalIsTouchDevice
 import net.winedownwednesday.web.composables.LocalShimmerProgress
 import net.winedownwednesday.web.composables.MembersPage
+import net.winedownwednesday.web.composables.PodcastsPage
 import net.winedownwednesday.web.composables.RSVPComponent
 import net.winedownwednesday.web.composables.SearchBar
 import net.winedownwednesday.web.composables.SettingsPage
@@ -67,6 +68,7 @@ import net.winedownwednesday.web.composables.WdwPullToRefreshBox
 import net.winedownwednesday.web.composables.WdwTheme
 import net.winedownwednesday.web.composables.WidthClass
 import net.winedownwednesday.web.composables.WindowSizeInfo
+import net.winedownwednesday.web.composables.WinePage
 import net.winedownwednesday.web.composables.WriteReviewDialog
 import net.winedownwednesday.web.composables.rememberWindowSizeInfo
 import net.winedownwednesday.web.data.Event
@@ -77,6 +79,8 @@ import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 import net.winedownwednesday.web.viewmodels.MembersPageViewModel
+import net.winedownwednesday.web.viewmodels.PodcastsPageViewModel
+import net.winedownwednesday.web.viewmodels.WinePageViewModel
 import org.koin.compose.KoinApplication
 import org.koin.core.context.stopKoin
 import org.koin.dsl.koinConfiguration
@@ -1021,6 +1025,384 @@ class StateRetentionUiTest {
                 onNodeWithText("First Name").assertTextContains("Jordan")
                 onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_guests")
                 onNodeWithText("Guests").assertTextContains("0")
+            } finally {
+                DraftStorage.clearPrefix("")
+            }
+        }
+    }
+
+    // ── Pass 3: SyncExternalTextFieldState 2-frame reconciliation (P3-SHELL-01) ──
+
+    @Test
+    fun syncExternalTextFieldStateReconcilesRejectedEditWhilePreservingRapidValidTyping() = runComposeUiTest {
+        var guestsText by mutableStateOf("1")
+        var freeText by mutableStateOf("")
+
+        setContent {
+            WdwTheme {
+                Column {
+                    WdwOutlinedTextField(
+                        value = guestsText,
+                        onValueChange = { candidate ->
+                            if (candidate.isEmpty() ||
+                                (candidate.all { it.isDigit() } && (candidate.toIntOrNull() ?: -1) in 0..10)
+                            ) {
+                                guestsText = candidate
+                            }
+                        },
+                        label = { Text("Guests") },
+                        modifier = Modifier.testTag("guests_field"),
+                    )
+                    WdwOutlinedTextField(
+                        value = freeText,
+                        onValueChange = { freeText = it },
+                        label = { Text("Notes") },
+                        modifier = Modifier.testTag("notes_field"),
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        val guestsNode = onNodeWithTag("guests_field")
+        guestsNode.assertTextContains("1")
+
+        // Rejected numeric overflow ("15") reconciles back to "1" after 2 frames
+        guestsNode.performTextInput("5")
+        repeat(4) {
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+        }
+        assertEquals("1", guestsText)
+        guestsNode.assertTextContains("1")
+
+        // Rejected non-digit edit ("1a") also reconciles back to "1"
+        guestsNode.performTextInput("a")
+        repeat(4) {
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+        }
+        assertEquals("1", guestsText)
+        guestsNode.assertTextContains("1")
+
+        // Valid edit still succeeds cleanly
+        guestsNode.performTextReplacement("7")
+        waitForIdle()
+        assertEquals("7", guestsText)
+        guestsNode.assertTextContains("7")
+
+        // Rapid valid typing on free-text field is never falsely reverted
+        val notesNode = onNodeWithTag("notes_field")
+        notesNode.performTextInput("a")
+        notesNode.performTextInput("b")
+        notesNode.performTextInput("c")
+        repeat(4) {
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+        }
+        assertEquals("abc", freeText)
+        notesNode.assertTextContains("abc")
+    }
+
+    // ── Pass 3: WinePage SearchBar text & focus across 840dp (P3-CONTENT-04) ──
+
+    @Test
+    fun winePageSearchBarPreservesTextAndFocusAcross840dpResize() = runComposeUiTest {
+        withTestBridgeHarness {
+            resetKoinSafely()
+            try {
+                setMockFetchRoute(
+                    pattern = "getInitialData",
+                    body = """
+                        {
+                          "members": [],
+                          "events": [],
+                          "episodes": [],
+                          "wines": [
+                            {"id": 101, "name": "Willamette Pinot Noir", "year": "2021", "type": "Red", "country": "USA", "region": "Oregon", "imageUrl": "", "technicalDetails": "13.5% ABV"}
+                          ],
+                          "aboutItems": [],
+                          "memberSpotlight": []
+                        }
+                    """.trimIndent(),
+                )
+                var sizeInfo by mutableStateOf(WindowSizeInfo(WidthClass.Expanded, HeightClass.Medium))
+                val repo = createTestAppRepository()
+                val wineVm = WinePageViewModel(repo)
+
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(
+                            module {
+                                single { repo }
+                                single { wineVm }
+                            },
+                        )
+                    }) {
+                        CompositionLocalProvider(LocalIsTouchDevice provides false) {
+                            WdwTheme {
+                                WinePage(sizeInfo = sizeInfo, isLoggedIn = false)
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                val searchField = onNode(hasSetTextAction())
+                searchField.requestFocus()
+                searchField.performTextInput("Pinot")
+                waitForIdle()
+                searchField.assertTextContains("Pinot")
+                searchField.assertIsFocused()
+                assertEquals("Pinot", wineVm.searchQuery.value)
+
+                // Expanded (>=840dp) -> Medium (<840dp): query AND keyboard focus preserved!
+                sizeInfo = WindowSizeInfo(WidthClass.Medium, HeightClass.Medium)
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("Pinot")
+                onNode(hasSetTextAction()).assertIsFocused()
+
+                // Medium (<840dp) -> Expanded (>=840dp): query AND keyboard focus preserved!
+                sizeInfo = WindowSizeInfo(WidthClass.Expanded, HeightClass.Medium)
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("Pinot")
+                onNode(hasSetTextAction()).assertIsFocused()
+            } finally {
+                resetKoinSafely()
+            }
+        }
+    }
+
+    // ── Pass 3: PodcastsPage SearchBar text & focus across 840dp (P3-CONTENT-06) ──
+
+    @Test
+    fun podcastsPageSearchBarPreservesTextAndFocusAcross840dpResize() = runComposeUiTest {
+        withTestBridgeHarness {
+            resetKoinSafely()
+            try {
+                setMockFetchRoute(
+                    pattern = "getInitialData",
+                    body = """
+                        {
+                          "members": [],
+                          "events": [],
+                          "episodes": [
+                            {"id": 201, "title": "Uncorked Harvest Chat", "description": "Autumn pours", "date": "2026-10-01", "videoUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}
+                          ],
+                          "wines": [],
+                          "aboutItems": [],
+                          "memberSpotlight": []
+                        }
+                    """.trimIndent(),
+                )
+                var sizeInfo by mutableStateOf(WindowSizeInfo(WidthClass.Expanded, HeightClass.Medium))
+                val repo = createTestAppRepository()
+                val podcastsVm = PodcastsPageViewModel(repo)
+
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(
+                            module {
+                                single { repo }
+                                single { podcastsVm }
+                            },
+                        )
+                    }) {
+                        CompositionLocalProvider(LocalIsTouchDevice provides false) {
+                            WdwTheme {
+                                PodcastsPage(sizeInfo = sizeInfo, isObscured = false)
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                val searchField = onNode(hasSetTextAction())
+                searchField.requestFocus()
+                searchField.performTextInput("Uncorked")
+                waitForIdle()
+                searchField.assertTextContains("Uncorked")
+                searchField.assertIsFocused()
+                assertEquals("Uncorked", podcastsVm.searchQuery.value)
+
+                // Expanded -> Medium -> Expanded preserves BOTH text and keyboard focus
+                sizeInfo = WindowSizeInfo(WidthClass.Medium, HeightClass.Medium)
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("Uncorked")
+                onNode(hasSetTextAction()).assertIsFocused()
+
+                sizeInfo = WindowSizeInfo(WidthClass.Expanded, HeightClass.Medium)
+                waitForIdle()
+                onNode(hasSetTextAction()).assertTextContains("Uncorked")
+                onNode(hasSetTextAction()).assertIsFocused()
+            } finally {
+                resetKoinSafely()
+            }
+        }
+    }
+
+    // ── Pass 3: EventsPage RSVPComponent focus across 840dp (P3-CONTENT-06) ──
+
+    @Test
+    fun rsvpComponentPreservesTextAndFocusAcross840dpResize() = runComposeUiTest {
+        withTestBridgeHarness {
+            DraftStorage.clearPrefix("")
+            try {
+                val event = Event(
+                    id = 303L,
+                    name = "Spring Rosé Tasting",
+                    date = "2099-05-10",
+                    time = "7:00 PM",
+                    location = "Atlanta, GA",
+                    description = "Rosé flight",
+                )
+                var isCompact by mutableStateOf(false)
+
+                setContent {
+                    WdwTheme {
+                        RSVPComponent(
+                            event = event,
+                            onDismissRequest = {},
+                            onSubmit = {},
+                            isCompactScreen = isCompact,
+                            uiState = LoginUIState.Authenticated,
+                            userProfileData = null,
+                            existingRsvp = null,
+                            showProgressBar = false,
+                            draftUserEmail = "elena@winedown.app",
+                        )
+                    }
+                }
+
+                waitForIdle()
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_names")
+                val firstName = onNodeWithText("First Name")
+                firstName.requestFocus()
+                firstName.performTextInput("Elena")
+                waitForIdle()
+                firstName.assertTextContains("Elena")
+                firstName.assertIsFocused()
+
+                // Resize Expanded -> Compact: text AND keyboard focus preserved!
+                isCompact = true
+                waitForIdle()
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_names")
+                onNodeWithText("First Name").assertTextContains("Elena")
+                onNodeWithText("First Name").assertIsFocused()
+
+                // Resize Compact -> Expanded: text AND keyboard focus preserved!
+                isCompact = false
+                waitForIdle()
+                onNode(hasScrollToKeyAction()).performScrollToKey("rsvp_names")
+                onNodeWithText("First Name").assertTextContains("Elena")
+                onNodeWithText("First Name").assertIsFocused()
+            } finally {
+                DraftStorage.clearPrefix("")
+            }
+        }
+    }
+
+    // ── Pass 3: SettingsPage Compact Danger Zone focus syncs category (P3-AUTH-07) ──
+
+    @Test
+    fun settingsPageCompactDangerZoneFocusSyncsSelectedCategoryFromSecurityAcross840dp() = runComposeUiTest {
+        withTestBridgeHarness {
+            resetKoinSafely()
+            try {
+                var isCompact by mutableStateOf(false)
+                val repo = createTestAppRepository()
+                val authVm = AuthPageViewModel(repo)
+
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(module { single { repo } })
+                    }) {
+                        CompositionLocalProvider(
+                            LocalFeatureFlags provides FeatureFlags(notificationPreferences = false),
+                        ) {
+                            WdwTheme {
+                                SettingsPage(
+                                    isCompactScreen = isCompact,
+                                    viewModel = authVm,
+                                    onLogout = {},
+                                    onNavigateBack = {},
+                                )
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                // 1. Start in Expanded: open Danger Zone -> click "Delete My Account"
+                onNodeWithText("Danger Zone").performClick()
+                waitForIdle()
+                onNodeWithText("Delete My Account").performScrollTo().performClick()
+                waitForIdle()
+
+                // 2. Switch sidebar to Security (selectedCategoryName = "SECURITY")
+                onNodeWithText("Security").performClick()
+                waitForIdle()
+
+                // 3. Resize Expanded -> Compact: focus the already-open Danger Zone confirm field (still empty "")
+                isCompact = true
+                waitForIdle()
+                val confirmField = onNode(hasSetTextAction())
+                confirmField.performScrollTo()
+                confirmField.requestFocus()
+                waitForIdle()
+                confirmField.assertIsFocused()
+
+                // 4. Resize Compact -> Expanded (840dp): selectedCategoryName MUST sync to DANGER_ZONE,
+                //    keeping sharedDeleteAccountSection mounted and focused!
+                isCompact = false
+                waitForIdle()
+                onNode(hasSetTextAction()).assertIsFocused()
+            } finally {
+                resetKoinSafely()
+            }
+        }
+    }
+
+    // ── Pass 3: ContactFormDialog explicit Cancel clears DraftStorage (P3-SOCIAL-17) ──
+
+    @Test
+    fun contactFormDialogExplicitCancelClearsDraftStorage() = runComposeUiTest {
+        withTestBridgeHarness {
+            DraftStorage.clearPrefix("")
+            try {
+                var showDialog by mutableStateOf(true)
+                var generation by mutableIntStateOf(0)
+
+                setContent {
+                    WdwTheme {
+                        if (showDialog) {
+                            key(generation) {
+                                ContactFormDialog(onDismiss = { showDialog = false })
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                onNodeWithText("Name").performTextInput("Cancel Test User")
+                onNodeWithText("Your email").performTextInput("cancel@winedown.app")
+                onNodeWithText("Message").performTextInput("Draft to be cancelled")
+                waitForIdle()
+                assertTrue(
+                    DraftStorage.loadString("public:contact_form")?.contains("Cancel Test User") == true,
+                )
+
+                // Explicit Cancel must clear persisted DraftStorage
+                onNodeWithText("Cancel").performClick()
+                waitForIdle()
+                assertFalse(showDialog)
+                assertNull(DraftStorage.loadString("public:contact_form"))
+
+                // Reopening fresh dialog starts blank
+                generation++
+                showDialog = true
+                waitForIdle()
+                onNodeWithText("Cancel Test User").assertDoesNotExist()
             } finally {
                 DraftStorage.clearPrefix("")
             }

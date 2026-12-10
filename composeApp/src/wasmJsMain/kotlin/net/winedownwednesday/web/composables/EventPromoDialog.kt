@@ -67,11 +67,14 @@ private const val URGENCY_PREFIX = "event_promo_urgency_seen_"
 @JsFun("() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }")
 private external fun jsTodayIso(): String
 
+private const val INVALID_DAYS_SENTINEL = Int.MIN_VALUE
+
 /**
  * Returns the number of days between today and the
- * given ISO date string (positive = future, negative = past).
+ * given ISO date or timestamp string (positive = future, negative = past).
+ * Returns [INVALID_DAYS_SENTINEL] if [endDate] cannot be parsed.
  */
-@JsFun("(endDate) => { const end = new Date(endDate + 'T23:59:59'); const now = new Date(); return Math.ceil((end - now) / (1000 * 60 * 60 * 24)); }")
+@JsFun("(endDate) => { try { const raw = String(endDate || '').trim(); if (!raw) return -2147483648; const end = new Date(raw.indexOf('T') >= 0 ? raw : raw + 'T23:59:59'); const endMs = end.getTime(); if (!Number.isFinite(endMs)) return -2147483648; return Math.ceil((endMs - Date.now()) / (1000 * 60 * 60 * 24)); } catch (_) { return -2147483648; } }")
 private external fun jsDaysUntil(endDate: String): Int
 
 // ── Seen-tracking helpers ──────────────────────────────
@@ -141,6 +144,7 @@ fun markPromoSeen(eventId: Long, isUrgent: Boolean, userKey: String? = null) {
 fun isPromoUrgent(promoEndDate: String): Boolean {
     if (promoEndDate.isBlank()) return false
     val days = jsDaysUntil(promoEndDate)
+    if (days == INVALID_DAYS_SENTINEL) return false
     return days in 0..2
 }
 
@@ -148,18 +152,22 @@ fun isPromoUrgent(promoEndDate: String): Boolean {
  * Returns true if the promo has expired.
  */
 fun isPromoExpired(promoEndDate: String): Boolean {
-    if (promoEndDate.isBlank()) return false
+    val trimmed = promoEndDate.trim()
+    if (trimmed.isEmpty()) return false
+    val isoDay = trimmed.take(10)
+    if (isoDay.length < 10) return false
     val today = jsTodayIso()
-    return today > promoEndDate
+    return today > isoDay
 }
 
 /**
  * Computes how many days remain until the promo end date.
- * Returns null if no end date.
+ * Returns null if no end date or if [promoEndDate] is malformed.
  */
 fun promoDaysLeft(promoEndDate: String): Int? {
     if (promoEndDate.isBlank()) return null
     val days = jsDaysUntil(promoEndDate)
+    if (days == INVALID_DAYS_SENTINEL) return null
     return days.coerceAtLeast(0)
 }
 

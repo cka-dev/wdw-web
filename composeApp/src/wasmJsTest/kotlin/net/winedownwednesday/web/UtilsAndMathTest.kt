@@ -1,10 +1,15 @@
 package net.winedownwednesday.web
 
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.insert
+import androidx.compose.ui.text.TextRange
 import kotlinx.datetime.LocalDate
 import net.winedownwednesday.web.composables.CalendarUtils
 import net.winedownwednesday.web.composables.carouselEffectiveIndex
 import net.winedownwednesday.web.composables.carouselItemOffset
+import net.winedownwednesday.web.composables.isPromoExpired
+import net.winedownwednesday.web.composables.isPromoUrgent
+import net.winedownwednesday.web.composables.promoDaysLeft
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.utils.toEventLocalDate
 import kotlin.test.Test
@@ -211,5 +216,106 @@ class UtilsAndMathTest {
         assertFalse(isSafeExternalUrl("/relative/path"))
         assertFalse(isSafeExternalUrl(""))
         assertFalse(isSafeExternalUrl("   "))
+    }
+
+    // ── Pass 3: NANP +1 Normalization, Mid-String Cursor & Paste (P3-SHELL-09) ──
+
+    @Test
+    fun sanitizeNanpDigitsAndFormatNormalizeUsCountryCode() {
+        assertEquals("4045551234", sanitizeNanpDigits("+1 (404) 555-1234"))
+        assertEquals("4045551234", sanitizeNanpDigits("1-404-555-1234"))
+        assertEquals("4045551234", sanitizeNanpDigits("14045551234"))
+        assertEquals("4045551234", sanitizeNanpDigits("4045551234"))
+        assertEquals("(404) 555-1234", formatPhoneNumber("+1 (404) 555-1234"))
+        assertEquals("(404) 555-1234", formatPhoneNumber("1-404-555-1234"))
+    }
+
+    @Test
+    fun nanpInputTransformationPreservesCursorAndTrailingDigitsOnMidStringEdits() {
+        // 1. Pasting "+1 (404) 555-1234" into empty field strips leading +1 cleanly
+        val emptyPaste = TextFieldState("")
+        emptyPaste.edit {
+            replace(0, length, "+1 (404) 555-1234")
+            with(NanpInputTransformation) { transformInput() }
+        }
+        assertEquals("4045551234", emptyPaste.text.toString())
+
+        // 2. Full replacement over existing 10 digits with "+1 (678) 555-9876"
+        val fullReplace = TextFieldState("4045551234")
+        fullReplace.edit {
+            replace(0, length, "+1 (678) 555-9876")
+            with(NanpInputTransformation) { transformInput() }
+        }
+        assertEquals("6785559876", fullReplace.text.toString())
+
+        // 3. Mid-string non-digit insertion preserves cursor index & trailing digits
+        val midNonDigit = TextFieldState("40455512", initialSelection = TextRange(3))
+        midNonDigit.edit {
+            insert(3, "-")
+            selection = TextRange(4)
+            with(NanpInputTransformation) { transformInput() }
+        }
+        assertEquals("40455512", midNonDigit.text.toString())
+        assertEquals(TextRange(3), midNonDigit.selection)
+
+        // 4. Mid-string 11th-digit insertion into full 10-digit number reverts cleanly
+        //    without dropping the trailing '4' or slamming cursor to end
+        val eleventhDigit = TextFieldState("4045551234", initialSelection = TextRange(1))
+        eleventhDigit.edit {
+            insert(1, "9")
+            selection = TextRange(2)
+            with(NanpInputTransformation) { transformInput() }
+        }
+        assertEquals("4045551234", eleventhDigit.text.toString())
+        assertEquals(TextRange(1), eleventhDigit.selection)
+
+        // 5. Mid-string multi-digit paste exceeding 10 digits trims only the overflow
+        //    at the cursor without clobbering trailing digits "55512"
+        val midPaste = TextFieldState("40455512", initialSelection = TextRange(3))
+        midPaste.edit {
+            insert(3, "9999")
+            selection = TextRange(7)
+            with(NanpInputTransformation) { transformInput() }
+        }
+        assertEquals("4049955512", midPaste.text.toString())
+    }
+
+    // ── Pass 3: EventPromoDialog jsDaysUntil ISO & NaN Sentinel (P3-CONTENT-14) ──
+
+    @Test
+    fun eventPromoDateHelpersHandleIsoTimestampsAndRejectInvalidDatesWithoutFalseUrgency() {
+        // Malformed / invalid strings must NEVER truncate NaN -> 0 (false urgency)
+        val invalidDates = listOf("", "   ", "not-a-date", "2026-99-99", "invalidTstring")
+        for (bad in invalidDates) {
+            assertFalse(isPromoUrgent(bad), "Invalid date '$bad' must not trigger false urgency")
+            assertNull(promoDaysLeft(bad), "Invalid date '$bad' must yield null days left")
+        }
+
+        // Far-future ISO timestamp with 'T' must parse cleanly without NaN
+        val futureIso = "2099-12-31T23:59:59Z"
+        assertFalse(isPromoUrgent(futureIso))
+        assertFalse(isPromoExpired(futureIso))
+        val futureDays = promoDaysLeft(futureIso)
+        assertTrue(futureDays != null && futureDays > 1000, "Expected >1000 days for $futureIso, got $futureDays")
+
+        // Past ISO timestamp must be expired and not urgent
+        val pastIso = "2020-01-01T12:00:00Z"
+        assertTrue(isPromoExpired(pastIso))
+        assertFalse(isPromoUrgent(pastIso))
+    }
+
+    // ── Pass 3: CalendarUtils Unpaired Surrogate JsException Guard (P3-SHELL-13) ──
+
+    @Test
+    fun calendarUtilsHandlesUnpairedSurrogateWithoutUncaughtJsException() {
+        val url = CalendarUtils.buildGoogleCalendarUrl(
+            title = "Wine \uD800 Night",
+            date = "2026-08-15",
+            time = "7:00 PM",
+            location = "Atlanta",
+            description = "Cheers \uD83D",
+        )
+        assertTrue(url.startsWith("https://calendar.google.com/calendar/render?action=TEMPLATE"))
+        assertTrue(url.contains("20260815T190000/20260815T210000"))
     }
 }

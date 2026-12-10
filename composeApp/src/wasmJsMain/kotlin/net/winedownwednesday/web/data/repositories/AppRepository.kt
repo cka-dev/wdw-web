@@ -83,6 +83,17 @@ class AppRepository (
     private val _initialLoadComplete = MutableStateFlow(false)
     val initialLoadComplete: StateFlow<Boolean> = _initialLoadComplete.asStateFlow()
 
+    /**
+     * True only once at least one [refreshAll] network attempt has completed
+     * (either fresh/304 online or completed offline/error). Remains `false`
+     * when only stale IndexedDB cache has hydrated so deep links to newly
+     * added content are not prematurely cleared before network revalidation.
+     */
+    private val _hasCompletedNetworkRefresh = MutableStateFlow(false)
+    val hasCompletedNetworkRefresh: StateFlow<Boolean> = _hasCompletedNetworkRefresh.asStateFlow()
+
+    private val initialCacheHydration = CompletableDeferred<Unit>()
+
     /** True once either persistent cache hydrated or network initial data succeeded. */
     private val _hasLoadedInitialData = MutableStateFlow(false)
     val hasLoadedInitialData: StateFlow<Boolean> = _hasLoadedInitialData.asStateFlow()
@@ -207,15 +218,20 @@ class AppRepository (
     }
 
     private suspend fun hydrateFromLocalCache() {
-        if (_hasLoadedInitialData.value) return
-        val cached = LocalCacheStore.loadInitialData() ?: return
-        // Re-check after suspend point so stale cache never overwrites fresh network data
-        if (_hasLoadedInitialData.value) return
-        applyInitialData(cached.data)
-        cachedInitialDataEtag = cached.etag
-        _lastSyncedAt.value = cached.savedAtMs
-        _isShowingCachedData.value = true
-        _initialLoadComplete.value = true
+        try {
+            if (_hasLoadedInitialData.value) return
+            val cached = LocalCacheStore.loadInitialData() ?: return
+            // Re-check after suspend point so stale cache never overwrites fresh network data
+            if (_hasLoadedInitialData.value) return
+            applyInitialData(cached.data)
+            cachedInitialDataEtag = cached.etag
+            _lastSyncedAt.value = cached.savedAtMs
+            _lastError.value = null
+            _isShowingCachedData.value = true
+            _initialLoadComplete.value = true
+        } finally {
+            initialCacheHydration.complete(Unit)
+        }
     }
 
     /**
@@ -236,6 +252,10 @@ class AppRepository (
      * Never wipes already-loaded or cached content on network errors.
      */
     suspend fun refreshAll() {
+        // Ensure initial IndexedDB cache hydration settles first so early
+        // onTabVisible/onReconnect/PTR calls never race ahead with a null ETag
+        // or set a stale offline error before cached data hydrates.
+        initialCacheHydration.await()
         inFlightRefresh?.let { existing ->
             existing.await()
             return
@@ -311,6 +331,7 @@ class AppRepository (
             } finally {
                 if (completedNormally) {
                     _initialLoadComplete.value = true
+                    _hasCompletedNetworkRefresh.value = true
                 }
                 _isRefreshing.value = false
                 if (inFlightRefresh === deferred) {
@@ -479,7 +500,13 @@ class AppRepository (
         if (!NetworkMonitor.isOnline.value) {
             return cached?.data
         }
-        val remote = remoteDataSource.fetchBlogPost(postId)
+        val remote = try {
+            remoteDataSource.fetchBlogPost(postId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         if (remote != null) {
             LocalCacheStore.saveBlogPost(remote)
             _blogPosts.value = _blogPosts.value?.map { existing ->
@@ -628,9 +655,17 @@ class AppRepository (
         val gen = sessionGeneration
         val ok = remoteDataSource.blockUser(targetEmail)
         if (ok && gen == sessionGeneration) {
+            // Invalidate any pre-mutation in-flight getBlockedUsers fetch so its
+            // stale server response cannot overwrite this mutation for 60s.
+            blockedUsersFetchSeq++
             // Only mutate when cache is already populated; leave null when unloaded
             // so the next read fetches the complete authoritative blocked list.
-            _blockedUsers.value = nextBlockedUsersOnBlock(_blockedUsers.value, targetEmail)
+            val updated = nextBlockedUsersOnBlock(_blockedUsers.value, targetEmail)
+            _blockedUsers.value = updated
+            inFlightBlockedUsers?.complete(updated ?: emptyList())
+            inFlightBlockedUsers = null
+            inFlightBlockedUsersForced = false
+            _isLoadingBlockedUsers.value = false
         }
         return ok
     }
@@ -639,7 +674,13 @@ class AppRepository (
         val gen = sessionGeneration
         val ok = remoteDataSource.unblockUser(targetEmail)
         if (ok && gen == sessionGeneration) {
-            _blockedUsers.value = nextBlockedUsersOnUnblock(_blockedUsers.value, targetEmail)
+            blockedUsersFetchSeq++
+            val updated = nextBlockedUsersOnUnblock(_blockedUsers.value, targetEmail)
+            _blockedUsers.value = updated
+            inFlightBlockedUsers?.complete(updated ?: emptyList())
+            inFlightBlockedUsers = null
+            inFlightBlockedUsersForced = false
+            _isLoadingBlockedUsers.value = false
         }
         return ok
     }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +50,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
@@ -78,6 +80,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -125,6 +128,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -285,15 +289,18 @@ val LocalAi = androidx.compose.runtime.compositionLocalOf { AiCallbacks() }
 
 private class ThreadPanelParams(
     val viewModel: MessagingViewModel,
+    val selectedChannelId: String?,
     val parentMessage: JsChatMessage,
     val currentUserId: String?,
     val isGroupChannel: Boolean,
     val isCompactLayout: Boolean,
+    val onComposerFocusChange: (Boolean) -> Unit,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ThreadPanelParams) return false
         return viewModel === other.viewModel &&
+            selectedChannelId == other.selectedChannelId &&
             parentMessage === other.parentMessage &&
             currentUserId == other.currentUserId &&
             isGroupChannel == other.isGroupChannel &&
@@ -302,6 +309,7 @@ private class ThreadPanelParams(
 
     override fun hashCode(): Int {
         var result = viewModel.hashCode()
+        result = 31 * result + (selectedChannelId?.hashCode() ?: 0)
         result = 31 * result + parentMessage.id.hashCode()
         result = 31 * result + (currentUserId?.hashCode() ?: 0)
         result = 31 * result + isGroupChannel.hashCode()
@@ -459,8 +467,10 @@ fun MessagingScreen(
         )
     }
 
-    // Isolated dialog host — prevents reportTarget/moderationLoading changes from recomposing ChatLayout
+    // Isolated dialog hosts — survive 840dp resizes, LazyColumn recycling, & tab switches
     ReportUserDialogHost(viewModel = viewModel)
+    UnblockChannelDialogHost(viewModel = viewModel)
+    DeleteChannelDialogHost(viewModel = viewModel, channels = channels)
 
     LaunchedEffect(Unit) {
         viewModel.connectToChat()
@@ -535,6 +545,12 @@ fun MessagingScreen(
             LocalAi provides aiCallbacks,
             LocalTodayDateKey provides todayDateKey
         ) {
+            // Hoisted profile popover lives inside LocalMembers / LocalModeration scope
+            ProfilePopoverHost(
+                viewModel = viewModel,
+                currentUserId = currentUserId,
+            )
+
             when {
                 isConnecting && channels.isEmpty() -> {
                     ChatLoadingSkeleton(isCompactScreen = isCompactScreen)
@@ -562,6 +578,18 @@ fun MessagingScreen(
                     val isGroupChannel = remember(selectedChannelId, channels) {
                         channels.find { it.id == selectedChannelId }?.isDirectMessage == false
                     }
+                    val focusManager = LocalFocusManager.current
+                    var isThreadComposerFocused by remember { mutableStateOf(false) }
+                    val isCompactThreadOpen = isCompactScreen && threadParentMessage != null
+                    LaunchedEffect(isCompactThreadOpen, threadParentMessage?.id) {
+                        if (isCompactThreadOpen && !isThreadComposerFocused) {
+                            try {
+                                focusManager.clearFocus()
+                            } catch (_: Throwable) {
+                                // Ignore if focus tree is detached
+                            }
+                        }
+                    }
                     val sharedThreadPanel = remember {
                         movableContentOf<ThreadPanelParams> { params ->
                             val composerFocusRequester = remember { FocusRequester() }
@@ -586,12 +614,16 @@ fun MessagingScreen(
                             }
                             ThreadPanelHost(
                                 viewModel = params.viewModel,
+                                selectedChannelId = params.selectedChannelId,
                                 parentMessage = params.parentMessage,
                                 currentUserId = params.currentUserId,
                                 isGroupChannel = params.isGroupChannel,
                                 composerFieldModifier = Modifier
                                     .focusRequester(composerFocusRequester)
-                                    .onFocusChanged { isComposerFocused = it.hasFocus },
+                                    .onFocusChanged {
+                                        isComposerFocused = it.hasFocus
+                                        params.onComposerFocusChange(it.hasFocus)
+                                    },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -619,6 +651,30 @@ fun MessagingScreen(
                             channelPendingFilesFlow = viewModel.channelPendingFiles,
                             editingDraftTextFlow = viewModel.editingDraftText,
                             uploadingFileChannelsFlow = viewModel.uploadingFileChannels,
+                            channelComposerResetNonceFlow = viewModel.channelComposerResetNonce,
+                            blockedExpandedFlow = viewModel.blockedExpanded,
+                            onBlockedExpandedChange = { viewModel.setBlockedExpanded(it) },
+                            onRequestUnblockChannel = { viewModel.setUnblockTarget(it) },
+                            onRequestDeleteChannel = { viewModel.setDeleteConfirmChannelId(it) },
+                            forwardingMessageFlow = viewModel.forwardingMessage,
+                            onForwardingMessageChange = { viewModel.setForwardingMessage(it) },
+                            lightboxImageUrlFlow = viewModel.lightboxImageUrl,
+                            onLightboxImageUrlChange = { viewModel.setLightboxImageUrl(it) },
+                            showClearConfirmFlow = viewModel.showClearConfirm,
+                            onShowClearConfirmChange = { viewModel.setShowClearConfirm(it) },
+                            isChannelInfoOpenFlow = viewModel.isChannelInfoOpen,
+                            onChannelInfoOpenChange = { viewModel.setChannelInfoOpen(it) },
+                            isGifPanelOpenFlow = viewModel.isGifPanelOpen,
+                            onGifPanelOpenChange = { viewModel.setGifPanelOpen(it) },
+                            isInputEmojiPickerOpenFlow = viewModel.isInputEmojiPickerOpen,
+                            onInputEmojiPickerOpenChange = { viewModel.setInputEmojiPickerOpen(it) },
+                            gifSearchQueryFlow = viewModel.gifSearchQuery,
+                            gifResultsFlow = viewModel.gifResults,
+                            onGifSearchQueryChange = { viewModel.setGifSearchQuery(it) },
+                            onGifResultsChange = { viewModel.setGifResults(it) },
+                            onOpenProfilePopover = { uid, name, img, online ->
+                                viewModel.openProfilePopover(uid, name, img, online)
+                            },
                             onChannelDraftChange = { chId, text -> viewModel.setChannelDraft(chId, text) },
                             onChannelPendingFileChange = { chId, file -> viewModel.setChannelPendingFile(chId, file) },
                             onEditingDraftTextChange = { viewModel.setEditingDraftText(it) },
@@ -630,6 +686,7 @@ fun MessagingScreen(
                             onChannelSelect = { viewModel.selectChannel(it) },
                             onRetryLoadMessages = { viewModel.retryLoadMessages() },
                             onSendMessage = { text, file -> viewModel.sendMessage(text, file) },
+                            onSendDroppedFile = { file -> viewModel.sendDroppedFile(file) },
                             onReply = { viewModel.setReplyingTo(it) },
                             onDelete = { viewModel.deleteMessage(it) },
                             onCancelReply = { viewModel.setReplyingTo(null) },
@@ -698,10 +755,12 @@ fun MessagingScreen(
                                 sharedThreadPanel(
                                     ThreadPanelParams(
                                         viewModel = viewModel,
+                                        selectedChannelId = selectedChannelId,
                                         parentMessage = parentMsg,
                                         currentUserId = currentUserId,
                                         isGroupChannel = isGroupChannel,
                                         isCompactLayout = false,
+                                        onComposerFocusChange = { isThreadComposerFocused = it },
                                     )
                                 )
                             }
@@ -723,10 +782,12 @@ fun MessagingScreen(
                                 sharedThreadPanel(
                                     ThreadPanelParams(
                                         viewModel = viewModel,
+                                        selectedChannelId = selectedChannelId,
                                         parentMessage = parentMsgCompact,
                                         currentUserId = currentUserId,
                                         isGroupChannel = isGroupChannel,
                                         isCompactLayout = true,
+                                        onComposerFocusChange = { isThreadComposerFocused = it },
                                     )
                                 )
                             }
@@ -796,10 +857,16 @@ private fun ModerationLoadingOverlayHost(
 ) {
     val moderationLoading by viewModel.moderationLoading.collectAsStateWithLifecycle()
     if (moderationLoading) {
+        val overlayInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.35f)),
+                .background(Color.Black.copy(alpha = 0.35f))
+                .clickable(
+                    interactionSource = overlayInteraction,
+                    indication = null,
+                    onClick = {},
+                ),
             contentAlignment = Alignment.Center
         ) {
             Surface(
@@ -819,6 +886,126 @@ private fun ModerationLoadingOverlayHost(
 }
 
 @Composable
+private fun UnblockChannelDialogHost(
+    viewModel: MessagingViewModel,
+) {
+    val unblockTarget by viewModel.unblockTarget.collectAsStateWithLifecycle()
+    unblockTarget?.let { ch ->
+        AlertDialog(
+            onDismissRequest = { viewModel.setUnblockTarget(null) },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    "Unblock ${ch.name}?",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "You will be able to see their messages again.",
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.unblockUser(ch.otherUserId)
+                    viewModel.setUnblockTarget(null)
+                }) {
+                    Text("Unblock", color = Color(0xFFFF7F33))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.setUnblockTarget(null) }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DeleteChannelDialogHost(
+    viewModel: MessagingViewModel,
+    channels: List<JsChatChannel>,
+) {
+    val deleteChannelId by viewModel.deleteConfirmChannelId.collectAsStateWithLifecycle()
+    val targetChannel = remember(deleteChannelId, channels) {
+        deleteChannelId?.let { id -> channels.find { it.id == id } }
+    }
+    LaunchedEffect(deleteChannelId, targetChannel) {
+        if (deleteChannelId != null && targetChannel == null) {
+            viewModel.setDeleteConfirmChannelId(null)
+        }
+    }
+    targetChannel?.let { channel ->
+        AlertDialog(
+            onDismissRequest = { viewModel.setDeleteConfirmChannelId(null) },
+            title = { Text("Delete conversation?") },
+            text = {
+                Text(
+                    "This conversation will be removed " +
+                        "from your list. It will reappear " +
+                        "if ${channel.name} sends you a " +
+                        "new message."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.setDeleteConfirmChannelId(null)
+                        viewModel.hideChannel(channel.id)
+                    }
+                ) {
+                    Text("Delete", color = Color(0xFFEF5350))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.setDeleteConfirmChannelId(null) }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfilePopoverHost(
+    viewModel: MessagingViewModel,
+    currentUserId: String?,
+) {
+    val target by viewModel.profilePopoverTarget.collectAsStateWithLifecycle()
+    target?.let { popover ->
+        val moderation = LocalModeration.current
+        val isModerationLoading by moderation.isModerationLoadingFlow.collectAsStateWithLifecycle()
+        UserProfilePopover(
+            userName = popover.userName,
+            userImage = popover.userImage,
+            isOnline = popover.isOnline,
+            userId = popover.userId,
+            isSelf = popover.userId == currentUserId,
+            isBlocked = popover.userId in moderation.blockedUserIds,
+            isModerationLoading = isModerationLoading,
+            showConfirmBlock = popover.showConfirmBlock,
+            onShowConfirmBlockChange = { viewModel.setProfilePopoverConfirmBlock(it) },
+            onDismiss = { viewModel.dismissProfilePopover() },
+            onBlock = {
+                moderation.onBlock(popover.userId)
+                viewModel.dismissProfilePopover()
+            },
+            onUnblock = {
+                moderation.onUnblock(popover.userId)
+                viewModel.dismissProfilePopover()
+            },
+            onReportClick = {
+                viewModel.dismissProfilePopover()
+                viewModel.openReportDialog(popover.userName, popover.userId)
+            }
+        )
+    }
+}
+
+@Composable
 private fun ReportUserDialogHost(
     viewModel: MessagingViewModel,
 ) {
@@ -827,6 +1014,7 @@ private fun ReportUserDialogHost(
         val moderationLoading by viewModel.moderationLoading.collectAsStateWithLifecycle()
         val selectedCategory by viewModel.reportCategory.collectAsStateWithLifecycle()
         val reason by viewModel.reportReason.collectAsStateWithLifecycle()
+        val reportError by viewModel.reportError.collectAsStateWithLifecycle()
         ReportUserDialog(
             userName = target.userName,
             selectedCategory = selectedCategory,
@@ -834,10 +1022,13 @@ private fun ReportUserDialogHost(
             reason = reason,
             onReasonChange = { viewModel.setReportReason(it) },
             isLoading = moderationLoading,
+            errorMessage = reportError,
             onDismiss = { viewModel.dismissReportDialog() },
             onSubmit = { submittedReason, category ->
-                viewModel.flagUser(target.userId, submittedReason, category) { _ ->
-                    viewModel.dismissReportDialog()
+                viewModel.flagUser(target.userId, submittedReason, category) { success ->
+                    if (success) {
+                        viewModel.dismissReportDialogIfTarget(target.userId)
+                    }
                 }
             }
         )
@@ -847,6 +1038,7 @@ private fun ReportUserDialogHost(
 @Composable
 private fun ThreadPanelHost(
     viewModel: MessagingViewModel,
+    selectedChannelId: String?,
     parentMessage: JsChatMessage,
     currentUserId: String?,
     isGroupChannel: Boolean,
@@ -859,10 +1051,14 @@ private fun ThreadPanelHost(
     val threadDrafts by viewModel.threadDrafts.collectAsStateWithLifecycle()
     val threadPendingFiles by viewModel.threadPendingFiles.collectAsStateWithLifecycle()
     val uploadingThreadIds by viewModel.uploadingThreadIds.collectAsStateWithLifecycle()
+    val threadComposerResetNonce by viewModel.threadComposerResetNonce.collectAsStateWithLifecycle()
     val isEmojiPickerOpen by viewModel.threadEmojiPickerOpen.collectAsStateWithLifecycle()
     val isGifPanelOpen by viewModel.threadGifPanelOpen.collectAsStateWithLifecycle()
+    val gifSearchQuery by viewModel.gifSearchQuery.collectAsStateWithLifecycle()
+    val gifResults by viewModel.gifResults.collectAsStateWithLifecycle()
     val threadLightboxUrl by viewModel.threadLightboxUrl.collectAsStateWithLifecycle()
     ThreadPanel(
+        selectedChannelId = selectedChannelId,
         parentMessage = parentMessage,
         replies = threadReplies,
         isLoadingReplies = isLoadingThread,
@@ -870,6 +1066,7 @@ private fun ThreadPanelHost(
         currentUserId = currentUserId,
         draftText = threadDrafts[parentMessage.id].orEmpty(),
         onDraftChange = { viewModel.setThreadDraft(parentMessage.id, it) },
+        composerResetNonce = threadComposerResetNonce,
         selectedFile = threadPendingFiles[parentMessage.id],
         onSelectedFileChange = { viewModel.setThreadPendingFile(parentMessage.id, it) },
         isUploadingFile = parentMessage.id in uploadingThreadIds,
@@ -877,11 +1074,15 @@ private fun ThreadPanelHost(
         onEmojiPickerOpenChange = { viewModel.setThreadEmojiPickerOpen(it) },
         isGifPanelOpen = isGifPanelOpen,
         onGifPanelOpenChange = { viewModel.setThreadGifPanelOpen(it) },
+        gifSearchQuery = gifSearchQuery,
+        onGifSearchQueryChange = { viewModel.setGifSearchQuery(it) },
+        gifResults = gifResults,
+        onGifResultsChange = { viewModel.setGifResults(it) },
         lightboxUrl = threadLightboxUrl,
         onLightboxUrlChange = { viewModel.setThreadLightboxUrl(it) },
         getSavedScrollPosition = { viewModel.getThreadScrollPosition(parentMessage.id) },
-        onSaveScrollPosition = { idx, off, atBottom ->
-            viewModel.saveThreadScrollPosition(parentMessage.id, idx, off, atBottom)
+        onSaveScrollPosition = { savedParentId, idx, off, atBottom ->
+            viewModel.saveThreadScrollPosition(savedParentId, idx, off, atBottom)
         },
         onRewriteThreadMessage = { text, instr, cb ->
             viewModel.rewriteMessage(text, instr, cb, isThread = true)
@@ -984,6 +1185,28 @@ fun ChatLayout(
     channelPendingFilesFlow: StateFlow<Map<String, org.w3c.files.File>> = MutableStateFlow(emptyMap()),
     editingDraftTextFlow: StateFlow<String> = MutableStateFlow(""),
     uploadingFileChannelsFlow: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
+    channelComposerResetNonceFlow: StateFlow<Long> = MutableStateFlow(0L),
+    blockedExpandedFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onBlockedExpandedChange: ((Boolean) -> Unit)? = null,
+    onRequestUnblockChannel: ((JsChatChannel) -> Unit)? = null,
+    onRequestDeleteChannel: ((String) -> Unit)? = null,
+    forwardingMessageFlow: StateFlow<JsChatMessage?> = MutableStateFlow(null),
+    onForwardingMessageChange: ((JsChatMessage?) -> Unit)? = null,
+    lightboxImageUrlFlow: StateFlow<String?> = MutableStateFlow(null),
+    onLightboxImageUrlChange: ((String?) -> Unit)? = null,
+    showClearConfirmFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onShowClearConfirmChange: ((Boolean) -> Unit)? = null,
+    isChannelInfoOpenFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onChannelInfoOpenChange: ((Boolean) -> Unit)? = null,
+    isGifPanelOpenFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onGifPanelOpenChange: ((Boolean) -> Unit)? = null,
+    isInputEmojiPickerOpenFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onInputEmojiPickerOpenChange: ((Boolean) -> Unit)? = null,
+    gifSearchQueryFlow: StateFlow<String> = MutableStateFlow(""),
+    gifResultsFlow: StateFlow<List<Triple<String, String, String>>> = MutableStateFlow(emptyList()),
+    onGifSearchQueryChange: ((String) -> Unit)? = null,
+    onGifResultsChange: ((List<Triple<String, String, String>>) -> Unit)? = null,
+    onOpenProfilePopover: ((userId: String, userName: String, userImage: String, isOnline: Boolean) -> Unit)? = null,
     onChannelDraftChange: (String, String) -> Unit = { _, _ -> },
     onChannelPendingFileChange: (String, org.w3c.files.File?) -> Unit = { _, _ -> },
     onEditingDraftTextChange: (String) -> Unit = {},
@@ -993,6 +1216,7 @@ fun ChatLayout(
     onChannelSelect: (String) -> Unit,
     onRetryLoadMessages: () -> Unit,
     onSendMessage: (String, org.w3c.files.File?) -> Unit,
+    onSendDroppedFile: (org.w3c.files.File) -> Unit = { onSendMessage("", it) },
     onReply: (JsChatMessage) -> Unit,
     onDelete: (String) -> Unit,
     onCancelReply: () -> Unit,
@@ -1020,7 +1244,13 @@ fun ChatLayout(
 ) {
     var splitRatio by rememberSaveable { mutableFloatStateOf(0.3f) }
     val channelListState = rememberWdwLazyListState()
-    var blockedExpanded by rememberSaveable { mutableStateOf(false) }
+    var localBlockedExpanded by rememberSaveable { mutableStateOf(false) }
+    val hoistedBlockedExpanded by blockedExpandedFlow.collectAsStateWithLifecycle()
+    val blockedExpanded = if (onBlockedExpandedChange != null) hoistedBlockedExpanded else localBlockedExpanded
+    val setBlockedExpanded: (Boolean) -> Unit = { next ->
+        if (onBlockedExpandedChange != null) onBlockedExpandedChange(next)
+        else localBlockedExpanded = next
+    }
 
     BoxWithConstraints(modifier = modifier) {
         val totalWidth = constraints.maxWidth.toFloat()
@@ -1038,7 +1268,9 @@ fun ChatLayout(
                     selectedChannelId = selectedChannelId,
                     channelListState = channelListState,
                     blockedExpanded = blockedExpanded,
-                    onBlockedExpandedChange = { blockedExpanded = it },
+                    onBlockedExpandedChange = setBlockedExpanded,
+                    onRequestUnblockChannel = onRequestUnblockChannel,
+                    onRequestDeleteChannel = onRequestDeleteChannel,
                     notificationsEnabledFlow = notificationsEnabledFlow,
                     channelSearchQueryFlow = channelSearchQueryFlow,
                     onChannelSelect = onChannelSelect,
@@ -1109,6 +1341,24 @@ fun ChatLayout(
                         channelPendingFilesFlow = channelPendingFilesFlow,
                         editingDraftTextFlow = editingDraftTextFlow,
                         uploadingFileChannelsFlow = uploadingFileChannelsFlow,
+                        channelComposerResetNonceFlow = channelComposerResetNonceFlow,
+                        forwardingMessageFlow = forwardingMessageFlow,
+                        onForwardingMessageChange = onForwardingMessageChange,
+                        lightboxImageUrlFlow = lightboxImageUrlFlow,
+                        onLightboxImageUrlChange = onLightboxImageUrlChange,
+                        showClearConfirmFlow = showClearConfirmFlow,
+                        onShowClearConfirmChange = onShowClearConfirmChange,
+                        isChannelInfoOpenFlow = isChannelInfoOpenFlow,
+                        onChannelInfoOpenChange = onChannelInfoOpenChange,
+                        isGifPanelOpenFlow = isGifPanelOpenFlow,
+                        onGifPanelOpenChange = onGifPanelOpenChange,
+                        isInputEmojiPickerOpenFlow = isInputEmojiPickerOpenFlow,
+                        onInputEmojiPickerOpenChange = onInputEmojiPickerOpenChange,
+                        gifSearchQueryFlow = gifSearchQueryFlow,
+                        gifResultsFlow = gifResultsFlow,
+                        onGifSearchQueryChange = onGifSearchQueryChange,
+                        onGifResultsChange = onGifResultsChange,
+                        onOpenProfilePopover = onOpenProfilePopover,
                         onChannelDraftChange = onChannelDraftChange,
                         onChannelPendingFileChange = onChannelPendingFileChange,
                         onEditingDraftTextChange = onEditingDraftTextChange,
@@ -1117,6 +1367,7 @@ fun ChatLayout(
                         onSaveChannelScrollPosition = onSaveChannelScrollPosition,
                         onRetryLoadMessages = onRetryLoadMessages,
                         onSendMessage = onSendMessage,
+                        onSendDroppedFile = onSendDroppedFile,
                         onReply = onReply,
                         onDelete = onDelete,
                         onCancelReply = onCancelReply,
@@ -1155,6 +1406,8 @@ private fun ChannelSidebarHost(
     channelListState: LazyListState,
     blockedExpanded: Boolean,
     onBlockedExpandedChange: (Boolean) -> Unit,
+    onRequestUnblockChannel: ((JsChatChannel) -> Unit)? = null,
+    onRequestDeleteChannel: ((String) -> Unit)? = null,
     notificationsEnabledFlow: StateFlow<Boolean>,
     channelSearchQueryFlow: StateFlow<String>,
     onChannelSelect: (String) -> Unit,
@@ -1175,6 +1428,8 @@ private fun ChannelSidebarHost(
         channelListState = channelListState,
         blockedExpanded = blockedExpanded,
         onBlockedExpandedChange = onBlockedExpandedChange,
+        onRequestUnblockChannel = onRequestUnblockChannel,
+        onRequestDeleteChannel = onRequestDeleteChannel,
         onChannelSelect = onChannelSelect,
         onNewChatClick = onNewChatClick,
         onOpenVinoDm = onOpenVinoDm,
@@ -1205,6 +1460,8 @@ fun ChannelSidebar(
     channelListState: LazyListState = rememberWdwLazyListState(),
     blockedExpanded: Boolean = false,
     onBlockedExpandedChange: ((Boolean) -> Unit)? = null,
+    onRequestUnblockChannel: ((JsChatChannel) -> Unit)? = null,
+    onRequestDeleteChannel: ((String) -> Unit)? = null,
 ) {
     Card(
         modifier = modifier.padding(if (isCompactScreen) 4.dp else 16.dp),
@@ -1297,40 +1554,42 @@ fun ChannelSidebar(
                     if (onBlockedExpandedChange != null) onBlockedExpandedChange(next)
                     else localBlockedExpanded = next
                 }
-                var unblockTarget by remember { mutableStateOf<JsChatChannel?>(null) }
+                var localUnblockTarget by remember { mutableStateOf<JsChatChannel?>(null) }
 
-                // Unblock confirmation dialog
-                unblockTarget?.let { ch ->
-                    AlertDialog(
-                        onDismissRequest = { unblockTarget = null },
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        title = {
-                            Text(
-                                "Unblock ${ch.name}?",
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        text = {
-                            Text(
-                                "You will be able to see their messages again.",
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                            )
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                moderation.onUnblock(ch.otherUserId)
-                                unblockTarget = null
-                            }) {
-                                Text("Unblock", color = Color(0xFFFF7F33))
+                // Local fallback only when caller didn't hoist UnblockChannelDialogHost
+                if (onRequestUnblockChannel == null) {
+                    localUnblockTarget?.let { ch ->
+                        AlertDialog(
+                            onDismissRequest = { localUnblockTarget = null },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            title = {
+                                Text(
+                                    "Unblock ${ch.name}?",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            text = {
+                                Text(
+                                    "You will be able to see their messages again.",
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    moderation.onUnblock(ch.otherUserId)
+                                    localUnblockTarget = null
+                                }) {
+                                    Text("Unblock", color = Color(0xFFFF7F33))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { localUnblockTarget = null }) {
+                                    Text("Cancel", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                }
                             }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { unblockTarget = null }) {
-                                Text("Cancel", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                            }
-                        }
-                    )
+                        )
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -1383,7 +1642,7 @@ fun ChannelSidebar(
                         }
                         // Pinned Vino entry — always present
                         item(key = "vino_pinned_dm", contentType = "vino_dm") {
-                            val vinoDmSelected = channels
+                            val vinoDmSelected = selectedChannelId != null && channels
                                 .find { it.isDirectMessage && it.otherUserId == "vino-bot" }
                                 ?.id == selectedChannelId
                             Card(
@@ -1480,7 +1739,10 @@ fun ChannelSidebar(
                                 onClick = { onChannelSelect(channel.id) },
                                 onDelete = if (flags.deleteDmConversations) {
                                     { onHideChannel(channel.id) }
-                                } else null
+                                } else null,
+                                onRequestDelete = if (flags.deleteDmConversations && onRequestDeleteChannel != null) {
+                                    { onRequestDeleteChannel(channel.id) }
+                                } else null,
                             )
                         }
                     }
@@ -1522,7 +1784,13 @@ fun ChannelSidebar(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 2.dp)
-                                        .clickable { unblockTarget = channel },
+                                        .clickable {
+                                            if (onRequestUnblockChannel != null) {
+                                                onRequestUnblockChannel(channel)
+                                            } else {
+                                                localUnblockTarget = channel
+                                            }
+                                        },
                                     colors = CardDefaults.cardColors(
                                         containerColor = MaterialTheme.colorScheme.surfaceVariant
                                     ),
@@ -1590,7 +1858,8 @@ fun ChannelItem(
     channel: JsChatChannel,
     isSelected: Boolean,
     onClick: () -> Unit,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    onRequestDelete: (() -> Unit)? = null,
 ) {
     val channelSubtitle = when (channel.id) {
         "wdw-community" -> "Everyone"
@@ -1713,9 +1982,15 @@ fun ChannelItem(
             }
 
             // Delete icon for DM channels
-            if (onDelete != null) {
+            if (onDelete != null || onRequestDelete != null) {
                 IconButton(
-                    onClick = { showDeleteConfirm = true },
+                    onClick = {
+                        if (onRequestDelete != null) {
+                            onRequestDelete()
+                        } else {
+                            showDeleteConfirm = true
+                        }
+                    },
                     modifier = Modifier.size(28.dp)
                 ) {
                     Icon(
@@ -1731,8 +2006,8 @@ fun ChannelItem(
         }
     }
 
-    // Confirmation dialog
-    if (showDeleteConfirm && onDelete != null) {
+    // Confirmation dialog (fallback when caller didn't hoist DeleteChannelDialogHost)
+    if (showDeleteConfirm && onRequestDelete == null && onDelete != null) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = {
@@ -1791,6 +2066,24 @@ fun ChatArea(
     channelPendingFilesFlow: StateFlow<Map<String, org.w3c.files.File>> = MutableStateFlow(emptyMap()),
     editingDraftTextFlow: StateFlow<String> = MutableStateFlow(""),
     uploadingFileChannelsFlow: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
+    channelComposerResetNonceFlow: StateFlow<Long> = MutableStateFlow(0L),
+    forwardingMessageFlow: StateFlow<JsChatMessage?> = MutableStateFlow(null),
+    onForwardingMessageChange: ((JsChatMessage?) -> Unit)? = null,
+    lightboxImageUrlFlow: StateFlow<String?> = MutableStateFlow(null),
+    onLightboxImageUrlChange: ((String?) -> Unit)? = null,
+    showClearConfirmFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onShowClearConfirmChange: ((Boolean) -> Unit)? = null,
+    isChannelInfoOpenFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onChannelInfoOpenChange: ((Boolean) -> Unit)? = null,
+    isGifPanelOpenFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onGifPanelOpenChange: ((Boolean) -> Unit)? = null,
+    isInputEmojiPickerOpenFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    onInputEmojiPickerOpenChange: ((Boolean) -> Unit)? = null,
+    gifSearchQueryFlow: StateFlow<String> = MutableStateFlow(""),
+    gifResultsFlow: StateFlow<List<Triple<String, String, String>>> = MutableStateFlow(emptyList()),
+    onGifSearchQueryChange: ((String) -> Unit)? = null,
+    onGifResultsChange: ((List<Triple<String, String, String>>) -> Unit)? = null,
+    onOpenProfilePopover: ((userId: String, userName: String, userImage: String, isOnline: Boolean) -> Unit)? = null,
     onChannelDraftChange: (String, String) -> Unit = { _, _ -> },
     onChannelPendingFileChange: (String, org.w3c.files.File?) -> Unit = { _, _ -> },
     onEditingDraftTextChange: (String) -> Unit = {},
@@ -1799,6 +2092,7 @@ fun ChatArea(
     onSaveChannelScrollPosition: (String, Int, Int, Boolean) -> Unit = { _, _, _, _ -> },
     onRetryLoadMessages: () -> Unit,
     onSendMessage: (String, org.w3c.files.File?) -> Unit,
+    onSendDroppedFile: (org.w3c.files.File) -> Unit = { onSendMessage("", it) },
     onReply: (JsChatMessage) -> Unit,
     onDelete: (String) -> Unit,
     onCancelReply: () -> Unit,
@@ -1821,16 +2115,62 @@ fun ChatArea(
     isVinoDm: Boolean = false,
 ) {
     var activeReactionMessageId by remember(selectedChannelId) { mutableStateOf<String?>(null) }
-    var isInputEmojiPickerOpen by remember(selectedChannelId) { mutableStateOf(false) }
-    var isGifPanelOpen by remember(selectedChannelId) { mutableStateOf(false) }
-    var forwardingMessage by remember(selectedChannelId) { mutableStateOf<JsChatMessage?>(null) }
-    var lightboxImageUrl by remember(selectedChannelId) { mutableStateOf<String?>(null) }
+    var localInputEmojiPickerOpen by remember(selectedChannelId) { mutableStateOf(false) }
+    var localGifPanelOpen by remember(selectedChannelId) { mutableStateOf(false) }
+    var localForwardingMessage by remember(selectedChannelId) { mutableStateOf<JsChatMessage?>(null) }
+    var localLightboxImageUrl by remember(selectedChannelId) { mutableStateOf<String?>(null) }
+    var localChannelInfoOpen by remember(selectedChannelId) { mutableStateOf(false) }
+    var localShowClearConfirm by remember(selectedChannelId) { mutableStateOf(false) }
     var isDragging by remember(selectedChannelId) { mutableStateOf(false) }
+
+    val hoistedInputEmojiPickerOpen by isInputEmojiPickerOpenFlow.collectAsStateWithLifecycle()
+    val hoistedGifPanelOpen by isGifPanelOpenFlow.collectAsStateWithLifecycle()
+    val hoistedForwardingMessage by forwardingMessageFlow.collectAsStateWithLifecycle()
+    val hoistedLightboxImageUrl by lightboxImageUrlFlow.collectAsStateWithLifecycle()
+    val hoistedChannelInfoOpen by isChannelInfoOpenFlow.collectAsStateWithLifecycle()
+    val hoistedShowClearConfirm by showClearConfirmFlow.collectAsStateWithLifecycle()
+
+    val isInputEmojiPickerOpen = if (onInputEmojiPickerOpenChange != null) hoistedInputEmojiPickerOpen else localInputEmojiPickerOpen
+    val setInputEmojiPickerOpen: (Boolean) -> Unit = { open ->
+        if (onInputEmojiPickerOpenChange != null) onInputEmojiPickerOpenChange(open)
+        else {
+            if (open) localGifPanelOpen = false
+            localInputEmojiPickerOpen = open
+        }
+    }
+    val isGifPanelOpen = if (onGifPanelOpenChange != null) hoistedGifPanelOpen else localGifPanelOpen
+    val setGifPanelOpen: (Boolean) -> Unit = { open ->
+        if (onGifPanelOpenChange != null) onGifPanelOpenChange(open)
+        else {
+            if (open) localInputEmojiPickerOpen = false
+            localGifPanelOpen = open
+        }
+    }
+    val forwardingMessage = if (onForwardingMessageChange != null) hoistedForwardingMessage else localForwardingMessage
+    val setForwardingMessage: (JsChatMessage?) -> Unit = { msg ->
+        if (onForwardingMessageChange != null) onForwardingMessageChange(msg)
+        else localForwardingMessage = msg
+    }
+    val lightboxImageUrl = if (onLightboxImageUrlChange != null) hoistedLightboxImageUrl else localLightboxImageUrl
+    val setLightboxImageUrl: (String?) -> Unit = { url ->
+        if (onLightboxImageUrlChange != null) onLightboxImageUrlChange(url)
+        else localLightboxImageUrl = url
+    }
+    val isChannelInfoOpen = if (onChannelInfoOpenChange != null) hoistedChannelInfoOpen else localChannelInfoOpen
+    val setChannelInfoOpen: (Boolean) -> Unit = { open ->
+        if (onChannelInfoOpenChange != null) onChannelInfoOpenChange(open)
+        else localChannelInfoOpen = open
+    }
+    val showClearConfirm = if (onShowClearConfirmChange != null) hoistedShowClearConfirm else localShowClearConfirm
+    val setShowClearConfirm: (Boolean) -> Unit = { show ->
+        if (onShowClearConfirmChange != null) onShowClearConfirmChange(show)
+        else localShowClearConfirm = show
+    }
 
     val closePickers = {
         activeReactionMessageId = null
-        isInputEmojiPickerOpen = false
-        isGifPanelOpen = false
+        setInputEmojiPickerOpen(false)
+        setGifPanelOpen(false)
     }
 
     if (selectedChannelId == null) {
@@ -1842,9 +2182,9 @@ fun ChatArea(
 
     val channelMembers = LocalChannelMembers.current
 
-    val currentOnSendMessage by rememberUpdatedState(onSendMessage)
+    val currentOnSendDroppedFile by rememberUpdatedState(onSendDroppedFile)
 
-    // Scoped native CMP 1.13 Web Drag & Drop target (replaces global window listeners)
+    // Scoped native CMP 1.13 Web Drag & Drop target (preserves active text draft & staged file)
     val chatDropTarget = remember(selectedChannelId) {
         object : DragAndDropTarget {
             override fun onEntered(event: DragAndDropEvent) {
@@ -1865,7 +2205,7 @@ fun ChatArea(
                 val files = dt.files
                 val file = if (files.length > 0) files.item(0) else null
                 if (file != null) {
-                    currentOnSendMessage("", file)
+                    currentOnSendDroppedFile(file)
                     return true
                 }
                 return false
@@ -1886,7 +2226,6 @@ fun ChatArea(
             modifier = Modifier.fillMaxSize()
         ) {
             val isSearchVisible by isMessageSearchOpenFlow.collectAsStateWithLifecycle()
-            var isChannelInfoOpen by remember(selectedChannelId) { mutableStateOf(false) }
             // Settings dialog state is hoisted to MessagingScreen
 
             // Chat Header
@@ -1904,11 +2243,10 @@ fun ChatArea(
                 },
                 actions = {
                     // Clear chat — only shown in the Vino DM
-                    var showClearConfirm by remember(selectedChannelId) { mutableStateOf(false) }
                     if (isVinoDm) {
                         if (showClearConfirm) {
                             AlertDialog(
-                                onDismissRequest = { showClearConfirm = false },
+                                onDismissRequest = { setShowClearConfirm(false) },
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 title = {
                                     Text(
@@ -1926,13 +2264,13 @@ fun ChatArea(
                                 confirmButton = {
                                     TextButton(onClick = {
                                         onClearVinoChat()
-                                        showClearConfirm = false
+                                        setShowClearConfirm(false)
                                     }) {
                                         Text("Clear", color = Color(0xFFE53935))
                                     }
                                 },
                                 dismissButton = {
-                                    TextButton(onClick = { showClearConfirm = false }) {
+                                    TextButton(onClick = { setShowClearConfirm(false) }) {
                                         Text(
                                             "Cancel",
                                             color = MaterialTheme.colorScheme.onSurface
@@ -1942,7 +2280,7 @@ fun ChatArea(
                                 }
                             )
                         }
-                        IconButton(onClick = { showClearConfirm = true }) {
+                        IconButton(onClick = { setShowClearConfirm(true) }) {
                             Icon(
                                 Icons.Default.Delete,
                                 contentDescription = "Clear Vino chat history",
@@ -1962,8 +2300,9 @@ fun ChatArea(
                         )
                     }
                     IconButton(onClick = {
-                        isChannelInfoOpen = !isChannelInfoOpen
-                        if (isChannelInfoOpen) {
+                        val nextOpen = !isChannelInfoOpen
+                        setChannelInfoOpen(nextOpen)
+                        if (nextOpen) {
                             onRefreshChannelMembers()
                         }
                     }) {
@@ -1989,7 +2328,7 @@ fun ChatArea(
                 ChannelInfoPanel(
                     channelName = channelName,
                     members = channelMembers,
-                    onDismiss = { isChannelInfoOpen = false }
+                    onDismiss = { setChannelInfoOpen(false) }
                 )
             }
 
@@ -2018,8 +2357,9 @@ fun ChatArea(
                 onOpenThread = onOpenThread,
                 onPin = onPin,
                 onUnpin = onUnpin,
-                onForwardMessage = { forwardingMessage = it },
-                onImageClick = { lightboxImageUrl = it },
+                onForwardMessage = { setForwardingMessage(it) },
+                onImageClick = { setLightboxImageUrl(it) },
+                onOpenProfilePopover = onOpenProfilePopover,
             )
 
             // Isolated typing indicator host (typing pulses only recompose this node)
@@ -2038,6 +2378,11 @@ fun ChatArea(
                 channelPendingFilesFlow = channelPendingFilesFlow,
                 editingDraftTextFlow = editingDraftTextFlow,
                 uploadingFileChannelsFlow = uploadingFileChannelsFlow,
+                channelComposerResetNonceFlow = channelComposerResetNonceFlow,
+                gifSearchQueryFlow = gifSearchQueryFlow,
+                gifResultsFlow = gifResultsFlow,
+                onGifSearchQueryChange = onGifSearchQueryChange,
+                onGifResultsChange = onGifResultsChange,
                 onChannelDraftChange = onChannelDraftChange,
                 onChannelPendingFileChange = onChannelPendingFileChange,
                 onEditingDraftTextChange = onEditingDraftTextChange,
@@ -2051,16 +2396,23 @@ fun ChatArea(
                 isEmojiPickerOpen = isInputEmojiPickerOpen,
                 onToggleEmojiPicker = {
                     if (isInputEmojiPickerOpen) {
-                        isInputEmojiPickerOpen = false
+                        setInputEmojiPickerOpen(false)
                     } else {
                         closePickers()
-                        isInputEmojiPickerOpen = true
+                        setInputEmojiPickerOpen(true)
                     }
                 },
                 onClosePickers = closePickers,
                 isGifPanelOpen = isGifPanelOpen,
-                onToggleGifPanel = { isGifPanelOpen = !isGifPanelOpen },
-                onCloseGifPanel = { isGifPanelOpen = false },
+                onToggleGifPanel = {
+                    if (isGifPanelOpen) {
+                        setGifPanelOpen(false)
+                    } else {
+                        closePickers()
+                        setGifPanelOpen(true)
+                    }
+                },
+                onCloseGifPanel = { setGifPanelOpen(false) },
                 onSendGif = onSendGif,
                 isGroupChannel = selectedIsGroup,
             )
@@ -2074,9 +2426,9 @@ fun ChatArea(
                 channels = channels,
                 onForward = { text, channelId ->
                     onForward(text, channelId)
-                    forwardingMessage = null
+                    setForwardingMessage(null)
                 },
-                onDismiss = { forwardingMessage = null }
+                onDismiss = { setForwardingMessage(null) }
             )
         }
 
@@ -2085,7 +2437,7 @@ fun ChatArea(
         if (lbImgUrl != null) {
             ImageLightboxDialog(
                 imageUrl = lbImgUrl,
-                onDismiss = { lightboxImageUrl = null }
+                onDismiss = { setLightboxImageUrl(null) }
             )
         }
 
@@ -2147,6 +2499,7 @@ private fun ChatMessageFeedHost(
     onUnpin: (String) -> Unit,
     onForwardMessage: (JsChatMessage) -> Unit,
     onImageClick: (String) -> Unit,
+    onOpenProfilePopover: ((userId: String, userName: String, userImage: String, isOnline: Boolean) -> Unit)? = null,
 ) {
     val searchQuery by messageSearchQueryFlow.collectAsStateWithLifecycle()
     val messages by messagesFlow.collectAsStateWithLifecycle()
@@ -2160,6 +2513,7 @@ private fun ChatMessageFeedHost(
     }
 
     val latestSaveScroll by rememberUpdatedState(onSaveChannelScrollPosition)
+    val latestSearchQuery by rememberUpdatedState(searchQuery)
 
     key(selectedChannelId) {
         val savedScroll = remember(selectedChannelId) {
@@ -2179,14 +2533,19 @@ private fun ChatMessageFeedHost(
                 }
             }
         }
+        // Only skip initial bottom-jump when returning to a saved scrolled-up position;
+        // if the user was at the bottom (wasAtBottom == true), jump to the newest bottom message.
         var hasDoneInitialScroll by remember(selectedChannelId) {
-            mutableStateOf(savedScroll != null)
+            mutableStateOf(savedScroll != null && !savedScroll.wasAtBottom)
         }
         var lastSeenCount by remember(selectedChannelId) {
             mutableIntStateOf(filteredMessages.size)
         }
         var lastSeenMessageId by remember(selectedChannelId) {
             mutableStateOf(filteredMessages.lastOrNull()?.id)
+        }
+        var wasSearching by remember(selectedChannelId) {
+            mutableStateOf(searchQuery.isNotBlank())
         }
         var unreadCount by remember(selectedChannelId) { mutableIntStateOf(0) }
 
@@ -2200,7 +2559,7 @@ private fun ChatMessageFeedHost(
             }
                 .distinctUntilChanged()
                 .collect { (idx, off, atBottom) ->
-                    if (listState.layoutInfo.totalItemsCount > 0) {
+                    if (latestSearchQuery.isBlank() && listState.layoutInfo.totalItemsCount > 0) {
                         latestSaveScroll(selectedChannelId, idx, off, atBottom)
                     }
                 }
@@ -2208,7 +2567,7 @@ private fun ChatMessageFeedHost(
 
         DisposableEffect(selectedChannelId, listState) {
             onDispose {
-                if (listState.layoutInfo.totalItemsCount > 0) {
+                if (latestSearchQuery.isBlank() && listState.layoutInfo.totalItemsCount > 0) {
                     latestSaveScroll(
                         selectedChannelId,
                         listState.firstVisibleItemIndex,
@@ -2220,7 +2579,21 @@ private fun ChatMessageFeedHost(
         }
 
         val lastMessageId = filteredMessages.lastOrNull()?.id
-        LaunchedEffect(filteredMessages.size, lastMessageId) {
+        LaunchedEffect(filteredMessages.size, lastMessageId, searchQuery) {
+            if (searchQuery.isNotBlank()) {
+                wasSearching = true
+                unreadCount = 0
+                lastSeenCount = filteredMessages.size
+                lastSeenMessageId = lastMessageId
+                return@LaunchedEffect
+            }
+            if (wasSearching) {
+                wasSearching = false
+                unreadCount = 0
+                lastSeenCount = filteredMessages.size
+                lastSeenMessageId = lastMessageId
+                return@LaunchedEffect
+            }
             if (filteredMessages.isEmpty()) {
                 lastSeenCount = 0
                 lastSeenMessageId = null
@@ -2377,6 +2750,7 @@ private fun ChatMessageFeedHost(
                                 onUnpin = { onUnpin(message.id) },
                                 onForward = { onForwardMessage(message) },
                                 onImageClick = onImageClick,
+                                onOpenProfilePopover = onOpenProfilePopover,
                                 currentUserId = currentUserId,
                                 isLastVinoMessage = index == lastVinoBotIndex,
                             )
@@ -2641,6 +3015,11 @@ private fun ChatComposerHost(
     channelPendingFilesFlow: StateFlow<Map<String, org.w3c.files.File>>,
     editingDraftTextFlow: StateFlow<String>,
     uploadingFileChannelsFlow: StateFlow<Set<String>>,
+    channelComposerResetNonceFlow: StateFlow<Long> = MutableStateFlow(0L),
+    gifSearchQueryFlow: StateFlow<String> = MutableStateFlow(""),
+    gifResultsFlow: StateFlow<List<Triple<String, String, String>>> = MutableStateFlow(emptyList()),
+    onGifSearchQueryChange: ((String) -> Unit)? = null,
+    onGifResultsChange: ((List<Triple<String, String, String>>) -> Unit)? = null,
     onChannelDraftChange: (String, String) -> Unit,
     onChannelPendingFileChange: (String, org.w3c.files.File?) -> Unit,
     onEditingDraftTextChange: (String) -> Unit,
@@ -2666,6 +3045,9 @@ private fun ChatComposerHost(
     val channelPendingFiles by channelPendingFilesFlow.collectAsStateWithLifecycle()
     val editingDraftText by editingDraftTextFlow.collectAsStateWithLifecycle()
     val uploadingChannels by uploadingFileChannelsFlow.collectAsStateWithLifecycle()
+    val composerResetNonce by channelComposerResetNonceFlow.collectAsStateWithLifecycle()
+    val gifSearchQuery by gifSearchQueryFlow.collectAsStateWithLifecycle()
+    val gifResults by gifResultsFlow.collectAsStateWithLifecycle()
     val currentReplyingTo = replyingTo
     val currentEditing = editingMessage
     val composerKey = if (currentEditing != null) {
@@ -2699,6 +3081,10 @@ private fun ChatComposerHost(
 
     AnimatedVisibility(visible = isGifPanelOpen) {
         GifSearchPanel(
+            searchQuery = gifSearchQuery,
+            onSearchQueryChange = onGifSearchQueryChange,
+            gifResults = gifResults,
+            onGifResultsChange = onGifResultsChange,
             onGifSelected = { url, title ->
                 onSendGif(url, title)
                 onCloseGifPanel()
@@ -2717,6 +3103,9 @@ private fun ChatComposerHost(
                 onChannelDraftChange(selectedChannelId, next)
             }
         },
+        resetNonce = if (currentEditing != null) 0L else composerResetNonce,
+        rewriteChannelId = selectedChannelId,
+        rewriteThreadParentId = null,
         selectedFile = activeSelectedFile,
         onSelectedFileChange = { file ->
             onChannelPendingFileChange(selectedChannelId, file)
@@ -2755,6 +3144,7 @@ fun MessageBubble(
     onUnpin: () -> Unit = {},
     onForward: () -> Unit = {},
     onImageClick: (String) -> Unit = {},
+    onOpenProfilePopover: ((userId: String, userName: String, userImage: String, isOnline: Boolean) -> Unit)? = null,
     currentUserId: String?,
     isLastVinoMessage: Boolean = false,
     modifier: Modifier = Modifier
@@ -2850,7 +3240,20 @@ fun MessageBubble(
                                 CircleShape
                             ) else Modifier
                         )
-                        .clickable { if (!isVinoBot) showProfilePopover = true }
+                        .clickable {
+                            if (!isVinoBot) {
+                                if (onOpenProfilePopover != null) {
+                                    onOpenProfilePopover(
+                                        message.userId,
+                                        message.userName,
+                                        message.userImage,
+                                        message.userOnline,
+                                    )
+                                } else {
+                                    showProfilePopover = true
+                                }
+                            }
+                        }
                 ) {
                     Box(
                         modifier = Modifier
@@ -2897,8 +3300,8 @@ fun MessageBubble(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Profile popover
-                if (showProfilePopover) {
+                // Profile popover (local fallback only when caller didn't hoist ProfilePopoverHost)
+                if (showProfilePopover && onOpenProfilePopover == null) {
                     val moderation = LocalModeration.current
                     val isModerationLoading by moderation.isModerationLoadingFlow.collectAsStateWithLifecycle()
                     val messagingViewModel: MessagingViewModel = koinInject()
@@ -3312,7 +3715,7 @@ fun MessageBubble(
                                                             .split("_")
                                                             .map { it.toInt(16).toChar() }
                                                             .joinToString("")
-                                                    } catch (_: Exception) {
+                                                    } catch (_: Throwable) {
                                                         type
                                                     }
                                                 } else {
@@ -3980,7 +4383,7 @@ fun VinoCardItem(
 private fun formatVinoCardDate(raw: String): String {
     return try {
         jsFormatCardDate(raw)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         raw
     }
 }
@@ -4021,7 +4424,7 @@ private fun formatMessageTime(
         } else {
             jsFormatLocalTime(isoString)
         }
-    } catch (e: Exception) {
+    } catch (_: Throwable) {
         ""
     }
 }
@@ -4115,7 +4518,7 @@ private fun formatDateLabel(dateStr: String): String {
             val day = parts[2].toIntOrNull() ?: return dateStr
             "${DATE_LABEL_MONTH_NAMES.getOrElse(month) { "" }} $day, ${parts[0]}"
         } else dateStr
-    } catch (e: Exception) {
+    } catch (_: Throwable) {
         dateStr
     }
 }
@@ -4269,6 +4672,9 @@ fun MessageInput(
     composerKey: String = "default",
     draftText: String = "",
     onDraftChange: ((String) -> Unit)? = null,
+    resetNonce: Long = 0L,
+    rewriteChannelId: String? = null,
+    rewriteThreadParentId: String? = null,
     selectedFile: org.w3c.files.File? = null,
     onSelectedFileChange: ((org.w3c.files.File?) -> Unit)? = null,
     isUploadingFile: Boolean = false,
@@ -4291,16 +4697,33 @@ fun MessageInput(
     }
     val pendingEmitted = remember(composerKey) { ArrayDeque<String>() }
     var emitSeq by remember(composerKey) { mutableIntStateOf(0) }
+    var lastHandledResetNonce by remember(composerKey) { mutableStateOf(resetNonce) }
     val latestDraftText by rememberUpdatedState(draftText)
+
+    // Unconditionally clear/reconcile composer when an accepted send increments resetNonce,
+    // even if StateFlow conflated rapid "" -> text -> "" transitions within one frame.
+    LaunchedEffect(composerKey, resetNonce) {
+        if (onDraftChange == null) return@LaunchedEffect
+        if (resetNonce != lastHandledResetNonce) {
+            lastHandledResetNonce = resetNonce
+            pendingEmitted.clear()
+            if (textFieldValue.text != latestDraftText) {
+                textFieldValue = TextFieldValue(
+                    text = latestDraftText,
+                    selection = TextRange(latestDraftText.length)
+                )
+            }
+        }
+    }
 
     // Sync external updates (send clear, AI rewrite, undo rewrite, failure restore) into composer
     // while ignoring lagging echoes from our own rapid keystrokes / mid-string edits.
     LaunchedEffect(composerKey, draftText) {
         if (onDraftChange == null) return@LaunchedEffect
-        val echoIdx = pendingEmitted.indexOf(draftText)
+        val echoIdx = pendingEmitted.lastIndexOf(draftText)
         if (echoIdx >= 0) {
             repeat(echoIdx + 1) { pendingEmitted.removeFirst() }
-            if (textFieldValue.text == draftText && pendingEmitted.lastOrNull() == draftText) {
+            if (textFieldValue.text == draftText) {
                 pendingEmitted.clear()
             }
         } else {
@@ -4316,12 +4739,10 @@ fun MessageInput(
 
     // Clear settled coalesced echoes (e.g. rapid "" -> "a" -> "" within one frame)
     // so a future programmatic draft update to "a" is never mistaken for a stale echo.
-    LaunchedEffect(composerKey, emitSeq) {
+    LaunchedEffect(composerKey, emitSeq, draftText) {
         if (onDraftChange == null || pendingEmitted.isEmpty()) return@LaunchedEffect
         withFrameNanos { }
-        if (textFieldValue.text == latestDraftText &&
-            pendingEmitted.lastOrNull() == latestDraftText
-        ) {
+        if (textFieldValue.text == latestDraftText) {
             pendingEmitted.clear()
         }
     }
@@ -4685,7 +5106,9 @@ fun MessageInput(
 
             // ─── Undo Rewrite Chip (Phase 3 — isolated collection scope) ──────────
             AiRewriteUndoChipHost(
-                isThread = composerKey.startsWith("thread:"),
+                channelId = rewriteChannelId,
+                threadParentId = rewriteThreadParentId,
+                isEditing = isEditing,
                 onRestoreOriginal = { original ->
                     updateComposerValue(
                         TextFieldValue(
@@ -4852,6 +5275,8 @@ fun MessageInput(
                 val showAiButton = textFieldValue.text.length >= 15 && !isEditing
                 AiRewriteButtonHost(
                     visible = showAiButton,
+                    channelId = rewriteChannelId,
+                    threadParentId = rewriteThreadParentId,
                     currentText = textFieldValue.text,
                     onRewriteResult = { result ->
                         if (onDraftChange == null) {
@@ -5214,14 +5639,18 @@ private fun SmartRepliesBarHost(isEditing: Boolean) {
 
 @Composable
 private fun AiRewriteUndoChipHost(
-    isThread: Boolean = false,
+    channelId: String? = null,
+    threadParentId: String? = null,
+    isEditing: Boolean = false,
     onRestoreOriginal: (String) -> Unit,
 ) {
     val ai = LocalAi.current
     val rewriteState by ai.aiRewriteStateFlow.collectAsStateWithLifecycle()
     val doneState = rewriteState as? MessagingViewModel.AiRewriteState.Done
-    val showUndo = doneState != null &&
-        if (isThread) doneState.threadParentId != null else doneState.threadParentId == null
+    val showUndo = !isEditing &&
+        doneState != null &&
+        (channelId == null || doneState.channelId == channelId) &&
+        doneState.threadParentId == threadParentId
     AnimatedVisibility(
         visible = showUndo,
         enter = fadeIn() + expandVertically(),
@@ -5257,11 +5686,17 @@ private fun AiRewriteUndoChipHost(
 @Composable
 private fun AiRewriteButtonHost(
     visible: Boolean,
+    channelId: String? = null,
+    threadParentId: String? = null,
     currentText: String,
     onRewriteResult: (String) -> Unit,
 ) {
     val ai = LocalAi.current
     val rewriteState by ai.aiRewriteStateFlow.collectAsStateWithLifecycle()
+    val loadingState = rewriteState as? MessagingViewModel.AiRewriteState.Loading
+    val isLoadingThisScope = loadingState != null &&
+        (channelId == null || loadingState.channelId == channelId) &&
+        loadingState.threadParentId == threadParentId
     var showDraftMenu by remember { mutableStateOf(false) }
 
     AnimatedVisibility(
@@ -5272,7 +5707,7 @@ private fun AiRewriteButtonHost(
         Box {
             Surface(
                 onClick = { showDraftMenu = true },
-                color = if (rewriteState is MessagingViewModel.AiRewriteState.Loading)
+                color = if (isLoadingThisScope)
                     Color(0xFF9C6ADE).copy(alpha = 0.2f)
                 else Color(0xFF9C6ADE).copy(alpha = 0.1f),
                 shape = RoundedCornerShape(12.dp),
@@ -5287,7 +5722,7 @@ private fun AiRewriteButtonHost(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    if (rewriteState is MessagingViewModel.AiRewriteState.Loading) {
+                    if (isLoadingThisScope) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 1.5.dp,
@@ -5668,7 +6103,7 @@ fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
             val url = attachment.titleLink.ifEmpty { attachment.thumbUrl }
             url.removePrefix("https://").removePrefix("http://").removePrefix("www.")
                 .substringBefore("/").substringBefore("?")
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             ""
         }
     }
@@ -5836,7 +6271,7 @@ fun NewChatDialog(
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
 
-                TextField(
+                WdwOutlinedTextField(
                     value = activeQuery,
                     onValueChange = {
                         updateQuery(it)
@@ -5844,21 +6279,21 @@ fun NewChatDialog(
                     },
                     placeholder = { Text("Search users...", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
                     modifier = Modifier.fillMaxWidth(),
-                    colors = TextFieldDefaults.colors(
+                    colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
+                        focusedBorderColor = WdwOrange,
+                        unfocusedBorderColor = Color.Transparent,
                         focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        cursorColor = WdwOrange,
                     ),
-                    shape = RoundedCornerShape(8.dp),
-                    singleLine = true
+                    lineLimits = TextFieldLineLimits.SingleLine,
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                if (isLoading && searchResults.isEmpty()) {
+                if (isLoading) {
                     ShimmerHost {
                         Column(
                             modifier = Modifier.fillMaxSize(),
@@ -5867,7 +6302,7 @@ fun NewChatDialog(
                             repeat(4) { ChatChannelSkeleton() }
                         }
                     }
-                } else if (errorMessage != null && searchResults.isEmpty()) {
+                } else if (errorMessage != null) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         OfflineOrErrorState(
                             title = "Couldn't load users",
@@ -5968,6 +6403,8 @@ fun ThreadPanel(
     modifier: Modifier = Modifier,
     draftText: String = "",
     onDraftChange: ((String) -> Unit)? = null,
+    selectedChannelId: String? = null,
+    composerResetNonce: Long = 0L,
     selectedFile: org.w3c.files.File? = null,
     onSelectedFileChange: ((org.w3c.files.File?) -> Unit)? = null,
     isUploadingFile: Boolean = false,
@@ -5975,10 +6412,14 @@ fun ThreadPanel(
     onEmojiPickerOpenChange: ((Boolean) -> Unit)? = null,
     isGifPanelOpen: Boolean = false,
     onGifPanelOpenChange: ((Boolean) -> Unit)? = null,
+    gifSearchQuery: String = "",
+    onGifSearchQueryChange: ((String) -> Unit)? = null,
+    gifResults: List<Triple<String, String, String>> = emptyList(),
+    onGifResultsChange: ((List<Triple<String, String, String>>) -> Unit)? = null,
     lightboxUrl: String? = null,
     onLightboxUrlChange: ((String?) -> Unit)? = null,
     getSavedScrollPosition: () -> MessagingViewModel.ScrollPosition? = { null },
-    onSaveScrollPosition: (Int, Int, Boolean) -> Unit = { _, _, _ -> },
+    onSaveScrollPosition: (String, Int, Int, Boolean) -> Unit = { _, _, _, _ -> },
     onRewriteThreadMessage: ((String, String, (String) -> Unit) -> Unit)? = null,
     onUndoThreadRewrite: (() -> String?)? = null,
     composerFieldModifier: Modifier = Modifier,
@@ -5989,11 +6430,19 @@ fun ThreadPanel(
 
     val isThreadEmojiPickerOpen = if (onEmojiPickerOpenChange != null) isEmojiPickerOpen else localEmojiOpen
     val setThreadEmojiPickerOpen: (Boolean) -> Unit = { open ->
-        if (onEmojiPickerOpenChange != null) onEmojiPickerOpenChange(open) else localEmojiOpen = open
+        if (onEmojiPickerOpenChange != null) onEmojiPickerOpenChange(open)
+        else {
+            if (open) localGifOpen = false
+            localEmojiOpen = open
+        }
     }
     val isThreadGifPanelOpen = if (onGifPanelOpenChange != null) isGifPanelOpen else localGifOpen
     val setThreadGifPanelOpen: (Boolean) -> Unit = { open ->
-        if (onGifPanelOpenChange != null) onGifPanelOpenChange(open) else localGifOpen = open
+        if (onGifPanelOpenChange != null) onGifPanelOpenChange(open)
+        else {
+            if (open) localEmojiOpen = false
+            localGifOpen = open
+        }
     }
     val threadLightboxUrl = if (onLightboxUrlChange != null) lightboxUrl else localLightboxUrl
     val setThreadLightboxUrl: (String?) -> Unit = { url ->
@@ -6103,8 +6552,10 @@ fun ThreadPanel(
                     }
                 }
             }
+            // Honor savedThreadScroll.wasAtBottom so returning to a thread where new replies arrived
+            // jumps to the bottom instead of sticking at the older index.
             var hasDoneInitialThreadScroll by remember(parentMessage.id) {
-                mutableStateOf(savedThreadScroll != null)
+                mutableStateOf(savedThreadScroll != null && !savedThreadScroll.wasAtBottom)
             }
             var lastSeenThreadCount by remember(parentMessage.id) {
                 mutableIntStateOf(replies.size)
@@ -6113,7 +6564,8 @@ fun ThreadPanel(
                 mutableStateOf(replies.lastOrNull()?.id)
             }
 
-            LaunchedEffect(repliesListState, parentMessage.id) {
+            val capturedParentId = parentMessage.id
+            LaunchedEffect(repliesListState, capturedParentId) {
                 snapshotFlow {
                     Triple(
                         repliesListState.firstVisibleItemIndex,
@@ -6124,15 +6576,16 @@ fun ThreadPanel(
                     .distinctUntilChanged()
                     .collect { (idx, off, atBottom) ->
                         if (repliesListState.layoutInfo.totalItemsCount > 0) {
-                            latestSaveThreadScroll(idx, off, atBottom)
+                            latestSaveThreadScroll(capturedParentId, idx, off, atBottom)
                         }
                     }
             }
 
-            DisposableEffect(parentMessage.id, repliesListState) {
+            DisposableEffect(capturedParentId, repliesListState) {
                 onDispose {
                     if (repliesListState.layoutInfo.totalItemsCount > 0) {
                         latestSaveThreadScroll(
+                            capturedParentId,
                             repliesListState.firstVisibleItemIndex,
                             repliesListState.firstVisibleItemScrollOffset,
                             isThreadAtBottom,
@@ -6360,6 +6813,10 @@ fun ThreadPanel(
             // Reply input
             AnimatedVisibility(visible = isThreadGifPanelOpen) {
                 GifSearchPanel(
+                    searchQuery = gifSearchQuery,
+                    onSearchQueryChange = onGifSearchQueryChange,
+                    gifResults = gifResults,
+                    onGifResultsChange = onGifResultsChange,
                     onGifSelected = { url, title ->
                         onSendGif(url, title)
                         setThreadGifPanelOpen(false)
@@ -6392,6 +6849,9 @@ fun ThreadPanel(
                         composerKey = "thread:${parentMessage.id}",
                         draftText = draftText,
                         onDraftChange = onDraftChange,
+                        resetNonce = composerResetNonce,
+                        rewriteChannelId = selectedChannelId,
+                        rewriteThreadParentId = parentMessage.id,
                         selectedFile = selectedFile,
                         onSelectedFileChange = onSelectedFileChange,
                         isUploadingFile = isUploadingFile,
@@ -6415,7 +6875,12 @@ fun ThreadPanel(
                         onClosePickers = closePickers,
                         isGifPanelOpen = isThreadGifPanelOpen,
                         onToggleGifPanel = {
-                            setThreadGifPanelOpen(!isThreadGifPanelOpen)
+                            if (isThreadGifPanelOpen) {
+                                setThreadGifPanelOpen(false)
+                            } else {
+                                closePickers()
+                                setThreadGifPanelOpen(true)
+                            }
                         },
                         isGroupChannel = isGroupChannel,
                         composerFieldModifier = composerFieldModifier,
@@ -6432,25 +6897,55 @@ fun ThreadPanel(
 @Composable
 fun GifSearchPanel(
     onGifSelected: (String, String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    searchQuery: String = "",
+    onSearchQueryChange: ((String) -> Unit)? = null,
+    gifResults: List<Triple<String, String, String>> = emptyList(),
+    onGifResultsChange: ((List<Triple<String, String, String>>) -> Unit)? = null,
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var gifResults by remember {
-        mutableStateOf<List<Triple<String, String, String>>>(emptyList())
+    var localSearchQuery by rememberSaveable { mutableStateOf(searchQuery) }
+    var localGifResults by remember {
+        mutableStateOf<List<Triple<String, String, String>>>(gifResults)
     }
+    val activeSearchQuery = if (onSearchQueryChange != null) searchQuery else localSearchQuery
+    val activeGifResults = if (onGifResultsChange != null) gifResults else localGifResults
+    fun updateSearchQuery(next: String) {
+        if (onSearchQueryChange != null) onSearchQueryChange(next) else localSearchQuery = next
+    }
+    fun updateGifResults(next: List<Triple<String, String, String>>) {
+        if (onGifResultsChange != null) onGifResultsChange(next) else localGifResults = next
+    }
+
     var isLoading by remember { mutableStateOf(false) }
     var requestGen by remember { mutableIntStateOf(0) }
+    var lastCompletedQuery by remember {
+        mutableStateOf(
+            if (activeGifResults.isNotEmpty()) activeSearchQuery.trim() else ""
+        )
+    }
+    val latestSearchQuery by rememberUpdatedState(activeSearchQuery)
+    val latestUpdateGifResults by rememberUpdatedState<(List<Triple<String, String, String>>) -> Unit> {
+        updateGifResults(it)
+    }
+    val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+    val reconnectEpoch by NetworkMonitor.reconnectEpoch.collectAsStateWithLifecycle()
 
-    LaunchedEffect(searchQuery) {
-        val trimmed = searchQuery.trim()
+    LaunchedEffect(activeSearchQuery, reconnectEpoch) {
+        val trimmed = activeSearchQuery.trim()
         val gen = ++requestGen
         if (trimmed.length < 2) {
-            gifResults = emptyList()
+            latestUpdateGifResults(emptyList())
+            lastCompletedQuery = ""
+            isLoading = false
+            return@LaunchedEffect
+        }
+        // Preserve already-loaded hoisted results across 840dp resizes / tab switches
+        if (trimmed == lastCompletedQuery && activeGifResults.isNotEmpty()) {
             isLoading = false
             return@LaunchedEffect
         }
         if (!NetworkMonitor.isOnline.value) {
-            gifResults = emptyList()
+            latestUpdateGifResults(emptyList())
             isLoading = false
             return@LaunchedEffect
         }
@@ -6459,8 +6954,9 @@ fun GifSearchPanel(
         if (gen != requestGen) return@LaunchedEffect
         val requestedQuery = trimmed
         searchGiphy(requestedQuery) { results ->
-            if (gen == requestGen && searchQuery.trim() == requestedQuery) {
-                gifResults = results
+            if (gen == requestGen && latestSearchQuery.trim() == requestedQuery) {
+                latestUpdateGifResults(results)
+                lastCompletedQuery = requestedQuery
                 isLoading = false
             }
         }
@@ -6497,25 +6993,27 @@ fun GifSearchPanel(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            TextField(
-                value = searchQuery,
+            WdwOutlinedTextField(
+                value = activeSearchQuery,
                 onValueChange = { query ->
-                    searchQuery = query
+                    updateSearchQuery(query)
                 },
                 placeholder = { Text("Search GIFs...", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)) },
                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                     cursorColor = Color(0xFFFF7F33),
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent
+                    focusedBorderColor = WdwOrange,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
                 ),
-                shape = RoundedCornerShape(8.dp),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
+            val trimmedQuery = activeSearchQuery.trim()
             if (isLoading) {
                 Box(
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -6526,7 +7024,18 @@ fun GifSearchPanel(
                         modifier = Modifier.size(24.dp)
                     )
                 }
-            } else if (gifResults.isEmpty() && searchQuery.length >= 2) {
+            } else if (!isOnline && trimmedQuery.length >= 2 && activeGifResults.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "You're offline. Reconnect to search GIFs.",
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        fontSize = 13.sp
+                    )
+                }
+            } else if (activeGifResults.isEmpty() && trimmedQuery.length >= 2) {
                 Box(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentAlignment = Alignment.Center
@@ -6541,9 +7050,9 @@ fun GifSearchPanel(
                 ) {
                     val cols = 3
                     items(
-                        count = (gifResults.size + cols - 1) / cols,
+                        count = (activeGifResults.size + cols - 1) / cols,
                         key = { rowIndex ->
-                            "gif_row_${rowIndex}_${gifResults.getOrNull(rowIndex * cols)?.first.orEmpty()}"
+                            "gif_row_${rowIndex}_${activeGifResults.getOrNull(rowIndex * cols)?.first.orEmpty()}"
                         },
                         contentType = { "gif_row" }
                     ) { rowIndex ->
@@ -6553,7 +7062,7 @@ fun GifSearchPanel(
                         ) {
                             for (col in 0 until cols) {
                                 val idx = rowIndex * cols + col
-                                if (idx < gifResults.size) {
+                                if (idx < activeGifResults.size) {
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
@@ -6561,18 +7070,18 @@ fun GifSearchPanel(
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                                             .clickable {
-                                                val (_, fullUrl, title) = gifResults[idx]
+                                                val (_, fullUrl, title) = activeGifResults[idx]
                                                 onGifSelected(fullUrl, title)
                                             }
                                     ) {
                                         val ctx = LocalPlatformContext.current
-                                        val gifThumbUrl = gifResults[idx].first
+                                        val gifThumbUrl = activeGifResults[idx].first
                                         val req = remember(gifThumbUrl, ctx) {
                                             wdwImageRequest(ctx, gifThumbUrl, 240, 240, Scale.FILL, "gifGrid240")
                                         }
                                         AsyncImage(
                                             model = req,
-                                            contentDescription = gifResults[idx].third,
+                                            contentDescription = activeGifResults[idx].third,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop
                                         )
@@ -6589,7 +7098,17 @@ fun GifSearchPanel(
     }
 }
 
-@JsFun("(query, callback) => { window.wdwFirebaseBridge.searchTenorGifs(query, callback); }")
+@JsFun("""(query, callback) => {
+    try {
+        if (window.wdwFirebaseBridge && typeof window.wdwFirebaseBridge.searchTenorGifs === 'function') {
+            window.wdwFirebaseBridge.searchTenorGifs(query, callback);
+        } else {
+            callback([]);
+        }
+    } catch (_) {
+        try { callback([]); } catch (__) {}
+    }
+}""")
 private external fun searchGiphyJs(query: String, callback: (JsArray<JsArray<JsString>>) -> Unit)
 
 private fun searchGiphy(query: String, onResults: (List<Triple<String, String, String>>) -> Unit) {
@@ -6626,6 +7145,8 @@ fun UserProfilePopover(
     isSelf: Boolean = false,
     isBlocked: Boolean = false,
     isModerationLoading: Boolean = false,
+    showConfirmBlock: Boolean = false,
+    onShowConfirmBlockChange: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onBlock: () -> Unit = {},
     onUnblock: () -> Unit = {},
@@ -6640,11 +7161,15 @@ fun UserProfilePopover(
     }
     val profileImage = member?.profilePictureUrl?.takeIf { it.isNotEmpty() } ?: userImage
 
-    var showConfirmBlock by remember { mutableStateOf(false) }
+    var localShowConfirmBlock by remember { mutableStateOf(showConfirmBlock) }
+    val activeShowConfirmBlock = if (onShowConfirmBlockChange != null) showConfirmBlock else localShowConfirmBlock
+    fun setConfirmBlock(next: Boolean) {
+        if (onShowConfirmBlockChange != null) onShowConfirmBlockChange(next) else localShowConfirmBlock = next
+    }
 
     // Block confirmation dialog
-    if (showConfirmBlock) {
-        Dialog(onDismissRequest = { showConfirmBlock = false }) {
+    if (activeShowConfirmBlock) {
+        Dialog(onDismissRequest = { setConfirmBlock(false) }) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(12.dp),
@@ -6674,7 +7199,7 @@ fun UserProfilePopover(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.clickable { showConfirmBlock = false }
+                            modifier = Modifier.clickable { setConfirmBlock(false) }
                         ) {
                             Text(
                                 "Cancel",
@@ -6688,7 +7213,7 @@ fun UserProfilePopover(
                             color = if (isBlocked) Color(0xFF4ea4e8) else Color(0xFFe54545),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.clickable {
-                                showConfirmBlock = false
+                                setConfirmBlock(false)
                                 if (isBlocked) onUnblock() else onBlock()
                                 onDismiss()
                             }
@@ -6896,7 +7421,7 @@ fun UserProfilePopover(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f).clickable(
                                 enabled = !isModerationLoading
-                            ) { showConfirmBlock = true }
+                            ) { setConfirmBlock(true) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth(),
@@ -6985,6 +7510,7 @@ fun UserProfilePopover(
 fun ReportUserDialog(
     userName: String,
     isLoading: Boolean = false,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onSubmit: (reason: String?, category: String) -> Unit,
     selectedCategory: String = "OTHER",
@@ -7005,7 +7531,7 @@ fun ReportUserDialog(
         if (onReasonChange != null) onReasonChange(next) else localReason = next
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(onDismissRequest = { if (!isLoading) onDismiss() }) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
@@ -7036,7 +7562,7 @@ fun ReportUserDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp)
-                            .clickable { setCategory(cat) }
+                            .clickable(enabled = !isLoading) { setCategory(cat) }
                             .then(
                                 if (isSelected) Modifier.border(
                                     1.dp,
@@ -7069,23 +7595,34 @@ fun ReportUserDialog(
                 WdwOutlinedTextField(
                     value = activeReason,
                     onValueChange = { setReason(it) },
+                    enabled = !isLoading,
                     placeholder = {
                         Text(
-                            "Describe the issue...", color = Color
-                                .White.copy(alpha = 0.3f), fontSize = 13.sp
+                            "Describe the issue...",
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                            fontSize = 13.sp
                         )
                     },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
                         focusedBorderColor = WdwOrange,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                         cursorColor = Color(0xFFFF7F33)
                     ),
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                    textStyle = TextStyle(fontSize = 13.sp),
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                 )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = errorMessage,
+                        color = Color(0xFFEF5350),
+                        fontSize = 12.sp,
+                    )
+                }
 
                 Spacer(Modifier.height(16.dp))
                 Row(
@@ -7095,11 +7632,13 @@ fun ReportUserDialog(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.clickable { onDismiss() }
+                        modifier = Modifier.clickable(enabled = !isLoading) { onDismiss() }
                     ) {
                         Text(
                             "Cancel",
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurface.copy(
+                                alpha = if (isLoading) 0.4f else 1f
+                            ),
                             fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )

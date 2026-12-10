@@ -249,7 +249,7 @@ object CalendarUtils {
     private fun urlEncode(s: String): String {
         return try {
             jsEncodeURIComponent(s.toJsString()).toString()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             s.replace("%", "%25")
                 .replace("+", "%2B")
                 .replace("?", "%3F")

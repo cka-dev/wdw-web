@@ -33,9 +33,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.flow.distinctUntilChanged
-import net.winedownwednesday.web.NON_DIGIT_REGEX
 import net.winedownwednesday.web.NanpInputTransformation
 import net.winedownwednesday.web.NanpOutputTransformation
+import net.winedownwednesday.web.sanitizeNanpDigits
 import net.winedownwednesday.web.ui.icons.WdwIcons
 
 /**
@@ -56,8 +56,8 @@ internal fun SyncExternalTextFieldState(
     val pendingEmitted = remember(state) { ArrayDeque<String>() }
     var pendingVersion by remember(state) { mutableIntStateOf(0) }
 
-    LaunchedEffect(normalizedExternal) {
-        val echoIdx = pendingEmitted.indexOf(normalizedExternal)
+    LaunchedEffect(state, normalizedExternal) {
+        val echoIdx = pendingEmitted.lastIndexOf(normalizedExternal)
         if (echoIdx >= 0) {
             repeat(echoIdx + 1) { pendingEmitted.removeFirst() }
         } else {
@@ -84,20 +84,30 @@ internal fun SyncExternalTextFieldState(
             }
     }
 
-    // Clear stale coalesced entries once a frame settles back at normalizedExternal
-    // (e.g. rapid "" -> "a" -> "" where StateFlow conflates "a") so a future
-    // programmatic set to "a" is never misclassified as a lagging echo.
-    LaunchedEffect(pendingVersion, normalizedExternal) {
-        if (pendingEmitted.isNotEmpty() &&
-            state.text.toString() == normalizedExternal &&
-            pendingEmitted.lastOrNull() == normalizedExternal
+    // Reconcile once frames settle without a matching external echo:
+    //  1) Clear stale coalesced entries when state returns to normalizedExternal
+    //     (e.g. rapid "" -> "a" -> "" conflated by StateFlow) so a later
+    //     programmatic set to "a" is never misclassified as a lagging echo.
+    //  2) Snap state back to latestExternal when caller rejected/clamped an edit
+    //     (e.g. numeric range guard) or external StateFlow reset back to its
+    //     pre-edit value before Compose observed the intermediate emit.
+    LaunchedEffect(state, pendingVersion, normalizedExternal) {
+        if (pendingEmitted.isEmpty()) return@LaunchedEffect
+        withFrameNanos { }
+        if (state.text.toString() == latestExternal &&
+            pendingEmitted.lastOrNull() == latestExternal
         ) {
-            withFrameNanos { }
-            if (state.text.toString() == latestExternal &&
-                pendingEmitted.lastOrNull() == latestExternal
-            ) {
-                pendingEmitted.clear()
-            }
+            pendingEmitted.clear()
+            return@LaunchedEffect
+        }
+        withFrameNanos { }
+        if (pendingEmitted.isNotEmpty() && state.text.toString() != latestExternal) {
+            pendingEmitted.clear()
+            state.setTextAndPlaceCursorAtEnd(latestExternal)
+        } else if (state.text.toString() == latestExternal &&
+            pendingEmitted.lastOrNull() == latestExternal
+        ) {
+            pendingEmitted.clear()
         }
     }
 }
@@ -177,7 +187,7 @@ fun WdwPhoneOutlinedTextField(
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
     val sanitizedInitial = remember {
-        phone.replace(NON_DIGIT_REGEX, "").take(10)
+        sanitizeNanpDigits(phone)
     }
     val state = rememberTextFieldState(initialText = sanitizedInitial)
 
@@ -185,7 +195,7 @@ fun WdwPhoneOutlinedTextField(
         state = state,
         externalValue = phone,
         onValueChange = onPhoneChange,
-        normalizeExternal = { it.replace(NON_DIGIT_REGEX, "").take(10) },
+        normalizeExternal = ::sanitizeNanpDigits,
     )
 
     OutlinedTextField(

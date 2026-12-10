@@ -48,6 +48,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +67,6 @@ import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import io.github.vinceglb.filekit.readBytes
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
@@ -100,9 +100,10 @@ fun ProfilePage(
     val profileFetchFailed by viewModel.profileFetchFailed.collectAsStateWithLifecycle()
     val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
     val isProfileSaving by viewModel.isSavingProfile.collectAsStateWithLifecycle()
+    val isSendingVerification by viewModel.isSendingVerificationEmail.collectAsStateWithLifecycle()
+    val isInitialLoadComplete by viewModel.initialLoadComplete.collectAsStateWithLifecycle()
     val editDraft by viewModel.profileEditDraft.collectAsStateWithLifecycle()
     val isOnboardingInProgress by viewModel.isOnboardingInProgress.collectAsStateWithLifecycle()
-    val onboardingDraft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
 
     // Keep OnboardingWizard mounted throughout save/failure/reconnect until
@@ -113,21 +114,20 @@ fun ProfilePage(
     )
     val editMode = shouldShowWizard || editDraft.isEditing
 
-    // When onboarding enforcement is off and a new user lands on Profile,
-    // auto-open the flat edit form once (won't re-open if user clicks Skip).
-    LaunchedEffect(isNewUser, flags.onboardingEnforcement) {
-        if (isNewUser && !flags.onboardingEnforcement) {
+    // Wait for initialLoadComplete (feature flags hydrated) before auto-opening
+    // flat edit mode so onboardingEnforcement=true never races with default false (P3-AUTH-03).
+    LaunchedEffect(isInitialLoadComplete, isNewUser, flags.onboardingEnforcement) {
+        if (isInitialLoadComplete && isNewUser && !flags.onboardingEnforcement) {
             viewModel.maybeAutoBeginNewUserEdit(userProfile)
         }
     }
 
-    // Drive post-onboarding redirect from state instead of an unmanaged
-    // rememberCoroutineScope timer (AUTH-03, AUTH-18).
-    LaunchedEffect(onboardingDraft.currentStep) {
-        if (onboardingDraft.currentStep == OnboardingStep.COMPLETE.name) {
-            delay(1500)
-            viewModel.finishOnboarding()
-            onNavigateHome()
+    // Consume one-shot post-onboarding redirect driven by viewModelScope so
+    // leaving ProfilePage mid-save or during COMPLETE still completes finishOnboarding() (P3-AUTH-04).
+    val latestOnNavigateHome by rememberUpdatedState(onNavigateHome)
+    LaunchedEffect(viewModel) {
+        viewModel.onboardingRedirectHome.collect {
+            latestOnNavigateHome()
         }
     }
 
@@ -218,8 +218,9 @@ fun ProfilePage(
                                                 }
                                             }
                                         },
-                                        onEmailVerification = {
+                                        onEmailVerification = { onSendResult ->
                                             viewModel.sendVerificationEmail(userEmail) { success ->
+                                                onSendResult(success)
                                                 if (success) {
                                                     showToast("Verification email sent. Please check your inbox.")
                                                 } else {
@@ -238,13 +239,18 @@ fun ProfilePage(
                                         draft = editDraft,
                                         editMode = editMode,
                                         isSaving = isProfileSaving,
+                                        isSendingVerification = isSendingVerification,
                                         onUpdateDraft = viewModel::updateProfileEditDraft,
                                         onDecodeImage = viewModel::launchProfileImageDecode,
                                         onSave = { updatedProfile ->
+                                            val startEpoch = viewModel.sessionEpochFlow.value
                                             viewModel.saveProfile(
                                                 updatedProfile,
                                                 skipOptimisticUpdate = true,
                                             ) { success ->
+                                                if (viewModel.sessionEpochFlow.value != startEpoch) {
+                                                    return@saveProfile
+                                                }
                                                 if (success) {
                                                     viewModel.discardProfileEdit()
                                                     showToast("Profile saved!")
@@ -282,7 +288,9 @@ fun ProfilePage(
                                 }
                             } else {
                                 val currentProfile = userProfile
-                                if (currentProfile != null) {
+                                if (currentProfile != null &&
+                                    (!isProfileLoading || currentProfile.isOnboardingComplete)
+                                ) {
                                     ProfileReadSection(
                                         profile = currentProfile,
                                         editMode = editMode,
@@ -321,7 +329,9 @@ fun ProfilePage(
 
                         if (!editMode) {
                             item(key = "profile_actions") {
-                                val canEditProfile = userProfile != null ||
+                                val canEditProfile =
+                                    (userProfile != null &&
+                                        (!isProfileLoading || userProfile?.isOnboardingComplete == true)) ||
                                     (isNewUser && !isProfileLoading && !profileFetchFailed)
                                 Row(
                                     modifier = Modifier
@@ -555,7 +565,8 @@ fun ProfileEditSection(
     onCancel: () -> Unit,
     onEmailVerification: () -> Unit,
     isNewUser: Boolean,
-    userEmail: String
+    userEmail: String,
+    isSendingVerification: Boolean = false,
 ) {
     val flags = LocalFeatureFlags.current
     val enforced = flags.onboardingEnforcement
@@ -637,6 +648,7 @@ fun ProfileEditSection(
                     onUpdateDraft { it.copy(bitmapToCrop = bmp) }
                 },
                 onDecodeImage = onDecodeImage,
+                enabled = !isSaving,
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -783,11 +795,12 @@ fun ProfileEditSection(
                         onClick = {
                             onEmailVerification()
                         },
+                        enabled = !isSendingVerification && !isSaving,
                         colors = ButtonDefaults.buttonColors(
                             contentColor = Color.White
                         )
                     ) {
-                        Text("Verify your email")
+                        Text(if (isSendingVerification) "Sending..." else "Verify your email")
                     }
                 }
             }
@@ -998,10 +1011,16 @@ fun ProfilePictureSection(
     externalBitmapToCrop: Bitmap? = null,
     onExternalBitmapToCropChange: ((Bitmap?) -> Unit)? = null,
     onDecodeImage: ((suspend () -> Bitmap, (Bitmap) -> Unit, (String) -> Unit) -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     val coroutineScope = rememberCoroutineScope()
     var showActionSheet by rememberSaveable { mutableStateOf(false) }
     var showFullScreenViewer by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            showActionSheet = false
+        }
+    }
     var localBitmapToCrop by remember { mutableStateOf<Bitmap?>(null) }
     val bitmapToCrop = if (onExternalBitmapToCropChange != null) {
         externalBitmapToCrop
@@ -1100,6 +1119,7 @@ fun ProfilePictureSection(
                         launcher.launch()
                     }
                 },
+                enabled = enabled,
                 modifier = Modifier.fillMaxSize(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color.Black.copy(alpha = 0.4f),

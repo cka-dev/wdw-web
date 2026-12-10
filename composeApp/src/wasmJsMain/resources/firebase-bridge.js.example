@@ -134,7 +134,9 @@ window.wdwFirebaseBridge = {
     },
 
     isAppCheckSettled: function() {
-        return this.appCheckSettled === true;
+        if (this.appCheckSettled === true) return true;
+        return this._appCheckLastFailAt > 0 &&
+            (Date.now() - this._appCheckLastFailAt) < 15000;
     },
 
     /**
@@ -190,13 +192,13 @@ window.wdwFirebaseBridge = {
                 return null;
             } finally {
                 if (!initialized) {
-                    // Always clear cached promise on failure so App Check can retry later
+                    // Always clear cached promise on failure so App Check can retry after cooldown
                     this._appCheckInitPromise = null;
+                    this.appCheckSettled = false;
                     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                         this._appCheckLastFailAt = 0;
                     } else {
                         this._appCheckLastFailAt = Date.now();
-                        this.appCheckSettled = true;
                     }
                 } else {
                     this._appCheckLastFailAt = 0;
@@ -209,7 +211,7 @@ window.wdwFirebaseBridge = {
     },
 
     whenAppCheckSettled: function(maxWaitMs = 1500) {
-        if (this.appCheckSettled === true || this._lastAppCheckToken) {
+        if (this.isAppCheckSettled() || this._lastAppCheckToken) {
             return Promise.resolve(true);
         }
         const settlePromise = this._ensureAppCheck().catch(() => null);
@@ -380,11 +382,6 @@ window.wdwFirebaseBridge = {
         return await this.modularSignInWithCustomToken(this.auth, token);
     },
 
-    persistSession: async function() {
-        if (!this.setPersistenceFunc) throw new Error("Auth not initialized");
-        return await this.setPersistenceFunc(this.auth, this.browserLocalPersistence);
-    },
-
     /**
      * Fast local check for whether this browser may hold a persisted Firebase Auth
      * session. Allows brand-new anonymous visits to skip downloading firebase-app.js
@@ -496,6 +493,10 @@ window.wdwFirebaseBridge = {
     },
 
     requestNotificationPermission: async function() {
+        if (typeof Notification === 'undefined' ||
+            typeof Notification.requestPermission !== 'function') {
+            return 'denied';
+        }
         return await Notification.requestPermission();
     },
 

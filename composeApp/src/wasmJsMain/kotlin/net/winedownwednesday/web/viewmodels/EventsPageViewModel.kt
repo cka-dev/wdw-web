@@ -24,6 +24,7 @@ import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.AiBridgeExt
 import net.winedownwednesday.web.FirebaseBridge
+import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.network.ApiResult
@@ -51,6 +52,7 @@ class EventsPageViewModel(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     val lastError: StateFlow<String?> = repository.lastError
+    val hasCompletedNetworkRefresh: StateFlow<Boolean> = repository.hasCompletedNetworkRefresh
 
     private val _pastEventsByYear = MutableStateFlow<Map<Int, List<Event>>>(emptyMap())
     val pastEventsByYear = _pastEventsByYear.asStateFlow()
@@ -106,6 +108,8 @@ class EventsPageViewModel(
     private var nextToastId: Long = 0L
     private var userSessionEpoch: Long = 0L
     private var fetchEventRecsJob: Job? = null
+    private var addRsvpJob: Job? = null
+    private val cancelRsvpJobs = mutableMapOf<Long, Job>()
 
     fun openGallery(index: Int) {
         _galleryPageIndex.value = index.coerceAtLeast(0)
@@ -189,7 +193,7 @@ class EventsPageViewModel(
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) { }
+                } catch (_: Throwable) { }
             }
         }
     }
@@ -244,12 +248,19 @@ class EventsPageViewModel(
     }
 
     fun addRsvpToEvent(rsvp: RSVPRequest, onResult: (ApiResult<Unit>) -> Unit) {
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        addRsvpJob?.cancel()
+        addRsvpJob = viewModelScope.launch {
             try {
                 val result = repository.addRsvpToEvent(rsvp)
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 onResult(result)
-            } catch (_: Exception) {
-                onResult(ApiResult.Error("Unable to submit RSVP. Please try again."))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (epoch == userSessionEpoch) {
+                    onResult(ApiResult.Error("Unable to submit RSVP. Please try again."))
+                }
             }
         }
     }
@@ -259,14 +270,26 @@ class EventsPageViewModel(
         email: String,
         onResult: (Boolean) -> Unit
     ) {
-        viewModelScope.launch {
+        val epoch = userSessionEpoch
+        cancelRsvpJobs[eventId]?.cancel()
+        val job = viewModelScope.launch {
             try {
                 val success = repository.cancelRsvp(eventId, email)
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 onResult(success)
-            } catch (_: Exception) {
-                onResult(false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (epoch == userSessionEpoch) {
+                    onResult(false)
+                }
+            } finally {
+                if (epoch == userSessionEpoch) {
+                    cancelRsvpJobs.remove(eventId)
+                }
             }
         }
+        cancelRsvpJobs[eventId] = job
     }
     // ─── Vino Event Suggestions ───────────────────────────────────────────────
 
@@ -291,6 +314,8 @@ class EventsPageViewModel(
                     .await<JsString?>()?.toString()
                     ?: return@launch
                 if (!isActive || epoch != userSessionEpoch) return@launch
+                if (!awaitAiBridgeReady()) return@launch
+                if (!isActive || epoch != userSessionEpoch) return@launch
                 val url = CloudFunctionUrls.RECOMMEND_EVENTS
                 val raw = AiBridgeExt
                     .callAuthenticatedApi(url, "{}", idToken)
@@ -304,7 +329,7 @@ class EventsPageViewModel(
                     JsonInstanceProvider.json.decodeFromString(suggestionsJson)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 // Silent fail
             } finally {
                 if (epoch == userSessionEpoch) {
@@ -321,6 +346,10 @@ class EventsPageViewModel(
 
     fun clearUserState() {
         userSessionEpoch++
+        addRsvpJob?.cancel()
+        addRsvpJob = null
+        cancelRsvpJobs.values.forEach { it.cancel() }
+        cancelRsvpJobs.clear()
         fetchEventRecsJob?.cancel()
         fetchEventRecsJob = null
         _vinoEventSuggestions.value = emptyList()
@@ -384,7 +413,7 @@ internal fun loadRsvpFormDraft(key: String): RsvpFormDraft? {
     if (raw.isBlank()) return null
     return try {
         JsonInstanceProvider.json.decodeFromString<RsvpFormDraft>(raw)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         null
     }
 }
@@ -392,7 +421,7 @@ internal fun loadRsvpFormDraft(key: String): RsvpFormDraft? {
 internal fun saveRsvpFormDraft(key: String, draft: RsvpFormDraft) {
     try {
         DraftStorage.saveString(key, JsonInstanceProvider.json.encodeToString(draft))
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         // Ignore serialization or storage errors
     }
 }

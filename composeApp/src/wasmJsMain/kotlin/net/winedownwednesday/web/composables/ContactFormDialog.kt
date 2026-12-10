@@ -69,20 +69,25 @@ function doContactPost(url, body, onSuccess, onError) {
     window.__wdwContactControllers = window.__wdwContactControllers || {};
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (controller) window.__wdwContactControllers[id] = controller;
-    fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: body,
-        signal: controller ? controller.signal : undefined
-    }).then(function(r) {
+    try {
+        fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: body,
+            signal: controller ? controller.signal : undefined
+        }).then(function(r) {
+            delete window.__wdwContactControllers[id];
+            if (!r.ok) { onError('HTTP ' + r.status); return; }
+            onSuccess();
+        }).catch(function(e) {
+            delete window.__wdwContactControllers[id];
+            if (e && e.name === 'AbortError') return;
+            onError((e && e.message) ? String(e.message) : 'Network error');
+        });
+    } catch (e) {
         delete window.__wdwContactControllers[id];
-        if (!r.ok) { onError('HTTP ' + r.status); return; }
-        onSuccess();
-    }).catch(function(e) {
-        delete window.__wdwContactControllers[id];
-        if (e && e.name === 'AbortError') return;
-        onError((e && e.message) ? e.message : 'Network error');
-    });
+        onError((e && e.message) ? String(e.message) : 'Network error');
+    }
     return id;
 }
 """)
@@ -133,7 +138,7 @@ private fun loadContactFormDraft(): ContactFormDraft? {
     val raw = DraftStorage.loadString(CONTACT_FORM_DRAFT_KEY) ?: return null
     return try {
         contactDraftJson.decodeFromString(ContactFormDraft.serializer(), raw)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         DraftStorage.remove(CONTACT_FORM_DRAFT_KEY)
         null
     }
@@ -150,7 +155,7 @@ private fun saveContactFormDraft(name: String, email: String, message: String) {
             ContactFormDraft(name = name, email = email, message = message),
         )
         DraftStorage.saveString(CONTACT_FORM_DRAFT_KEY, encoded)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         // Ignore storage/serialization errors so typing is never interrupted
     }
 }
@@ -203,7 +208,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                 hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
                 submitErr = "Failed to send. Please try again."
             } finally {
@@ -268,6 +273,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                         label = "Name",
                         value = name,
                         error = nameErr,
+                        enabled = !loading,
                         onValueChange = {
                             name = it
                             nameErr = ""
@@ -279,6 +285,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                         label = "Your email",
                         value = email,
                         error = emailErr,
+                        enabled = !loading,
                         onValueChange = {
                             email = it
                             emailErr = ""
@@ -290,6 +297,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                         label = "Message",
                         value = message,
                         error = msgErr,
+                        enabled = !loading,
                         onValueChange = {
                             message = it
                             msgErr = ""
@@ -312,7 +320,10 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TextButton(
-                            onClick = onDismiss,
+                            onClick = {
+                                DraftStorage.remove(CONTACT_FORM_DRAFT_KEY)
+                                onDismiss()
+                            },
                             enabled = !loading
                         ) { Text("Cancel", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
                         Spacer(Modifier.width(8.dp))
@@ -350,6 +361,7 @@ private fun ContactField(
     value: String,
     error: String,
     onValueChange: (String) -> Unit,
+    enabled: Boolean = true,
     minLines: Int = 1,
 ) {
     val state = rememberTextFieldState(initialText = value)
@@ -362,6 +374,7 @@ private fun ContactField(
     Column {
         OutlinedTextField(
             state = state,
+            enabled = enabled,
             label = { Text(label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), fontSize = 12.sp) },
             isError = error.isNotEmpty(),
             lineLimits = if (minLines > 1) {

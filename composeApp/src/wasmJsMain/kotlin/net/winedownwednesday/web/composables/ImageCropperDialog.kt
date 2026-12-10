@@ -7,12 +7,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -27,6 +31,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,9 +43,11 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.CancellationException
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.Image
@@ -64,7 +71,9 @@ fun ImageCropperDialog(
     onDismiss: () -> Unit
 ) {
     val density = LocalDensity.current
-    val cropViewSizePx = with(density) { CROP_VIEW_SIZE.dp.toPx() }
+    val fallbackCropViewSizePx = with(density) { CROP_VIEW_SIZE.dp.toPx() }
+    var measuredCropSizePx by remember { mutableFloatStateOf(0f) }
+    val cropViewSizePx = if (measuredCropSizePx > 0f) measuredCropSizePx else fallbackCropViewSizePx
     val srcWidth = sourceBitmap.width.coerceAtLeast(1).toFloat()
     val srcHeight = sourceBitmap.height.coerceAtLeast(1).toFloat()
 
@@ -81,12 +90,12 @@ fun ImageCropperDialog(
     val minZoomMultiplier = (fitScale / fillScale) * 0.5f   // Allow zooming out well past fit
     val maxZoomMultiplier = 5f
 
-    // Store normalized crop state in source-bitmap coordinates keyed ONLY on sourceBitmap,
-    // so browser zoom / DPR changes preserve the exact pan & zoom region.
-    var zoomMultiplier by remember(sourceBitmap) { mutableFloatStateOf(1f) }
-    var srcCenter by remember(sourceBitmap) {
-        mutableStateOf(Offset(srcWidth / 2f, srcHeight / 2f))
-    }
+    // Store normalized crop state as saveable floats in source-bitmap coordinates keyed on
+    // sourceBitmap so browser zoom / DPR changes / tab switches preserve the exact crop region.
+    var zoomMultiplier by rememberSaveable(sourceBitmap) { mutableFloatStateOf(1f) }
+    var srcCenterX by rememberSaveable(sourceBitmap) { mutableFloatStateOf(srcWidth / 2f) }
+    var srcCenterY by rememberSaveable(sourceBitmap) { mutableFloatStateOf(srcHeight / 2f) }
+    var cropError by remember(sourceBitmap) { mutableStateOf<String?>(null) }
 
     fun clampSrcCenter(center: Offset, zoomMult: Float): Offset {
         val sc = fillScale * zoomMult
@@ -101,6 +110,7 @@ fun ImageCropperDialog(
         )
     }
 
+    val srcCenter = Offset(srcCenterX, srcCenterY)
     val scale = fillScale * zoomMultiplier
     val clampedCenter = clampSrcCenter(srcCenter, zoomMultiplier)
     val offset = Offset(
@@ -117,21 +127,25 @@ fun ImageCropperDialog(
         val newScale = fillScale * clampedZoom
         val viewCenter = Offset(cropViewSizePx / 2f, cropViewSizePx / 2f)
         val focalDelta = focalPoint - viewCenter
-        val currentCenter = clampSrcCenter(srcCenter, zoomMultiplier)
+        val currentCenter = clampSrcCenter(Offset(srcCenterX, srcCenterY), zoomMultiplier)
         val srcFocal = currentCenter + Offset(focalDelta.x / oldScale, focalDelta.y / oldScale)
         val newCenter = srcFocal - Offset(focalDelta.x / newScale, focalDelta.y / newScale)
+        val clamped = clampSrcCenter(newCenter, clampedZoom)
         zoomMultiplier = clampedZoom
-        srcCenter = clampSrcCenter(newCenter, clampedZoom)
+        srcCenterX = clamped.x
+        srcCenterY = clamped.y
     }
 
     fun applyPanDelta(pan: Offset) {
         val currentScale = fillScale * zoomMultiplier
-        val currentCenter = clampSrcCenter(srcCenter, zoomMultiplier)
+        val currentCenter = clampSrcCenter(Offset(srcCenterX, srcCenterY), zoomMultiplier)
         val nextCenter = Offset(
             currentCenter.x - pan.x / currentScale,
             currentCenter.y - pan.y / currentScale
         )
-        srcCenter = clampSrcCenter(nextCenter, zoomMultiplier)
+        val clamped = clampSrcCenter(nextCenter, zoomMultiplier)
+        srcCenterX = clamped.x
+        srcCenterY = clamped.y
     }
 
     val latestApplyZoom by rememberUpdatedState<(Float) -> Unit> { factor ->
@@ -146,10 +160,14 @@ fun ImageCropperDialog(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
             elevation = CardDefaults.cardElevation(12.dp),
-            modifier = Modifier.padding(16.dp)
+            modifier = Modifier
+                .padding(16.dp)
+                .widthIn(max = 380.dp)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -165,10 +183,19 @@ fun ImageCropperDialog(
                     color = Color.LightGray
                 )
 
-                // Crop canvas
+                // Crop canvas — responsive square capped at CROP_VIEW_SIZE.dp so narrow phones
+                // match preview and output crop geometry 1:1.
                 Box(
                     modifier = Modifier
-                        .size(CROP_VIEW_SIZE.dp)
+                        .widthIn(max = CROP_VIEW_SIZE.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .onSizeChanged { size ->
+                            val side = min(size.width, size.height).toFloat()
+                            if (side > 0f) {
+                                measuredCropSizePx = side
+                            }
+                        }
                         .background(Color.Black, RoundedCornerShape(8.dp))
                         .pointerInput(sourceBitmap) {
                             detectTransformGestures { _, pan, zoom, _ ->
@@ -244,6 +271,14 @@ fun ImageCropperDialog(
                     }
                 }
 
+                cropError?.let { errorMsg ->
+                    Text(
+                        text = errorMsg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFF6B6B),
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -257,10 +292,17 @@ fun ImageCropperDialog(
 
                     Button(
                         onClick = {
-                            val cropped = performCrop(
-                                sourceBitmap, offset, scale, cropViewSizePx
-                            )
-                            onCropped(cropped)
+                            cropError = null
+                            try {
+                                val cropped = performCrop(
+                                    sourceBitmap, offset, scale, cropViewSizePx
+                                )
+                                onCropped(cropped)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                cropError = "Failed to crop photo. Please try again."
+                            }
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
@@ -328,28 +370,40 @@ private fun performCrop(
     val output = Bitmap().apply {
         allocPixels(ImageInfo.makeN32Premul(OUTPUT_SIZE, OUTPUT_SIZE))
     }
-    val canvas = SkiaCanvas(output)
-    canvas.clear(0xFF000000.toInt())
+    var canvas: SkiaCanvas? = null
+    var sourceImage: Image? = null
+    var paint: Paint? = null
+    try {
+        canvas = SkiaCanvas(output)
+        canvas.clear(0xFF000000.toInt())
 
-    val srcLeft = viewLeft.coerceIn(0f, source.width.toFloat())
-    val srcTop = viewTop.coerceIn(0f, source.height.toFloat())
-    val srcRight = (viewLeft + viewSide).coerceIn(0f, source.width.toFloat())
-    val srcBottom = (viewTop + viewSide).coerceIn(0f, source.height.toFloat())
+        val srcLeft = viewLeft.coerceIn(0f, source.width.toFloat())
+        val srcTop = viewTop.coerceIn(0f, source.height.toFloat())
+        val srcRight = (viewLeft + viewSide).coerceIn(0f, source.width.toFloat())
+        val srcBottom = (viewTop + viewSide).coerceIn(0f, source.height.toFloat())
 
-    if (srcRight > srcLeft && srcBottom > srcTop && viewSide > 0f) {
-        val ratio = OUTPUT_SIZE.toFloat() / viewSide
-        val sourceImage = Image.makeFromBitmap(source)
-        val srcRect = SkiaRect.makeLTRB(srcLeft, srcTop, srcRight, srcBottom)
-        val dstRect = SkiaRect.makeLTRB(
-            (srcLeft - viewLeft) * ratio,
-            (srcTop - viewTop) * ratio,
-            (srcRight - viewLeft) * ratio,
-            (srcBottom - viewTop) * ratio,
-        )
-        canvas.drawImageRect(sourceImage, srcRect, dstRect, Paint())
+        if (srcRight > srcLeft && srcBottom > srcTop && viewSide > 0f) {
+            val ratio = OUTPUT_SIZE.toFloat() / viewSide
+            sourceImage = Image.makeFromBitmap(source)
+            paint = Paint()
+            val srcRect = SkiaRect.makeLTRB(srcLeft, srcTop, srcRight, srcBottom)
+            val dstRect = SkiaRect.makeLTRB(
+                (srcLeft - viewLeft) * ratio,
+                (srcTop - viewTop) * ratio,
+                (srcRight - viewLeft) * ratio,
+                (srcBottom - viewTop) * ratio,
+            )
+            canvas.drawImageRect(sourceImage, srcRect, dstRect, paint)
+        }
+        return output
+    } catch (t: Throwable) {
+        try { output.close() } catch (_: Throwable) {}
+        throw t
+    } finally {
+        try { paint?.close() } catch (_: Throwable) {}
+        try { sourceImage?.close() } catch (_: Throwable) {}
+        try { canvas?.close() } catch (_: Throwable) {}
     }
-
-    return output
 }
 
 /**

@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -744,6 +745,8 @@ fun FlagReviewDialog(
     val reasonState = rememberTextFieldState(initialText = initialReason)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestOnReasonChange by rememberUpdatedState(onReasonChange)
+    val latestFlagSuccess by rememberUpdatedState(flagSuccess)
+    var successDismissed by remember { mutableStateOf(false) }
 
     LaunchedEffect(reasonState) {
         snapshotFlow { reasonState.text.toString() }
@@ -753,11 +756,25 @@ fun FlagReviewDialog(
             }
     }
 
+    // If the user switches tabs during the 1.5s success banner before the timer fires,
+    // still invoke onDismiss so the dialog never pops back up upon returning to Wines.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestFlagSuccess && !successDismissed) {
+                successDismissed = true
+                latestOnDismiss()
+            }
+        }
+    }
+
     // Auto-dismiss after a short delay on success
     LaunchedEffect(flagSuccess) {
         if (flagSuccess) {
             kotlinx.coroutines.delay(1500)
-            latestOnDismiss()
+            if (!successDismissed) {
+                successDismissed = true
+                latestOnDismiss()
+            }
         }
     }
 

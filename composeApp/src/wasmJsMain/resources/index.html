@@ -257,16 +257,33 @@
             stream: '/stream-bridge.js?v=__APP_VERSION__',
             ai: '/ai-bridge.js?v=__APP_VERSION__'
         };
+        var globals = {
+            webauthn: 'myWebAuthnBridge',
+            stream: 'wdwStreamBridge',
+            ai: 'wdwAiBridge'
+        };
         var pending = {};
         window.__wdwLoadBridge = function(name) {
             if (!urls[name]) return Promise.resolve(false);
+            if (globals[name] && window[globals[name]]) return Promise.resolve(true);
             if (pending[name]) return pending[name];
             pending[name] = new Promise(function(resolve) {
                 var s = document.createElement('script');
                 s.src = urls[name];
                 s.async = true;
-                s.onload = function() { resolve(true); };
-                s.onerror = function() { delete pending[name]; resolve(false); };
+                s.onload = function() {
+                    var ok = !globals[name] || Boolean(window[globals[name]]);
+                    if (!ok) {
+                        delete pending[name];
+                        if (s.parentNode) s.parentNode.removeChild(s);
+                    }
+                    resolve(ok);
+                };
+                s.onerror = function() {
+                    delete pending[name];
+                    if (s.parentNode) s.parentNode.removeChild(s);
+                    resolve(false);
+                };
                 document.head.appendChild(s);
             });
             return pending[name];
@@ -491,6 +508,7 @@
     var dismissedSwWorker = null;
     var lastCheckTime = 0;
     var bannerEl = null;
+    var hideBannerTimer = null;
     var refreshing = false;
     var MIN_CHECK_INTERVAL = 5 * 60 * 1000;
     var FALLBACK_INTERVAL = 2 * 60 * 60 * 1000;
@@ -588,7 +606,11 @@
         div.querySelector('#wdw-dismiss-btn')
             .addEventListener('click', function() {
                 div.classList.remove('visible');
-                setTimeout(function() {
+                if (hideBannerTimer !== null) {
+                    clearTimeout(hideBannerTimer);
+                }
+                hideBannerTimer = setTimeout(function() {
+                    hideBannerTimer = null;
                     div.style.display = 'none';
                 }, 400);
                 dismissedVersion = latestVersion;
@@ -605,8 +627,13 @@
     }
 
     function showBanner() {
-        if (latestVersion && latestVersion === dismissedVersion && !waitingSwWorker) return;
+        if (latestVersion && latestVersion === dismissedVersion &&
+            (!waitingSwWorker || waitingSwWorker === dismissedSwWorker)) return;
         if (!bannerEl) injectBanner(getRenderRoot());
+        if (hideBannerTimer !== null) {
+            clearTimeout(hideBannerTimer);
+            hideBannerTimer = null;
+        }
         bannerEl.style.display = 'flex';
         void bannerEl.offsetHeight;
         bannerEl.classList.add('visible');
@@ -615,6 +642,10 @@
     window.__wdwNotifySwUpdate = function(worker) {
         if (!worker || worker === dismissedSwWorker) return;
         waitingSwWorker = worker;
+        if (latestVersion && latestVersion === dismissedVersion) {
+            dismissedSwWorker = worker;
+            return;
+        }
         showBanner();
     };
 
@@ -632,7 +663,12 @@
         lastCheckTime = now;
 
         fetchVersion(function(v) {
-            if (v && initialVersion && v !== initialVersion && v !== dismissedVersion) {
+            if (!v) return;
+            if (!initialVersion) {
+                initialVersion = v;
+                return;
+            }
+            if (v !== initialVersion && v !== dismissedVersion) {
                 latestVersion = v;
                 showBanner();
             }
