@@ -7,10 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
+import net.winedownwednesday.web.composables.CalendarUtils
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
@@ -96,11 +94,14 @@ class HomePageViewModel(
                 events to initialDone
             }.collect { (events, initialDone) ->
                 if (events != null) {
-                    val today = Clock.System.now()
-                        .toLocalDateTime(TimeZone.currentSystemDefault()).date
+                    val todayByTimezone = HashMap<String, LocalDate>()
+                    fun todayFor(event: Event): LocalDate {
+                        val tz = CalendarUtils.resolveTimezone(event.timezone)
+                        return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
+                    }
                     val upcoming = events.filter {
                         val d = it.date.toEventLocalDate() ?: return@filter false
-                        d >= today
+                        d >= todayFor(it)
                     }.sortedBy { it.date.toEventLocalDate() }
                     _upcomingEvents.value = upcoming
                     _selectedEvent.value?.let { current ->

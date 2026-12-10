@@ -75,9 +75,7 @@ import coil3.compose.LocalPlatformContext
 import coil3.size.Scale
 import kotlinx.browser.window
 import kotlinx.coroutines.launch
-import kotlin.time.Clock
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
@@ -737,13 +735,16 @@ fun AppNavigation(
         LaunchedEffect(hasLoadedInitialData, isOnline) {
             if (!hasLoadedInitialData || !isOnline) return@LaunchedEffect
             val imageLoader = SingletonImageLoader.get(platformContext)
-            val today = Clock.System.now()
-                .toLocalDateTime(TimeZone.currentSystemDefault()).date
+            val todayByTimezone = HashMap<String, LocalDate>()
+            fun todayFor(timezone: String?): LocalDate {
+                val tz = CalendarUtils.resolveTimezone(timezone)
+                return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
+            }
             appRepository.events.value
                 .orEmpty()
                 .filter { ev ->
                     val d = ev.date.toEventLocalDate() ?: return@filter false
-                    d >= today
+                    d >= todayFor(ev.timezone)
                 }
                 .sortedBy { it.date.toEventLocalDate() }
                 .take(2)

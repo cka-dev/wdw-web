@@ -1026,8 +1026,18 @@ fun EventDetailsDialog(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(4.dp))
+                val displayTime = CalendarUtils.formatEventDisplayTime(
+                    date = event.date,
+                    time = event.time,
+                    timezone = event.timezone
+                )
+                val dateTimeLabel = if (!displayTime.isNullOrBlank()) {
+                    "Date: ${event.date.toEventDisplayDate()} $displayTime"
+                } else {
+                    "Date: ${event.date.toEventDisplayDate()}"
+                }
                 Text(
-                    text = "Date: ${event.date.toEventDisplayDate()} ${event.time.orEmpty()}",
+                    text = dateTimeLabel,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )

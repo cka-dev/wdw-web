@@ -121,10 +121,7 @@ import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
 import net.winedownwednesday.web.vibrate
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.MediaItem
@@ -1161,7 +1158,8 @@ fun EventDetailContent(
                                 date = event.date,
                                 time = event.time,
                                 location = event.location,
-                                description = event.description
+                                description = event.description,
+                                timezone = event.timezone
                             )
                             if (url.isNotEmpty()) {
                                 window.open(url, "_blank")
@@ -1180,7 +1178,8 @@ fun EventDetailContent(
                                 date = event.date,
                                 time = event.time,
                                 location = event.location,
-                                description = event.description
+                                description = event.description,
+                                timezone = event.timezone
                             )
                             if (ics.isNotEmpty()) {
                                 val filename = event.name
@@ -1261,8 +1260,13 @@ fun EventDetailContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 EventMetaCell(label = "Date", value = event.date.toEventDisplayDate())
-                if (!event.time.isNullOrBlank()) {
-                    EventMetaCell(label = "Time", value = event.time)
+                val displayTime = CalendarUtils.formatEventDisplayTime(
+                    date = event.date,
+                    time = event.time,
+                    timezone = event.timezone
+                )
+                if (!displayTime.isNullOrBlank()) {
+                    EventMetaCell(label = "Time", value = displayTime)
                 }
                 EventMetaCell(
                     label = "Event Type",
@@ -1298,10 +1302,8 @@ fun EventDetailContent(
             }
 
             val eventLocalDate = event.date.toEventLocalDate()
-            if (eventLocalDate != null && eventLocalDate >= Clock.System.now()
-                    .toLocalDateTime(
-                        TimeZone.currentSystemDefault()
-                    ).date
+            if (eventLocalDate != null &&
+                eventLocalDate >= CalendarUtils.todayInTimezone(event.timezone)
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
                 DisableSelection {

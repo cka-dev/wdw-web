@@ -14,12 +14,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.time.Clock
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
-import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import net.winedownwednesday.web.composables.CalendarUtils
 import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.AiBridgeExt
@@ -199,17 +197,20 @@ class EventsPageViewModel(
     }
 
     private fun updateUpcomingPastEvents(eventsToProcess: List<Event>) {
-        val today = Clock.System.now()
-            .toLocalDateTime(TimeZone.currentSystemDefault()).date
+        val todayByTimezone = HashMap<String, LocalDate>()
+        fun todayFor(event: Event): LocalDate {
+            val tz = CalendarUtils.resolveTimezone(event.timezone)
+            return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
+        }
 
         _upcomingEvents.value = eventsToProcess.filter {
             val eventDate = it.date.toEventLocalDate() ?: return@filter false
-            eventDate >= today
+            eventDate >= todayFor(it)
         }.sortedBy { it.date.toEventLocalDate() }
 
         _pastEvents.value = eventsToProcess.filter {
             val eventDate = it.date.toEventLocalDate() ?: return@filter false
-            eventDate < today
+            eventDate < todayFor(it)
         }
 
         _pastEventsByYear.value = _pastEvents.value?.groupBy {

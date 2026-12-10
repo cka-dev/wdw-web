@@ -1,6 +1,7 @@
 package net.winedownwednesday.web.composables
 
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.datetime.DatePeriod
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
@@ -12,17 +13,238 @@ import net.winedownwednesday.web.utils.toEventLocalDate
 @JsFun("(s) => encodeURIComponent(s)")
 private external fun jsEncodeURIComponent(s: JsString): JsString
 
+@JsFun(
+    """(tz) => {
+        try {
+            if (typeof tz !== 'string' || !tz.length) return false;
+            new Intl.DateTimeFormat('en-US', { timeZone: tz });
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }"""
+)
+private external fun jsIsValidIanaTimezone(tz: JsString): Boolean
+
+@JsFun(
+    """(year, month, day, hour, minute, tz) => {
+        try {
+            const dtf = new Intl.DateTimeFormat('en-US', {
+                timeZone: tz,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hourCycle: 'h23'
+            });
+            const getOffsetMs = (utcMs) => {
+                const parts = dtf.formatToParts(new Date(utcMs));
+                let y = 0, mo = 1, d = 1, h = 0, mi = 0, s = 0;
+                for (let i = 0; i < parts.length; i++) {
+                    const p = parts[i];
+                    if (p.type === 'year') y = parseInt(p.value, 10);
+                    else if (p.type === 'month') mo = parseInt(p.value, 10);
+                    else if (p.type === 'day') d = parseInt(p.value, 10);
+                    else if (p.type === 'hour') h = parseInt(p.value, 10);
+                    else if (p.type === 'minute') mi = parseInt(p.value, 10);
+                    else if (p.type === 'second') s = parseInt(p.value, 10);
+                }
+                if (h === 24) h = 0;
+                const wallAsUtc = Date.UTC(y, mo - 1, d, h, mi, s, 0);
+                return wallAsUtc - utcMs;
+            };
+            const desiredAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+            const offset1 = getOffsetMs(desiredAsUtc);
+            const guess = desiredAsUtc - offset1;
+            const offset2 = getOffsetMs(guess);
+            if (guess + offset2 === desiredAsUtc) {
+                return guess;
+            }
+            const refined = desiredAsUtc - offset2;
+            const offset3 = getOffsetMs(refined);
+            if (refined + offset3 === desiredAsUtc) {
+                return refined;
+            }
+            return Math.max(guess, refined);
+        } catch (_) {
+            return Number.NaN;
+        }
+    }"""
+)
+private external fun jsLocalWallClockToUtcMillis(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    tz: JsString
+): Double
+
+@JsFun(
+    """(utcMs, tz) => {
+        try {
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: tz,
+                timeZoneName: 'short'
+            }).formatToParts(new Date(utcMs));
+            for (let i = 0; i < parts.length; i++) {
+                if (parts[i].type === 'timeZoneName') {
+                    return parts[i].value || '';
+                }
+            }
+            return '';
+        } catch (_) {
+            return '';
+        }
+    }"""
+)
+private external fun jsGetTimezoneShortName(utcMs: Double, tz: JsString): JsString
+
+@JsFun(
+    """(tz) => {
+        try {
+            const parts = new Intl.DateTimeFormat('en-US', {
+                timeZone: tz,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
+            }).formatToParts(new Date());
+            let y = '', m = '', d = '';
+            for (let i = 0; i < parts.length; i++) {
+                const p = parts[i];
+                if (p.type === 'year') y = p.value;
+                else if (p.type === 'month') m = p.value;
+                else if (p.type === 'day') d = p.value;
+            }
+            if (y && m && d) return y + '-' + m + '-' + d;
+            return '';
+        } catch (_) {
+            return '';
+        }
+    }"""
+)
+private external fun jsTodayIsoInTimezone(tz: JsString): JsString
+
 /**
- * Utilities for "Add to Calendar" functionality.
- * Supports Google Calendar URLs and .ics file generation.
+ * Utilities for "Add to Calendar" functionality and per-event timezone handling.
+ * Supports Google Calendar URLs, DST-accurate RFC 5545 .ics file generation,
+ * and timezone-aware time/date display.
  *
- * All WDW events take place in Atlanta, GA.
- * Times are interpreted in America/New_York (Eastern Time).
+ * Events without an explicit IANA timezone default to America/New_York (Eastern Time).
  */
 object CalendarUtils {
 
-    /** IANA timezone for all WDW events. */
-    private const val EVENT_TZ = "America/New_York"
+    /** Default IANA timezone for WDW events when an event does not specify one. */
+    const val DEFAULT_TIMEZONE = "America/New_York"
+
+    private const val DEFAULT_DURATION_MS = 2L * 60L * 60L * 1000L
+
+    private val EXPLICIT_TZ_SUFFIX_REGEX = Regex(
+        """(?:^|[\s(])(?:[ECMP][SD]?T|AK[SD]?T|H[SD]?T|UTC|GMT(?:[+-]\d{1,2}(?::\d{2})?)?|BST|CET|CEST|IST|JST)[)]?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Returns the trimmed IANA timezone identifier if non-blank and recognized by
+     * `Intl.DateTimeFormat`, falling back to [DEFAULT_TIMEZONE] (`America/New_York`).
+     */
+    fun resolveTimezone(timezone: String?): String {
+        val trimmed = timezone?.trim()
+        if (trimmed.isNullOrEmpty()) return DEFAULT_TIMEZONE
+        return try {
+            if (jsIsValidIanaTimezone(trimmed.toJsString())) {
+                trimmed
+            } else {
+                DEFAULT_TIMEZONE
+            }
+        } catch (_: Throwable) {
+            DEFAULT_TIMEZONE
+        }
+    }
+
+    /**
+     * Returns today's calendar date in the event's resolved IANA timezone.
+     * Falls back to [TimeZone.currentSystemDefault] if `Intl` lookup fails.
+     */
+    fun todayInTimezone(timezone: String?): LocalDate {
+        val resolvedTz = resolveTimezone(timezone)
+        return try {
+            val iso = jsTodayIsoInTimezone(resolvedTz.toJsString()).toString()
+            iso.toEventLocalDate()
+                ?: Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+        } catch (_: Throwable) {
+            Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+        }
+    }
+
+    /**
+     * Formats an event's display time string, appending the short timezone abbreviation
+     * (e.g. "PDT", "CST") only when the event uses a non-default (non-ET) timezone so
+     * standard Atlanta event cards stay clean and uncluttered.
+     */
+    fun formatEventDisplayTime(
+        date: String,
+        time: String?,
+        timezone: String?
+    ): String? {
+        val trimmedTime = time?.trim().orEmpty()
+        if (trimmedTime.isEmpty()) return null
+
+        val resolvedTz = resolveTimezone(timezone)
+        if (resolvedTz == DEFAULT_TIMEZONE) return trimmedTime
+
+        // Do not append a timezone abbreviation to placeholder strings like "TBD"
+        val parsed = parseTime(trimmedTime) ?: return trimmedTime
+
+        val localDate = date.toEventLocalDate()
+        val anchorMs = if (localDate != null) {
+            localWallClockToUtcMillis(localDate, parsed.first, parsed.second, resolvedTz)
+                ?.toDouble()
+                ?: Clock.System.now().toEpochMilliseconds().toDouble()
+        } else {
+            Clock.System.now().toEpochMilliseconds().toDouble()
+        }
+
+        if (EXPLICIT_TZ_SUFFIX_REGEX.containsMatchIn(trimmedTime)) return trimmedTime
+
+        val abbr = try {
+            jsGetTimezoneShortName(anchorMs, resolvedTz.toJsString()).toString().trim()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (abbr.isEmpty()) return trimmedTime
+
+        val alreadyHasAbbr = Regex(
+            """(?:^|[\s(,/-])${Regex.escape(abbr)}(?:$|[\s),/-])""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(trimmedTime)
+        return if (alreadyHasAbbr) trimmedTime else "$trimmedTime $abbr"
+    }
+
+    private fun localWallClockToUtcMillis(
+        localDate: LocalDate,
+        hour: Int,
+        minute: Int,
+        resolvedTz: String
+    ): Long? {
+        val clampedHour = hour.coerceIn(0, 23)
+        val clampedMin = minute.coerceIn(0, 59)
+        return try {
+            val utcMs = jsLocalWallClockToUtcMillis(
+                year = localDate.year,
+                month = localDate.month.ordinal + 1,
+                day = localDate.day,
+                hour = clampedHour,
+                minute = clampedMin,
+                tz = resolvedTz.toJsString()
+            )
+            if (utcMs.isNaN() || utcMs.isInfinite()) null else utcMs.toLong()
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     private fun formatDate(d: LocalDate): String =
         padInt(d.year, 4) + padInt(d.month.ordinal + 1, 2) + padInt(d.day, 2)
@@ -35,6 +257,9 @@ object CalendarUtils {
             padInt(dt.hour, 2) +
             padInt(dt.minute, 2) +
             padInt(dt.second, 2)
+
+    private fun formatUtcMillis(utcMs: Long): String =
+        formatDateTime(Instant.fromEpochMilliseconds(utcMs).toLocalDateTime(TimeZone.UTC)) + "Z"
 
     private fun computeStartAndEndDateTime(
         localDate: LocalDate,
@@ -77,9 +302,11 @@ object CalendarUtils {
         date: String,
         time: String?,
         location: String,
-        description: String
+        description: String,
+        timezone: String? = null
     ): String {
         val localDate = date.toEventLocalDate() ?: return ""
+        val resolvedTz = resolveTimezone(timezone)
         val startDateStr = formatDate(localDate)
         val nextDateStr = formatDate(localDate.plus(DatePeriod(days = 1)))
 
@@ -113,37 +340,67 @@ object CalendarUtils {
             append("&details=")
             append(urlEncode(description))
             append("&ctz=")
-            append(EVENT_TZ)
+            append(urlEncode(resolvedTz))
         }
         return params
     }
 
     /**
      * Build an .ics (iCalendar) content string for download.
-     * Compatible with Apple Calendar, Outlook, and other
-     * calendar apps (RFC 5545 CRLF, UID, DTSTAMP, exclusive all-day DTEND).
+     * Compatible with Apple Calendar, Outlook, and Google Calendar
+     * (RFC 5545 CRLF, UID, DTSTAMP, exclusive all-day DTEND).
+     *
+     * For [DEFAULT_TIMEZONE] (`America/New_York`), embeds the ET `VTIMEZONE` block and
+     * `TZID=America/New_York` timestamps. For any other valid IANA timezone, computes exact
+     * DST-aware UTC timestamps (`YYYYMMDDTHHMMSSZ`) via `Intl.DateTimeFormat` so every
+     * calendar client imports the exact instant without hardcoded VTIMEZONE tables.
      */
     fun buildIcsContent(
         title: String,
         date: String,
         time: String?,
         location: String,
-        description: String
+        description: String,
+        timezone: String? = null
     ): String {
         val localDate = date.toEventLocalDate() ?: return ""
+        val resolvedTz = resolveTimezone(timezone)
+        val isDefaultEt = resolvedTz == DEFAULT_TIMEZONE
         val startDateStr = formatDate(localDate)
         val nextDateStr = formatDate(localDate.plus(DatePeriod(days = 1)))
 
         val (dtStart, dtEnd) = if (time != null) {
             val timeParsed = parseTime(time)
             if (timeParsed != null) {
-                val (startLdt, endLdt) = computeStartAndEndDateTime(
-                    localDate,
-                    timeParsed.first,
-                    timeParsed.second
-                )
-                "DTSTART;TZID=$EVENT_TZ:${formatDateTime(startLdt)}" to
-                    "DTEND;TZID=$EVENT_TZ:${formatDateTime(endLdt)}"
+                if (isDefaultEt) {
+                    val (startLdt, endLdt) = computeStartAndEndDateTime(
+                        localDate,
+                        timeParsed.first,
+                        timeParsed.second
+                    )
+                    "DTSTART;TZID=$DEFAULT_TIMEZONE:${formatDateTime(startLdt)}" to
+                        "DTEND;TZID=$DEFAULT_TIMEZONE:${formatDateTime(endLdt)}"
+                } else {
+                    val startUtcMs = localWallClockToUtcMillis(
+                        localDate,
+                        timeParsed.first,
+                        timeParsed.second,
+                        resolvedTz
+                    )
+                    if (startUtcMs != null) {
+                        val endUtcMs = startUtcMs + DEFAULT_DURATION_MS
+                        "DTSTART:${formatUtcMillis(startUtcMs)}" to
+                            "DTEND:${formatUtcMillis(endUtcMs)}"
+                    } else {
+                        val (startLdt, endLdt) = computeStartAndEndDateTime(
+                            localDate,
+                            timeParsed.first,
+                            timeParsed.second
+                        )
+                        "DTSTART;TZID=$resolvedTz:${formatDateTime(startLdt)}" to
+                            "DTEND;TZID=$resolvedTz:${formatDateTime(endLdt)}"
+                    }
+                }
             } else {
                 "DTSTART;VALUE=DATE:$startDateStr" to
                     "DTEND;VALUE=DATE:$nextDateStr"
@@ -161,39 +418,41 @@ object CalendarUtils {
         val escapedLocation = icsEscape(location)
         val escapedDesc = icsEscape(description)
 
-        val lines = listOf(
-            "BEGIN:VCALENDAR",
-            "VERSION:2.0",
-            "PRODID:-//Wine Down Wednesday//EN",
-            "CALSCALE:GREGORIAN",
-            "BEGIN:VTIMEZONE",
-            "TZID:$EVENT_TZ",
-            "BEGIN:STANDARD",
-            "DTSTART:19701101T020000",
-            "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
-            "TZOFFSETFROM:-0400",
-            "TZOFFSETTO:-0500",
-            "TZNAME:EST",
-            "END:STANDARD",
-            "BEGIN:DAYLIGHT",
-            "DTSTART:19700308T020000",
-            "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
-            "TZOFFSETFROM:-0500",
-            "TZOFFSETTO:-0400",
-            "TZNAME:EDT",
-            "END:DAYLIGHT",
-            "END:VTIMEZONE",
-            "BEGIN:VEVENT",
-            "UID:$uid",
-            "DTSTAMP:$dtStampUtc",
-            dtStart,
-            dtEnd,
-            "SUMMARY:$escapedTitle",
-            "LOCATION:$escapedLocation",
-            "DESCRIPTION:$escapedDesc",
-            "END:VEVENT",
-            "END:VCALENDAR"
-        )
+        val lines = buildList {
+            add("BEGIN:VCALENDAR")
+            add("VERSION:2.0")
+            add("PRODID:-//Wine Down Wednesday//EN")
+            add("CALSCALE:GREGORIAN")
+            if (isDefaultEt) {
+                add("BEGIN:VTIMEZONE")
+                add("TZID:$DEFAULT_TIMEZONE")
+                add("BEGIN:STANDARD")
+                add("DTSTART:19701101T020000")
+                add("RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU")
+                add("TZOFFSETFROM:-0400")
+                add("TZOFFSETTO:-0500")
+                add("TZNAME:EST")
+                add("END:STANDARD")
+                add("BEGIN:DAYLIGHT")
+                add("DTSTART:19700308T020000")
+                add("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU")
+                add("TZOFFSETFROM:-0500")
+                add("TZOFFSETTO:-0400")
+                add("TZNAME:EDT")
+                add("END:DAYLIGHT")
+                add("END:VTIMEZONE")
+            }
+            add("BEGIN:VEVENT")
+            add("UID:$uid")
+            add("DTSTAMP:$dtStampUtc")
+            add(dtStart)
+            add(dtEnd)
+            add("SUMMARY:$escapedTitle")
+            add("LOCATION:$escapedLocation")
+            add("DESCRIPTION:$escapedDesc")
+            add("END:VEVENT")
+            add("END:VCALENDAR")
+        }
         return lines.joinToString("\r\n", postfix = "\r\n")
     }
 

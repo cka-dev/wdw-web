@@ -20,7 +20,8 @@ data class Event(
     val location: String = "",
     val additionalInfo: String? = null,
     val gallery: List<MediaItem> = emptyList(),
-    val rsvpDeadline: String? = null    // ISO date "YYYY-MM-DD"; null = no deadline
+    val rsvpDeadline: String? = null,   // ISO date "YYYY-MM-DD"; null = no deadline
+    val timezone: String? = null        // Optional IANA timezone (e.g. "America/New_York"); null defaults to America/New_York
 )
 
 

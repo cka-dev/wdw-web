@@ -68,6 +68,7 @@ class ContractSerializationTest {
         assertEquals("Holiday Tasting Gala", decoded.name)
         assertEquals(EventType.OTHER, decoded.eventType)
         assertEquals("2026-12-14", decoded.rsvpDeadline)
+        assertNull(decoded.timezone)
         assertEquals(2, decoded.gallery.size)
         assertEquals(MediaType.VIDEO, decoded.gallery[0].type)
         assertEquals(1765432109999L, decoded.gallery[0].id)
@@ -77,6 +78,46 @@ class ContractSerializationTest {
         val reEncoded = json.encodeToString(decoded)
         val roundTripped = json.decodeFromString<Event>(reEncoded)
         assertEquals(decoded, roundTripped)
+    }
+
+    @Test
+    fun eventDecodesOptionalTimezoneWithBackwardCompatibleDefault() {
+        val withTimezoneRaw = """
+            {
+              "id": 1765432200001,
+              "name": "Napa Valley Harvest Dinner",
+              "date": "2026-09-18",
+              "time": "7:00 PM",
+              "location": "Napa, CA",
+              "timezone": "America/Los_Angeles"
+            }
+        """.trimIndent()
+        val withTz = json.decodeFromString<Event>(withTimezoneRaw)
+        assertEquals("America/Los_Angeles", withTz.timezone)
+        assertEquals(withTz, json.decodeFromString<Event>(json.encodeToString(withTz)))
+
+        val omittedTimezoneRaw = """
+            {
+              "id": 1765432200002,
+              "name": "Atlanta Rooftop Pour",
+              "date": "2026-09-25",
+              "time": "8:00 PM",
+              "location": "Atlanta, GA"
+            }
+        """.trimIndent()
+        val omittedTz = json.decodeFromString<Event>(omittedTimezoneRaw)
+        assertNull(omittedTz.timezone)
+
+        val nullTimezoneRaw = """
+            {
+              "id": 1765432200003,
+              "name": "Midtown Mixer",
+              "date": "2026-10-02",
+              "timezone": null
+            }
+        """.trimIndent()
+        val nullTz = json.decodeFromString<Event>(nullTimezoneRaw)
+        assertNull(nullTz.timezone)
     }
 
     @Test

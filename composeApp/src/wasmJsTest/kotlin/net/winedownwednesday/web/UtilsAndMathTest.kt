@@ -87,7 +87,7 @@ class UtilsAndMathTest {
             googleUrl.contains("&dates=20261231T223000/20270101T003000"),
             "Expected midnight rollover in Google Calendar URL, got: $googleUrl"
         )
-        assertTrue(googleUrl.contains("&ctz=America/New_York"))
+        assertTrue(googleUrl.contains("&ctz=America%2FNew_York"))
 
         val ics = CalendarUtils.buildIcsContent(
             title = "NYE Champagne Toast",
@@ -317,5 +317,265 @@ class UtilsAndMathTest {
         )
         assertTrue(url.startsWith("https://calendar.google.com/calendar/render?action=TEMPLATE"))
         assertTrue(url.contains("20260815T190000/20260815T210000"))
+    }
+
+    // ── Per-Event Timezone (Phase 2) ─────────────────────────────────────
+
+    @Test
+    fun calendarUtilsResolveTimezoneValidatesIanaAndFallsBackToEastern() {
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone(null))
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone(""))
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone("   "))
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone("America/New_York"))
+        assertEquals("America/Los_Angeles", CalendarUtils.resolveTimezone("  America/Los_Angeles  "))
+        assertEquals("America/Chicago", CalendarUtils.resolveTimezone("America/Chicago"))
+        assertEquals("Europe/London", CalendarUtils.resolveTimezone("Europe/London"))
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone("Invalid/Timezone"))
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone("Mars/Olympus"))
+        assertEquals("America/New_York", CalendarUtils.resolveTimezone("America/\uD800"))
+    }
+
+    @Test
+    fun calendarUtilsGoogleCalendarUrlUsesResolvedPerEventTimezone() {
+        val defaultUrl = CalendarUtils.buildGoogleCalendarUrl(
+            title = "Atlanta Tasting",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Atlanta, GA",
+            description = "Default ET",
+            timezone = null,
+        )
+        assertTrue(defaultUrl.contains("&ctz=America%2FNew_York"), "Got: $defaultUrl")
+
+        val pacificUrl = CalendarUtils.buildGoogleCalendarUrl(
+            title = "Napa Tasting",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Napa, CA",
+            description = "West Coast",
+            timezone = "America/Los_Angeles",
+        )
+        assertTrue(pacificUrl.contains("&dates=20260715T190000/20260715T210000"))
+        assertTrue(pacificUrl.contains("&ctz=America%2FLos_Angeles"), "Got: $pacificUrl")
+
+        val centralUrl = CalendarUtils.buildGoogleCalendarUrl(
+            title = "Chicago Pairing",
+            date = "2026-07-15",
+            time = "6:30 PM",
+            location = "Chicago, IL",
+            description = "Midwest",
+            timezone = "America/Chicago",
+        )
+        assertTrue(centralUrl.contains("&ctz=America%2FChicago"), "Got: $centralUrl")
+
+        val invalidFallbackUrl = CalendarUtils.buildGoogleCalendarUrl(
+            title = "Fallback Event",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Atlanta, GA",
+            description = "Bad TZ",
+            timezone = "Not/A_Zone",
+        )
+        assertTrue(invalidFallbackUrl.contains("&ctz=America%2FNew_York"), "Got: $invalidFallbackUrl")
+    }
+
+    @Test
+    fun calendarUtilsIcsConvertsNonEasternTimezonesToDstAccurateUtc() {
+        // 1. Default / America/New_York retains VTIMEZONE + TZID=America/New_York
+        val etIcs = CalendarUtils.buildIcsContent(
+            title = "Atlanta Evening",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Atlanta, GA",
+            description = "ET",
+            timezone = null,
+        )
+        assertTrue(etIcs.contains("BEGIN:VTIMEZONE\r\n"))
+        assertTrue(etIcs.contains("TZID:America/New_York\r\n"))
+        assertTrue(etIcs.contains("DTSTART;TZID=America/New_York:20260715T190000\r\n"))
+        assertTrue(etIcs.contains("DTEND;TZID=America/New_York:20260715T210000\r\n"))
+
+        // 2. America/Los_Angeles Winter (PST = UTC-8): 7:00 PM -> next day 03:00Z..05:00Z
+        val ptWinterIcs = CalendarUtils.buildIcsContent(
+            title = "Napa Winter Cellar",
+            date = "2026-01-15",
+            time = "7:00 PM",
+            location = "Napa, CA",
+            description = "PST",
+            timezone = "America/Los_Angeles",
+        )
+        assertFalse(ptWinterIcs.contains("BEGIN:VTIMEZONE"), "Non-ET UTC ICS should omit ET VTIMEZONE")
+        assertFalse(ptWinterIcs.contains("America/New_York"))
+        assertTrue(ptWinterIcs.contains("DTSTART:20260116T030000Z\r\n"), "Got: $ptWinterIcs")
+        assertTrue(ptWinterIcs.contains("DTEND:20260116T050000Z\r\n"), "Got: $ptWinterIcs")
+        assertFalse(ptWinterIcs.replace("\r\n", "").contains("\n"))
+
+        // 3. America/Los_Angeles Summer (PDT = UTC-7): 7:00 PM -> next day 02:00Z..04:00Z
+        val ptSummerIcs = CalendarUtils.buildIcsContent(
+            title = "Napa Summer Vineyard",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Napa, CA",
+            description = "PDT",
+            timezone = "America/Los_Angeles",
+        )
+        assertTrue(ptSummerIcs.contains("DTSTART:20260716T020000Z\r\n"), "Got: $ptSummerIcs")
+        assertTrue(ptSummerIcs.contains("DTEND:20260716T040000Z\r\n"), "Got: $ptSummerIcs")
+
+        // 4. America/Chicago Winter (CST = UTC-6) & Summer (CDT = UTC-5)
+        val ctWinterIcs = CalendarUtils.buildIcsContent(
+            title = "Chicago Winter",
+            date = "2026-01-15",
+            time = "7:00 PM",
+            location = "Chicago, IL",
+            description = "CST",
+            timezone = "America/Chicago",
+        )
+        assertTrue(ctWinterIcs.contains("DTSTART:20260116T010000Z\r\n"), "Got: $ctWinterIcs")
+        assertTrue(ctWinterIcs.contains("DTEND:20260116T030000Z\r\n"), "Got: $ctWinterIcs")
+
+        val ctSummerIcs = CalendarUtils.buildIcsContent(
+            title = "Chicago Summer",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Chicago, IL",
+            description = "CDT",
+            timezone = "America/Chicago",
+        )
+        assertTrue(ctSummerIcs.contains("DTSTART:20260716T000000Z\r\n"), "Got: $ctSummerIcs")
+        assertTrue(ctSummerIcs.contains("DTEND:20260716T020000Z\r\n"), "Got: $ctSummerIcs")
+
+        // 5. Europe/London Winter (GMT = UTC+0) & Summer (BST = UTC+1)
+        val londonWinterIcs = CalendarUtils.buildIcsContent(
+            title = "London Winter",
+            date = "2026-01-15",
+            time = "7:00 PM",
+            location = "London, UK",
+            description = "GMT",
+            timezone = "Europe/London",
+        )
+        assertTrue(londonWinterIcs.contains("DTSTART:20260115T190000Z\r\n"), "Got: $londonWinterIcs")
+        assertTrue(londonWinterIcs.contains("DTEND:20260115T210000Z\r\n"), "Got: $londonWinterIcs")
+
+        val londonSummerIcs = CalendarUtils.buildIcsContent(
+            title = "London Summer",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "London, UK",
+            description = "BST",
+            timezone = "Europe/London",
+        )
+        assertTrue(londonSummerIcs.contains("DTSTART:20260715T180000Z\r\n"), "Got: $londonSummerIcs")
+        assertTrue(londonSummerIcs.contains("DTEND:20260715T200000Z\r\n"), "Got: $londonSummerIcs")
+
+        // 6. DST Transition Days (US 2026: Spring-Forward Mar 8, Fall-Back Nov 1 in America/Los_Angeles)
+        // 1:30 AM PST -> 09:30Z, +2 elapsed hours across spring-forward = 11:30Z (4:30 AM PDT)
+        val springBeforeIcs = CalendarUtils.buildIcsContent(
+            title = "DST Spring Span",
+            date = "2026-03-08",
+            time = "1:30 AM",
+            location = "LA",
+            description = "",
+            timezone = "America/Los_Angeles",
+        )
+        assertTrue(springBeforeIcs.contains("DTSTART:20260308T093000Z\r\n"), "Got: $springBeforeIcs")
+        assertTrue(springBeforeIcs.contains("DTEND:20260308T113000Z\r\n"), "Got: $springBeforeIcs")
+
+        // 3:30 AM PDT (30m after spring-forward) -> 10:30Z..12:30Z
+        val springAfterIcs = CalendarUtils.buildIcsContent(
+            title = "DST Spring After",
+            date = "2026-03-08",
+            time = "3:30 AM",
+            location = "LA",
+            description = "",
+            timezone = "America/Los_Angeles",
+        )
+        assertTrue(springAfterIcs.contains("DTSTART:20260308T103000Z\r\n"), "Got: $springAfterIcs")
+        assertTrue(springAfterIcs.contains("DTEND:20260308T123000Z\r\n"), "Got: $springAfterIcs")
+
+        // 2:30 AM PST (30m after fall-back) -> 10:30Z..12:30Z
+        val fallAfterIcs = CalendarUtils.buildIcsContent(
+            title = "DST Fall After",
+            date = "2026-11-01",
+            time = "2:30 AM",
+            location = "LA",
+            description = "",
+            timezone = "America/Los_Angeles",
+        )
+        assertTrue(fallAfterIcs.contains("DTSTART:20261101T103000Z\r\n"), "Got: $fallAfterIcs")
+        assertTrue(fallAfterIcs.contains("DTEND:20261101T123000Z\r\n"), "Got: $fallAfterIcs")
+
+        // 7. Non-ET all-day event omits America/New_York VTIMEZONE
+        val ptAllDayIcs = CalendarUtils.buildIcsContent(
+            title = "Sonoma Retreat",
+            date = "2026-05-10",
+            time = null,
+            location = "Sonoma, CA",
+            description = "All day",
+            timezone = "America/Los_Angeles",
+        )
+        assertFalse(ptAllDayIcs.contains("BEGIN:VTIMEZONE"))
+        assertTrue(ptAllDayIcs.contains("DTSTART;VALUE=DATE:20260510\r\n"))
+        assertTrue(ptAllDayIcs.contains("DTEND;VALUE=DATE:20260511\r\n"))
+
+        // 8. Invalid timezone falls back to America/New_York
+        val fallbackIcs = CalendarUtils.buildIcsContent(
+            title = "Fallback ICS",
+            date = "2026-07-15",
+            time = "7:00 PM",
+            location = "Atlanta, GA",
+            description = "",
+            timezone = "Bogus/Zone",
+        )
+        assertTrue(fallbackIcs.contains("BEGIN:VTIMEZONE\r\n"))
+        assertTrue(fallbackIcs.contains("DTSTART;TZID=America/New_York:20260715T190000\r\n"))
+    }
+
+    @Test
+    fun calendarUtilsFormatEventDisplayTimeAppendsShortZoneOnlyForNonEastern() {
+        // Default / Eastern stays clean without suffix
+        assertEquals("8:00 PM", CalendarUtils.formatEventDisplayTime("2026-07-15", "8:00 PM", null))
+        assertEquals(
+            "8:00 PM",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "8:00 PM", "America/New_York")
+        )
+        assertEquals(
+            "8:00 PM",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "8:00 PM", "Invalid/Zone")
+        )
+
+        // Non-ET appends DST-aware short timezone abbreviation
+        assertEquals(
+            "8:00 PM PST",
+            CalendarUtils.formatEventDisplayTime("2026-01-15", "8:00 PM", "America/Los_Angeles")
+        )
+        assertEquals(
+            "8:00 PM PDT",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "8:00 PM", "America/Los_Angeles")
+        )
+        assertEquals(
+            "7:30 PM CST",
+            CalendarUtils.formatEventDisplayTime("2026-01-15", "7:30 PM", "America/Chicago")
+        )
+        assertEquals(
+            "7:30 PM CDT",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "7:30 PM", "America/Chicago")
+        )
+
+        // Avoids duplicating existing suffix or tagging placeholders/blanks
+        assertEquals(
+            "8:00 PM PDT",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "8:00 PM PDT", "America/Los_Angeles")
+        )
+        assertEquals(
+            "8:00 PM PT",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "8:00 PM PT", "America/Los_Angeles")
+        )
+        assertEquals(
+            "TBD",
+            CalendarUtils.formatEventDisplayTime("2026-07-15", "TBD", "America/Los_Angeles")
+        )
+        assertNull(CalendarUtils.formatEventDisplayTime("2026-07-15", null, "America/Los_Angeles"))
+        assertNull(CalendarUtils.formatEventDisplayTime("2026-07-15", "   ", "America/Los_Angeles"))
     }
 }
