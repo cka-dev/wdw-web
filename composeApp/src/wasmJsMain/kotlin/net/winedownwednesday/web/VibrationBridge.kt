@@ -106,7 +106,11 @@ fun getHapticPreference(): String =
 
 /** Persist the intensity preference. Accepts "off"|"light"|"normal"|"strong". */
 fun setHapticPreference(value: String) {
-    runCatching { jsSetHapticPrefRaw(value) }
+    try {
+        jsSetHapticPrefRaw(value)
+    } catch (_: Throwable) {
+        // Ignore storage errors
+    }
 }
 
 /** Read a per-category enabled flag. Returns "true" if not set (enabled by default). */
@@ -115,7 +119,11 @@ fun getHapticCategoryPref(key: String): String =
 
 /** Write a per-category enabled flag. */
 fun setHapticCategoryPref(key: String, enabled: String) {
-    runCatching { jsSetHapticCategoryPrefRaw(key, enabled) }
+    try {
+        jsSetHapticCategoryPrefRaw(key, enabled)
+    } catch (_: Throwable) {
+        // Ignore storage errors
+    }
 }
 
 // ── Safe area inset ──────────────────────────────────────────────────────

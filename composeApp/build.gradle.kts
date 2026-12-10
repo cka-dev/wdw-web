@@ -90,7 +90,7 @@ kotlin {
 val appVersion = project.findProperty("appVersion")?.toString() ?: "0.0.0"
 
 // ── Build-time version injection ────────────────────────────────
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val version = appVersion
     val outputDir = layout.buildDirectory.dir("generated/buildconfig/kotlin")
     inputs.property("appVersion", version)
@@ -112,7 +112,7 @@ val generateBuildConfig by tasks.registering {
 }
 
 // ── Build-time version.json for update-check polling ────────────
-val generateVersionJson by tasks.registering {
+val generateVersionJson = tasks.register("generateVersionJson") {
     val version = appVersion
     val outputDir = layout.buildDirectory.dir("generated/versionResources")
     inputs.property("appVersion", version)
@@ -142,6 +142,19 @@ tasks.named<ProcessResources>("wasmJsProcessResources") {
     filesMatching(listOf("index.html", "sw.js")) {
         filter { line -> line.replace("__APP_VERSION__", stampedVersion) }
     }
+}
+
+// ── Serialize heavy Wasm executable linking tasks ───────────────────────────────
+// Gradle 9 Configuration Cache executes independent tasks in parallel by default;
+// running test + production Wasm links concurrently inside the same Kotlin daemon
+// can spike heap past -Xmx limits (especially on CI's -Xmx3g).
+tasks.matching { it.name == "compileProductionExecutableKotlinWasmJs" }.configureEach {
+    mustRunAfter(
+        tasks.matching {
+            it.name == "compileTestDevelopmentExecutableKotlinWasmJs" ||
+                it.name == "compileDevelopmentExecutableKotlinWasmJs"
+        }
+    )
 }
 
 // ── Guard Binaryen optimize task against stale @JsFun .mjs wrappers ──

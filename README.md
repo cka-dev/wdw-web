@@ -13,7 +13,7 @@ For full architectural, feature, and backend-integration details, see [ARCHITECT
 - **Networking & Serialization**: Ktor Client `3.6.2`, `kotlinx-serialization` `1.13.0`
 - **Image Loading**: Coil `3.6.3`
 - **DI**: Koin `4.2.2`
-- **Build Tool**: Gradle `8.14.2`
+- **Build Tool**: Gradle `9.9.3`
 
 ## Prerequisites
 

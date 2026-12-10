@@ -9,5 +9,9 @@ fun loadThemePreference(): Boolean =
     runCatching { localStorage.getItem(KEY)?.toBooleanStrictOrNull() }.getOrNull() ?: true
 
 fun saveThemePreference(isDark: Boolean) {
-    runCatching { localStorage.setItem(KEY, isDark.toString()) }
+    try {
+        localStorage.setItem(KEY, isDark.toString())
+    } catch (_: Throwable) {
+        // Ignore storage quota or private-browsing errors
+    }
 }
