@@ -11,10 +11,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -108,13 +106,15 @@ import kotlin.math.abs
 private external fun jsHtmlHeroAlreadyPlayed(): Boolean
 
 private val HOME_CARD_SHAPE = RoundedCornerShape(16.dp)
+private val HOME_CARD_INNER_SHAPE = RoundedCornerShape(15.dp)
 
 /**
  * Unclipped rounded card container for HomePage's 3 above-the-fold cards.
- * Draws rounded surface fill + crisp border without imposing a child
- * `RoundedCornerShape` clip (using cheap rectangular `clipToBounds` scissor
- * instead), so child images/badges reuse Frame-1 Skia shaders and compile
- * zero new `RRECT_CLIP` GLSL programs on Frame 3 when initial data arrives.
+ * Uses two concentric filled rounded rects (`16.dp` border fill + inset `15.dp`
+ * surface fill) with cheap rectangular `clipToBounds` scissor instead of
+ * Material3 `Card` clipping or `Modifier.border(..., RoundedCornerShape)`,
+ * avoiding Skia's expensive `drawDRRect` stroke shader (~185 ms SwiftShader
+ * compile stall) and `RRECT_CLIP` shader variants.
  */
 @Composable
 private fun HomeCardContainer(
@@ -123,18 +123,17 @@ private fun HomeCardContainer(
     content: @Composable () -> Unit,
 ) {
     val isDark = LocalIsDarkTheme.current
-    val border = if (isAccent) {
-        BorderStroke(1.5.dp, WdwOrange.copy(alpha = if (isDark) 0.55f else 0.65f))
+    val borderWidth = if (isAccent) 1.5.dp else 1.dp
+    val borderColor = if (isAccent) {
+        WdwOrange.copy(alpha = if (isDark) 0.55f else 0.65f)
     } else {
-        BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.12f else 0.10f)
-        )
+        MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.14f else 0.12f)
     }
     Box(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surface, HOME_CARD_SHAPE)
-            .border(border, HOME_CARD_SHAPE)
+            .background(borderColor, HOME_CARD_SHAPE)
+            .padding(borderWidth)
+            .background(MaterialTheme.colorScheme.surface, HOME_CARD_INNER_SHAPE)
             .clipToBounds()
     ) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {

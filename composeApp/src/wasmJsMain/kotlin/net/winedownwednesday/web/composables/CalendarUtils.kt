@@ -25,16 +25,25 @@ private external fun jsIsValidIanaTimezone(tz: JsString): Boolean
 @JsFun(
     """(year, month, day, hour, minute, tz) => {
         try {
-            const dtf = new Intl.DateTimeFormat('en-US', {
-                timeZone: tz,
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit',
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-                hourCycle: 'h23'
-            });
+            let cache = globalThis.__wdwDtfWall;
+            if (!cache) {
+                cache = new Map();
+                globalThis.__wdwDtfWall = cache;
+            }
+            let dtf = cache.get(tz);
+            if (!dtf) {
+                dtf = new Intl.DateTimeFormat('en-US', {
+                    timeZone: tz,
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hourCycle: 'h23'
+                });
+                if (cache.size < 64) cache.set(tz, dtf);
+            }
             const getOffsetMs = (utcMs) => {
                 const parts = dtf.formatToParts(new Date(utcMs));
                 let y = 0, mo = 1, d = 1, h = 0, mi = 0, s = 0;
@@ -81,10 +90,20 @@ private external fun jsLocalWallClockToUtcMillis(
 @JsFun(
     """(utcMs, tz) => {
         try {
-            const parts = new Intl.DateTimeFormat('en-US', {
-                timeZone: tz,
-                timeZoneName: 'short'
-            }).formatToParts(new Date(utcMs));
+            let cache = globalThis.__wdwDtfTzShort;
+            if (!cache) {
+                cache = new Map();
+                globalThis.__wdwDtfTzShort = cache;
+            }
+            let dtf = cache.get(tz);
+            if (!dtf) {
+                dtf = new Intl.DateTimeFormat('en-US', {
+                    timeZone: tz,
+                    timeZoneName: 'short'
+                });
+                if (cache.size < 64) cache.set(tz, dtf);
+            }
+            const parts = dtf.formatToParts(new Date(utcMs));
             for (let i = 0; i < parts.length; i++) {
                 if (parts[i].type === 'timeZoneName') {
                     return parts[i].value || '';
@@ -101,12 +120,22 @@ private external fun jsGetTimezoneShortName(utcMs: Double, tz: JsString): JsStri
 @JsFun(
     """(tz) => {
         try {
-            const parts = new Intl.DateTimeFormat('en-US', {
-                timeZone: tz,
-                year: 'numeric',
-                month: '2-digit',
-                day: '2-digit'
-            }).formatToParts(new Date());
+            let cache = globalThis.__wdwDtfYmd;
+            if (!cache) {
+                cache = new Map();
+                globalThis.__wdwDtfYmd = cache;
+            }
+            let dtf = cache.get(tz);
+            if (!dtf) {
+                dtf = new Intl.DateTimeFormat('en-US', {
+                    timeZone: tz,
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit'
+                });
+                if (cache.size < 64) cache.set(tz, dtf);
+            }
+            const parts = dtf.formatToParts(new Date());
             let y = '', m = '', d = '';
             for (let i = 0; i < parts.length; i++) {
                 const p = parts[i];

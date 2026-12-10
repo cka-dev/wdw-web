@@ -10,7 +10,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -393,25 +392,28 @@ fun ThemeTogglePill(
         state = rememberTooltipState(),
         modifier = modifier
     ) {
-        FloatingActionButton(
-            onClick = onClick,
-            shape = CircleShape,
-            containerColor = WdwOrange,
-            contentColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A),
-            modifier = Modifier.border(
-                width = 1.5.dp,
-                color = if (isDarkTheme) Color(0xFFFFB27F) else Color(0xFFCC5500),
-                shape = CircleShape,
-            ),
-            elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = if (isDarkTheme) 0.dp else 2.dp,
-                pressedElevation = if (isDarkTheme) 2.dp else 4.dp
-            )
+        val ringColor = if (isDarkTheme) Color(0xFFFFB27F) else Color(0xFFCC5500)
+        // Concentric filled circle avoids Skia's drawDRRect stroke shader on SwiftShader.
+        Box(
+            modifier = Modifier
+                .background(ringColor, CircleShape)
+                .padding(1.5.dp)
         ) {
-            Icon(
-                imageVector = if (isDarkTheme) WdwIcons.LightMode else WdwIcons.DarkMode,
-                contentDescription = if (isDarkTheme) "Switch to light mode" else "Switch to dark mode"
-            )
+            FloatingActionButton(
+                onClick = onClick,
+                shape = CircleShape,
+                containerColor = WdwOrange,
+                contentColor = if (isDarkTheme) Color.White else Color(0xFF1A1A1A),
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = if (isDarkTheme) 0.dp else 2.dp,
+                    pressedElevation = if (isDarkTheme) 2.dp else 4.dp
+                )
+            ) {
+                Icon(
+                    imageVector = if (isDarkTheme) WdwIcons.LightMode else WdwIcons.DarkMode,
+                    contentDescription = if (isDarkTheme) "Switch to light mode" else "Switch to dark mode"
+                )
+            }
         }
     }
 }

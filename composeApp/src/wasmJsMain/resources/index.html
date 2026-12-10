@@ -90,9 +90,9 @@
     <link rel="apple-touch-icon" href="/wdw_new_logo.png">
     <link rel="manifest" href="/manifest.json">
 
-    <!-- ===== Preconnect & Preload Hints (performance) ===== -->
-    <link rel="preconnect" href="https://storage.googleapis.com" crossorigin>
-    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <!-- ===== DNS-Prefetch & Preload Hints (performance) ===== -->
+    <link rel="dns-prefetch" href="https://storage.googleapis.com">
+    <link rel="dns-prefetch" href="https://www.gstatic.com">
     <link rel="dns-prefetch" href="https://us-central1-wdw-app-52a3c.cloudfunctions.net">
     <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
     <link rel="preload" as="script" href="/composeApp.js?v=__APP_VERSION__" fetchpriority="high">
@@ -177,8 +177,11 @@
                                         : data.memberSpotlight;
                                     if (sp && sp.profilePictureUrl) addUrl(sp.profilePictureUrl);
                                 }
+                                var warmOpts = window.innerWidth >= 840
+                                    ? { mode: 'cors', credentials: 'same-origin' }
+                                    : { mode: 'cors', credentials: 'same-origin', priority: 'low' };
                                 for (var wi = 0; wi < warmUrls.length; wi++) {
-                                    fetch(warmUrls[wi], { mode: 'cors', priority: 'low' })
+                                    fetch(warmUrls[wi], warmOpts)
                                         .then(function(res) { return res.ok ? res.blob() : null; })
                                         .catch(function() {});
                                 }
