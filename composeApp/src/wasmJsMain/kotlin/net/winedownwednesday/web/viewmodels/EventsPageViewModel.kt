@@ -71,7 +71,15 @@ class EventsPageViewModel(
     private val _showUpcoming = MutableStateFlow(true)
     val showUpcoming: StateFlow<Boolean> = _showUpcoming.asStateFlow()
 
-    fun setShowUpcoming(show: Boolean) { _showUpcoming.value = show }
+    private var hasAutoSwitchedToPast: Boolean = false
+    private var userManuallySelectedTab: Boolean = false
+
+    fun setShowUpcoming(show: Boolean, fromUser: Boolean = true) {
+        if (fromUser) {
+            userManuallySelectedTab = true
+        }
+        _showUpcoming.value = show
+    }
 
     private val _galleryOpen = MutableStateFlow(false)
     val galleryOpen: StateFlow<Boolean> = _galleryOpen.asStateFlow()
@@ -203,19 +211,31 @@ class EventsPageViewModel(
             return todayByTimezone.getOrPut(tz) { CalendarUtils.todayInTimezone(tz) }
         }
 
-        _upcomingEvents.value = eventsToProcess.filter {
+        val upcoming = eventsToProcess.filter {
             val eventDate = it.date.toEventLocalDate() ?: return@filter false
             eventDate >= todayFor(it)
         }.sortedBy { it.date.toEventLocalDate() }
 
-        _pastEvents.value = eventsToProcess.filter {
+        val past = eventsToProcess.filter {
             val eventDate = it.date.toEventLocalDate() ?: return@filter false
             eventDate < todayFor(it)
+        }.sortedByDescending { it.date.toEventLocalDate() }
+
+        _upcomingEvents.value = upcoming
+        _pastEvents.value = past
+
+        _pastEventsByYear.value = past.groupBy {
+            it.date.toEventLocalDate()?.year ?: 0
         }
 
-        _pastEventsByYear.value = _pastEvents.value?.groupBy {
-            it.date.toEventLocalDate()?.year ?: 0
-        } ?: emptyMap()
+        // Auto-switch once to Past Events when there are no upcoming gatherings
+        // so visitors land on rich history instead of an empty screen.
+        if (!hasAutoSwitchedToPast && !userManuallySelectedTab &&
+            upcoming.isEmpty() && past.isNotEmpty()
+        ) {
+            hasAutoSwitchedToPast = true
+            _showUpcoming.value = false
+        }
     }
 
 

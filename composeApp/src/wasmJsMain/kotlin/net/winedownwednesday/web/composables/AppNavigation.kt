@@ -58,8 +58,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -121,6 +129,24 @@ import org.w3c.dom.events.Event
     @Serializable data object Messaging : Route
     @Serializable data object Settings  : Route
 }
+
+// Map a Route to its browser tab title
+internal fun Route.toPageTitle(): String = when (this) {
+    is Route.Home      -> "Wine Down Wednesday — Atlanta Wine Social Club"
+    is Route.About     -> "Our Story — Wine Down Wednesday"
+    is Route.Members   -> "Members — Wine Down Wednesday"
+    is Route.Podcasts  -> "Uncorked Conversations — Wine Down Wednesday"
+    is Route.Events    -> "Gatherings — Wine Down Wednesday"
+    is Route.Wines     -> "The Cellar — Wine Down Wednesday"
+    is Route.Login     -> "Member Login — Wine Down Wednesday"
+    is Route.Profile   -> "Your Profile — Wine Down Wednesday"
+    is Route.Blog      -> "Tasting Notes — Wine Down Wednesday"
+    is Route.Messaging -> "Bubbly Chat — Wine Down Wednesday"
+    is Route.Settings  -> "Settings — Wine Down Wednesday"
+}
+
+@JsFun("(title) => { try { document.title = title; } catch (_) {} }")
+private external fun jsSetDocumentTitle(title: String)
 
 // Map a Route to its URL hash fragment (e.g. Route.Home → "home")
 private fun Route.toHash(): String = when (this) {
@@ -221,6 +247,13 @@ fun AppNavigation(
     val appRepository: AppRepository = koinInject()
     val featureFlags by appRepository.featureFlags.collectAsStateWithLifecycle()
     val whatsNew by appRepository.whatsNew.collectAsStateWithLifecycle()
+    val blogPosts by appRepository.blogPosts.collectAsStateWithLifecycle()
+    val showBlogNav = !blogPosts.isNullOrEmpty()
+    var showContactForm by rememberSaveable { mutableStateOf(false) }
+    var showShortcutsDialog by rememberSaveable { mutableStateOf(false) }
+    var loginStartInSignUp by rememberSaveable { mutableStateOf(false) }
+    val shortcutController = remember { KeyboardShortcutController() }
+    val mainContentFocusRequester = remember { FocusRequester() }
     // --- Nav 3 back stack ------------------------------------------------
     // SavedStateConfiguration is required by the API. An empty config is safe
     // because browser URL hash handles route restoration on reload.
@@ -518,6 +551,11 @@ fun AppNavigation(
             }
     }
 
+    // Keep browser tab title synchronized with the active route
+    LaunchedEffect(currentRoute) {
+        jsSetDocumentTitle(currentRoute.toPageTitle())
+    }
+
     // --- Browser history sync --------------------------------------------
     // Reflect route changes into browser history using replaceState for
     // initial normalization / redirects and pushState for user navigation.
@@ -546,12 +584,16 @@ fun AppNavigation(
 
     // Restore route & deep-link params from URL hash on first launch
     LaunchedEffect(Unit) {
+        val normalizedInitial = initialHash.removePrefix("#").trimEnd('/').substringBefore('?')
+        if (normalizedInitial.equals("contact", ignoreCase = true)) {
+            showContactForm = true
+        }
         val initialTarget = routeFromHash(initialHash)
         if (initialHash.isNotEmpty() && backStack.lastOrNull() != initialTarget) {
             replaceTop(initialTarget, syncHistoryAsReplace = true)
         }
         applyDeepLinkParams(initialHash)
-        if (initialHash.contains('?')) {
+        if (initialHash.contains('?') || normalizedInitial.equals("contact", ignoreCase = true)) {
             val cleanHash = "#${initialTarget.toHash()}"
             jsReplaceHistoryHash(cleanHash, historyIndex)
             lastHandledHash = cleanHash
@@ -568,6 +610,9 @@ fun AppNavigation(
             val eventIdx = jsGetHistoryIdx()
             if (hash == lastHandledHash && eventIdx == lastHandledHistoryIdx) {
                 return
+            }
+            if (hash.removePrefix("#").trimEnd('/').substringBefore('?').equals("contact", ignoreCase = true)) {
+                showContactForm = true
             }
             val targetRoute = routeFromHash(hash)
             val isBrowserBack = fromPopState && eventIdx >= 0 && eventIdx < historyIndex
@@ -651,15 +696,20 @@ fun AppNavigation(
     }
 
     // --- Theme & layout --------------------------------------------------
-    CompositionLocalProvider(LocalFeatureFlags provides featureFlags) {
+    CompositionLocalProvider(
+        LocalFeatureFlags provides featureFlags,
+        LocalKeyboardShortcuts provides shortcutController,
+    ) {
     WdwTheme(isDark = isDarkTheme) {
         val activeUserKey = userEmail.trim().lowercase().takeIf { isLoggedIn && it.isNotBlank() }
         val authAndProfileSettled = isAuthReady && (!isLoggedIn || !isFetchingProfile)
 
-        // ── Contact Us modal (hoisted once across all breakpoints) ──
-        var showContactForm by rememberSaveable { mutableStateOf(false) }
+        // ── Contact Us & Keyboard Shortcuts modals ──────────────────
         if (showContactForm) {
             ContactFormDialog(onDismiss = { showContactForm = false })
+        }
+        if (showShortcutsDialog) {
+            KeyboardShortcutsDialog(onDismiss = { showShortcutsDialog = false })
         }
 
         // ── What's New dialog ─────────────────────────────
@@ -850,6 +900,7 @@ fun AppNavigation(
 
         val isOverlayBlockingPlayer by remember(
             showContactForm,
+            showShortcutsDialog,
             showWhatsNew,
             isPasskeyDialogVisible,
             showEventPromo,
@@ -857,6 +908,7 @@ fun AppNavigation(
         ) {
             derivedStateOf {
                 showContactForm ||
+                    showShortcutsDialog ||
                     showWhatsNew ||
                     isPasskeyDialogVisible ||
                     showEventPromo ||
@@ -867,10 +919,64 @@ fun AppNavigation(
             }
         }
 
+        val isDrawerOpen = sizeInfo.usePhoneBottomNav && (
+            drawerState.currentValue != DrawerValue.Closed ||
+                drawerState.targetValue != DrawerValue.Closed
+            )
+        WdwOverlayEscapeHandler(
+            enabled = isDrawerOpen,
+            priority = 10,
+            onDismiss = { scope.launch { drawerState.close() } },
+        )
+
+        val pageFooter: @Composable () -> Unit = {
+            if (sizeInfo.useCompactNav) {
+                CompactFooter(
+                    modifier = Modifier.fillMaxWidth(),
+                    onContactClick = { showContactForm = true },
+                )
+            } else {
+                Footer(
+                    modifier = Modifier.fillMaxWidth(),
+                    onContactClick = { showContactForm = true },
+                    onShortcutsClick = { showShortcutsDialog = true },
+                )
+            }
+        }
+
+        // Capture-phase DOM listener for `/` (focus search) and `?` (shortcuts help)
+        // ensures e.preventDefault() runs before any browser text input event can
+        // type a stray "/" into the newly focused search field.
+        DisposableEffect(shortcutController) {
+            val handle = jsAttachGlobalSlashAndHelpKeys(
+                hasSearch = { shortcutController.hasSearchFocusHandler() },
+                onSlash = { shortcutController.dispatchFocusSearch() },
+                onQuestion = { showShortcutsDialog = !showShortcutsDialog },
+            )
+            onDispose { jsDisposeGlobalShortcutHandle(handle) }
+        }
+
         // Keep ModalNavigationDrawer always mounted at a single invariant slot
         // across all width classes so crossing the 600dp Compact ↔ Medium
         // breakpoint never disposes NavDisplay, SaveableStateHolder, or
         // SharedTransitionLayout.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (keyEvent.key) {
+                        Key.Escape -> shortcutController.dispatchEscape()
+                        else -> false
+                    }
+                }
+        ) {
+        // First child in focus traversal order (and zIndex=100f) so the very first
+        // keyboard Tab press reveals the Skip pill cleanly above TopNavBar.
+        SkipToMainContentButton(
+            onSkip = { mainContentFocusRequester.requestFocus() },
+            modifier = Modifier.align(Alignment.TopStart),
+        )
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = sizeInfo.usePhoneBottomNav,
@@ -892,6 +998,7 @@ fun AppNavigation(
                             NavDrawerContent(
                                 currentRoute = currentRoute,
                                 isDarkTheme = isDarkTheme,
+                                showBlogNav = showBlogNav,
                                 onThemeToggle = ::toggleTheme,
                                 onContactClick = {
                                     scope.launch { drawerState.close() }
@@ -912,12 +1019,16 @@ fun AppNavigation(
                     TopNavBar(
                         currentRoute        = currentRoute,
                         uiState             = uiState,
-                        onNavigate          = { navigateTo(it) },
+                        onNavigate          = { route ->
+                            if (route == Route.Login) loginStartInSignUp = false
+                            navigateTo(route)
+                        },
                         onLogout            = performLogout,
                         userProfileImageUrl = userProfileData?.profileImageUrl,
                         isCompactScreen     = sizeInfo.useCompactNav,
                         showHamburger       = sizeInfo.usePhoneBottomNav,
                         isDarkTheme         = isDarkTheme,
+                        showBlogNav         = showBlogNav,
                         onThemeToggle       = ::toggleTheme,
                         onHamburgerClick    = {
                             hapticVibrate(
@@ -1023,12 +1134,19 @@ fun AppNavigation(
                                 currentRoute = currentRoute,
                                 uiState = uiState,
                                 isDarkTheme = isDarkTheme,
+                                showBlogNav = showBlogNav,
                                 onThemeToggle = ::toggleTheme,
                                 onNavigate = { navigateTo(it) },
                                 railState = railState,
                             )
                         }
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .focusRequester(mainContentFocusRequester)
+                            .focusTarget()
+                    ) {
                         @OptIn(ExperimentalSharedTransitionApi::class)
                         SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
                         CompositionLocalProvider(LocalSharedTransitionScope provides this) {
@@ -1051,32 +1169,56 @@ fun AppNavigation(
                                     HomePage(
                                         sizeInfo = sizeInfo,
                                         isLoggedIn = isLoggedIn,
-                                        onJoinClick = { navigateTo(Route.Login) }
+                                        userProfileData = userProfileData,
+                                        onJoinClick = {
+                                            loginStartInSignUp = true
+                                            navigateTo(Route.Login)
+                                        },
+                                        onSignInClick = {
+                                            loginStartInSignUp = false
+                                            navigateTo(Route.Login)
+                                        },
+                                        onExploreEventsClick = {
+                                            navigateTo(Route.Events)
+                                        },
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.About> {
                                     AboutPage(
-                                        sizeInfo = sizeInfo
+                                        sizeInfo = sizeInfo,
+                                        onContactClick = { showContactForm = true },
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.Members>   {
                                     MembersPage(
                                         sizeInfo = sizeInfo,
                                         uiState = uiState,
-                                        userProfileData = userProfileData
+                                        userProfileData = userProfileData,
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.Podcasts>  {
                                     PodcastsPage(
                                         sizeInfo = sizeInfo,
                                         isObscured = isOverlayBlockingPlayer,
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.Events>    {
                                     EventsPage(
                                         sizeInfo = sizeInfo,
                                         uiState = uiState,
-                                        authPageViewModel = authViewModel
+                                        authPageViewModel = authViewModel,
+                                        onNavigateToLogin = {
+                                            loginStartInSignUp = false
+                                            navigateTo(Route.Login)
+                                        },
+                                        onNavigateToProfile = {
+                                            navigateTo(Route.Profile)
+                                        },
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.Wines>     {
@@ -1084,7 +1226,8 @@ fun AppNavigation(
                                         sizeInfo = sizeInfo,
                                         isLoggedIn = isLoggedIn,
                                         userName = userProfileData?.name,
-                                        userEmail = userEmail
+                                        userEmail = userEmail,
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.Login>     {
@@ -1092,7 +1235,8 @@ fun AppNavigation(
                                         LoginScreen(
                                             isCompactScreen = sizeInfo.useCompactNav,
                                             onLoginSuccess  = { },
-                                            viewModel       = authViewModel
+                                            viewModel       = authViewModel,
+                                            initialSignUp   = loginStartInSignUp,
                                         )
                                     } else {
                                         Box(modifier = Modifier.fillMaxSize())
@@ -1128,6 +1272,7 @@ fun AppNavigation(
                                     BlogPage(
                                         sizeInfo = sizeInfo,
                                         isLoggedIn = isLoggedIn,
+                                        footerSlot = pageFooter,
                                     )
                                 }
                                 entry<Route.Messaging> {
@@ -1191,41 +1336,20 @@ fun AppNavigation(
                         )
                         } // CompositionLocalProvider(LocalSharedTransitionScope)
                         } // SharedTransitionLayout
-                    // Floating theme toggle — only on wide screens
-                    if (!sizeInfo.useCompactNav && currentRoute !is Route.Messaging) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize(),
-                            contentAlignment = Alignment.BottomEnd
-                        ) {
-                            ThemeTogglePill(
-                                isDarkTheme = isDarkTheme,
-                                onClick     = ::toggleTheme,
-                                modifier    = Modifier.padding(end = 24.dp, bottom = 24.dp)
-                            )
-                        }
-                    }
                     } // content Box
                     } // tablet rail + content Row
 
-                    if (sizeInfo.useCompactNav) {
-                        CompactFooter(onContactClick = { showContactForm = true })
-                        if (sizeInfo.usePhoneBottomNav) {
-                            MobileBottomNavBar(
-                                currentRoute = currentRoute,
-                                uiState      = uiState,
-                                onNavigate   = { navigateTo(it) }
-                            )
-                        }
-                    } else {
-                        Footer(
-                            modifier = Modifier.fillMaxWidth(),
-                            onContactClick = { showContactForm = true },
+                    if (sizeInfo.usePhoneBottomNav) {
+                        MobileBottomNavBar(
+                            currentRoute = currentRoute,
+                            uiState      = uiState,
+                            onNavigate   = { navigateTo(it) }
                         )
                     }
                 }
             }
         }
+        } // root keyboard shortcut Box
     }
     } // CompositionLocalProvider(LocalFeatureFlags)
 }

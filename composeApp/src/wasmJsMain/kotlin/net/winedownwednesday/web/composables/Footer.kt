@@ -5,6 +5,7 @@ import net.winedownwednesday.web.BuildConfig
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -29,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.browser.window
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.utils.WdwDateClock
 import org.jetbrains.compose.resources.painterResource
 import wdw_web.composeapp.generated.resources.Download_on_the_App_Store_Badge_US_UK_RGB_wht_092917
@@ -37,11 +40,8 @@ import wdw_web.composeapp.generated.resources.Res
 import wdw_web.composeapp.generated.resources.ig_logo_96
 import wdw_web.composeapp.generated.resources.yt_logo_96
 
-// ── Accent colour (unchanged across themes) ──────────────
-private val AccentOrange  = Color(0xFFFF7F33)
-
 // ── External links ────────────────────────────────────────
-private const val INSTAGRAM_URL    = "https://www.instagram.com/uncorked.conversations/"
+private const val INSTAGRAM_URL    = "https://www.instagram.com/thewinedownwednesday/"
 private const val YOUTUBE_URL      = "https://www.youtube.com/@uncorked.conversations"
 private const val PLAY_STORE_URL   =
     "https://play.google.com/store/apps/details?id=net.winedownwednesday.android"
@@ -56,18 +56,21 @@ internal const val PRIVACY_POLICY_URL =
 fun Footer(
     modifier: Modifier = Modifier,
     onContactClick: () -> Unit = {},
+    onShortcutsClick: (() -> Unit)? = null,
 ) {
+    val accent = wdwAccentColor()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(androidx.compose.material3.MaterialTheme.colorScheme.primary)
+            .focusGroup()
+            .background(MaterialTheme.colorScheme.primary)
     ) {
-        // Orange accent divider
+        // Brand accent divider
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(2.dp)
-                .background(AccentOrange)
+                .background(accent.copy(alpha = 0.85f))
         )
 
         // ── Main content grid (4 responsive equal-track columns via Compose 1.13 Grid) ──
@@ -81,7 +84,7 @@ fun Footer(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 48.dp, vertical = 14.dp),
+                .padding(horizontal = 48.dp, vertical = 18.dp),
         ) {
             // ── Col 1 · Connect (social icons) ───────────────────────
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -90,7 +93,7 @@ fun Footer(
                     Icon(
                         painter = painterResource(Res.drawable.ig_logo_96),
                         contentDescription = "Instagram",
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
                             .size(24.dp)
                             .clickable { window.open(INSTAGRAM_URL) }
@@ -98,7 +101,7 @@ fun Footer(
                     Icon(
                         painter = painterResource(Res.drawable.yt_logo_96),
                         contentDescription = "YouTube",
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
                             .size(24.dp)
                             .clickable { window.open(YOUTUBE_URL) }
@@ -109,21 +112,34 @@ fun Footer(
             // ── Col 2 · Contact ───────────────────────────────────────
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FooterLabel("Contact")
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Default.Email,
-                        contentDescription = "Email us",
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clickable { onContactClick() }
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.clickable { onContactClick() },
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Default.Email,
+                            contentDescription = "Contact us",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Contact Us",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    }
                     Icon(
                         imageVector = androidx.compose.material.icons.Icons.Default.Phone,
                         contentDescription = "Call us",
-                        tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(22.dp)
                             .clickable { window.open("tel:+14049393370") }
                     )
                 }
@@ -159,7 +175,7 @@ fun Footer(
             }
 
             // ── Col 4 · Legal ─────────────────────────────────────────
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val currentYear = remember {
                     WdwDateClock.currentYear()
                 }
@@ -167,14 +183,40 @@ fun Footer(
                 Text(
                     text = "© $currentYear Wine Down Wednesday · v${BuildConfig.VERSION}",
                     fontSize = 11.sp,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.5f),
+                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.76f),
                 )
-                Text(
-                    text = "Privacy Policy",
-                    fontSize = 11.sp,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.5f),
-                    modifier = Modifier.clickable { window.open(PRIVACY_POLICY_URL) }
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Privacy Policy",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
+                        modifier = Modifier.clickable { window.open(PRIVACY_POLICY_URL) }
+                    )
+                    if (onShortcutsClick != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.clickable { onShortcutsClick() },
+                        ) {
+                            Icon(
+                                imageVector = WdwIcons.Keyboard,
+                                contentDescription = "Keyboard shortcuts",
+                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Shortcuts (?)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -189,35 +231,37 @@ private fun FooterLabel(text: String) {
         text = text.uppercase(),
         fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
-        color = AccentOrange,
+        color = wdwAccentColor(),
         letterSpacing = 1.sp
     )
 }
 
 // ──────────────────────────────────────────────────────────
-//  Slim compact footer — above bottom nav bar on mobile
+//  Slim compact footer — rendered at the bottom of scrollable pages on mobile
 // ──────────────────────────────────────────────────────────
 @Composable
 fun CompactFooter(
     modifier: Modifier = Modifier,
     onContactClick: () -> Unit = {},
 ) {
+    val accent = wdwAccentColor()
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(androidx.compose.material3.MaterialTheme.colorScheme.primary)
+            .focusGroup()
+            .background(MaterialTheme.colorScheme.primary)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(AccentOrange.copy(alpha = 0.5f))
+                .background(accent.copy(alpha = 0.55f))
         )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -229,7 +273,7 @@ fun CompactFooter(
                 Icon(
                     painter = painterResource(Res.drawable.ig_logo_96),
                     contentDescription = "Instagram",
-                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .size(20.dp)
                         .clickable { window.open(INSTAGRAM_URL) }
@@ -237,7 +281,7 @@ fun CompactFooter(
                 Icon(
                     painter = painterResource(Res.drawable.yt_logo_96),
                     contentDescription = "YouTube",
-                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .size(20.dp)
                         .clickable { window.open(YOUTUBE_URL) }
@@ -245,7 +289,7 @@ fun CompactFooter(
                 Icon(
                     imageVector = androidx.compose.material.icons.Icons.Default.Email,
                     contentDescription = "Contact Us",
-                    tint = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                    tint = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .size(20.dp)
                         .clickable { onContactClick() }
@@ -282,14 +326,15 @@ fun CompactFooter(
             ) {
                 Text(
                     text = "Privacy",
-                    fontSize = 10.sp,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.65f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
                     modifier = Modifier.clickable { window.open(PRIVACY_POLICY_URL) }
                 )
                 Text(
                     text = "v${BuildConfig.VERSION}",
-                    fontSize = 9.sp,
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f),
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.62f),
                 )
             }
         }

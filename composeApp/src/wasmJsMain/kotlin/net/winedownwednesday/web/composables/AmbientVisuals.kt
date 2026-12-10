@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -47,6 +48,11 @@ import androidx.compose.ui.draw.innerShadow
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -386,7 +392,7 @@ fun rememberWdwHeroMeshPainter(isDark: Boolean): MeshGradientPainter =
                 setVertex(1, 1, position = Offset(0.5f, 0.5f), color = Color(0xFFEFD4B4))
                 setVertex(1, 2, position = Offset(1.0f, 0.5f), color = Color(0xFFF7E4D8))
 
-                setVertex(2, 0, position = Offset(0.0f, 1.0f), color = Color(0xFFFEFDF9))
+                setVertex(2, 0, position = Offset(0.0f, 1.0f), color = Color(0xFFFAF6EE))
                 setVertex(2, 1, position = Offset(0.5f, 1.0f), color = Color(0xFFF4EBD9))
                 setVertex(2, 2, position = Offset(1.0f, 1.0f), color = Color(0xFFFAF3E6))
             }
@@ -551,12 +557,31 @@ fun WdwConnectedToggleGroup(
     val toggleColors = ToggleButtonDefaults.colors(
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface,
-        checkedContainerColor = WdwOrange,
+        checkedContainerColor = WdwOrangeButton,
         checkedContentColor = Color.White,
     )
 
     Row(
-        modifier = modifier,
+        modifier = modifier
+            .focusGroup()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || options.size <= 1) {
+                    return@onPreviewKeyEvent false
+                }
+                when (keyEvent.key) {
+                    Key.DirectionLeft -> {
+                        val prev = (selectedIndex - 1).mod(options.size)
+                        onSelect(prev)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        val next = (selectedIndex + 1).mod(options.size)
+                        onSelect(next)
+                        true
+                    }
+                    else -> false
+                }
+            },
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
     ) {
         options.forEachIndexed { index, label ->
@@ -593,7 +618,7 @@ fun WdwSplitActionButton(
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
     menuContentDescription: String = "More options",
-    containerColor: Color = WdwOrange,
+    containerColor: Color = WdwOrangeButton,
     contentColor: Color = Color.White,
     modifier: Modifier = Modifier,
     menuContent: @Composable () -> Unit,

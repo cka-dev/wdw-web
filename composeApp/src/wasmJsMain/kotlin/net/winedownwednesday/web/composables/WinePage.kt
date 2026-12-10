@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,7 +98,8 @@ fun WinePage(
     sizeInfo: WindowSizeInfo,
     isLoggedIn: Boolean = false,
     userName: String? = null,
-    userEmail: String? = null
+    userEmail: String? = null,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val viewModel: WinePageViewModel = koinInject()
     val wines by viewModel.wineList.collectAsStateWithLifecycle()
@@ -129,6 +131,42 @@ fun WinePage(
     val filteredWines = remember(wines, searchQuery) {
         wines?.filter { it.matchesQuery(searchQuery) } ?: emptyList()
     }
+
+    // On wide desktop split-pane, auto-preview the first matching wine without
+    // writing into viewModel.selectedWine (so resizing < 840dp never pops an
+    // unexpected modal over the mobile list or steals SearchBar focus).
+    val desktopDisplayedWine = remember(filteredWines, selectedWine) {
+        val sel = selectedWine
+        when {
+            filteredWines.isEmpty() -> null
+            sel != null && filteredWines.any { it.id == sel.id } -> sel
+            else -> filteredWines.first()
+        }
+    }
+    val activeDetailWine = if (sizeInfo.useCompactNav) selectedWine else desktopDisplayedWine
+
+    // Ensure reviews load for the auto-previewed first wine on Desktop
+    LaunchedEffect(sizeInfo.useCompactNav, desktopDisplayedWine?.id, selectedWine?.id, isLoggedIn) {
+        val preview = desktopDisplayedWine
+        if (!sizeInfo.useCompactNav && preview != null && selectedWine == null) {
+            viewModel.loadReviewsForWine(preview.id)
+            if (isLoggedIn) {
+                viewModel.loadMyReview(preview.id)
+            }
+        }
+    }
+
+    // Dismiss compact wine detail sheet cleanly on Escape
+    WdwOverlayEscapeHandler(
+        enabled = sizeInfo.useCompactNav &&
+            selectedWine != null &&
+            reviewDraft == null &&
+            flagDraft == null &&
+            deleteConfirmWineId == null &&
+            qrDialogWineId == null,
+        priority = 5,
+        onDismiss = { viewModel.clearSelectedWine() },
+    )
 
     // Auto-select a wine by name when navigated from a Vino card; clear if unmatched once
     // network refresh completes (never discard on stale IndexedDB cache hydration).
@@ -264,8 +302,18 @@ fun WinePage(
                     }
                 }
             }
+            RegisterSearchShortcut(
+                enabled = params.canRestoreFocus,
+                onFocusSearch = {
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                        // Ignore if detached
+                    }
+                },
+            )
             SearchBar(
-                label = "Search our wine list",
+                label = "Search wines",
                 query = params.query,
                 onQueryChange = params.onQueryChange,
                 modifier = Modifier
@@ -316,6 +364,7 @@ fun WinePage(
                 onRecommendationWineClick = selectRecommendedWine,
                 showShareMenu = showShareMenu,
                 onShowShareMenuChange = { showShareMenu = it },
+                footerSlot = footerSlot,
             )
         } else {
             val listFraction = when (sizeInfo.widthClass) {
@@ -324,7 +373,7 @@ fun WinePage(
             }
             LargeScreenWinePage(
                 filteredWines = filteredWines,
-                selectedWine = selectedWine,
+                selectedWine = desktopDisplayedWine,
                 viewModel = viewModel,
                 isLoggedIn = isLoggedIn,
                 userName = userName,
@@ -352,6 +401,7 @@ fun WinePage(
                 onRecommendationWineClick = selectRecommendedWine,
                 showShareMenu = showShareMenu,
                 onShowShareMenuChange = { showShareMenu = it },
+                footerSlot = footerSlot,
             )
         }
     }
@@ -368,8 +418,8 @@ fun WinePage(
     // Hoisted dialogs above sizeInfo.useCompactNav so resizing across 840dp never loses drafts;
     // scoped to active selectedWine so persisted F5 drafts never pop over an empty list or wrong wine.
     val activeDraft = reviewDraft
-    if (activeDraft != null && isLoggedIn && selectedWine?.id == activeDraft.wineId) {
-        val draftWineName = selectedWine?.takeIf { it.id == activeDraft.wineId }?.name
+    if (activeDraft != null && isLoggedIn && activeDetailWine?.id == activeDraft.wineId) {
+        val draftWineName = activeDetailWine.takeIf { it.id == activeDraft.wineId }?.name
             ?: wines?.firstOrNull { it.id == activeDraft.wineId }?.name
             ?: "Wine"
         key(activeDraft.wineId) {
@@ -392,7 +442,7 @@ fun WinePage(
     }
 
     val activeFlag = flagDraft
-    if (activeFlag != null && isLoggedIn && selectedWine?.id == activeFlag.wineId) {
+    if (activeFlag != null && isLoggedIn && activeDetailWine?.id == activeFlag.wineId) {
         key(activeFlag.wineId, activeFlag.reviewerEmail) {
             FlagReviewDialog(
                 isFlagging = isFlaggingReview,
@@ -457,17 +507,25 @@ fun WineListItem(
             modifier = Modifier
                 .padding(16.dp)
         ){
-            WdwAsyncImage(
-                url = wine.imageUrl,
-                contentDescription = "${wine.name}'s picture",
-                decodeWidthPx = 240,
-                decodeHeightPx = 240,
-                cacheTag = "wineThumb240",
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .size(80.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-            )
+                    .background(WdwWineBackdrop, RoundedCornerShape(10.dp))
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                WdwAsyncImage(
+                    url = wine.imageUrl,
+                    contentDescription = "${wine.name}'s picture",
+                    decodeWidthPx = 240,
+                    decodeHeightPx = 240,
+                    scale = Scale.FIT,
+                    cacheTag = "wineThumbFit240",
+                    placeholderColor = Color.Transparent,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Spacer(modifier = Modifier.width(16.dp))
 
             Column(
@@ -541,6 +599,7 @@ fun WineDetail(
     scrollState: ScrollState = rememberScrollState(),
     showShareMenuOverride: Boolean? = null,
     onShowShareMenuChange: ((Boolean) -> Unit)? = null,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
     val myReview by viewModel.myReviewForSelectedWine.collectAsStateWithLifecycle()
@@ -557,9 +616,13 @@ fun WineDetail(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
             .verticalScroll(scrollState)
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
         DisableSelection {
             WineRatingBadge(averageRating = wine.averageRating, reviewCount = wine.reviewCount)
         }
@@ -621,21 +684,27 @@ fun WineDetail(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        WdwAsyncImage(
-            url = wine.imageUrl,
-            contentDescription = "Wine Image",
-            decodeWidthPx = 800,
-            decodeHeightPx = 600,
-            scale = coil3.size.Scale.FIT,
-            cacheTag = "wineDetail800",
-            contentScale = ContentScale.Fit,
-            placeholderColor = Color.Transparent,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(300.dp)
-                .clip(RoundedCornerShape(16.dp)),
-            fallback = { WineImageFallback() },
-        )
+                .background(WdwWineBackdrop, RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            WdwAsyncImage(
+                url = wine.imageUrl,
+                contentDescription = "Wine Image",
+                decodeWidthPx = 800,
+                decodeHeightPx = 600,
+                scale = coil3.size.Scale.FIT,
+                cacheTag = "wineDetail800",
+                contentScale = ContentScale.Fit,
+                placeholderColor = Color.Transparent,
+                modifier = Modifier.fillMaxSize(),
+                fallback = { WineImageFallback() },
+            )
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
 
@@ -697,6 +766,11 @@ fun WineDetail(
             onRequestDeleteConfirm = { viewModel.openDeleteConfirm(wine.id) },
             onRequestFlagReview = { email -> viewModel.openFlagReview(wine.id, email, userEmail) },
         )
+        } // end padded detail content
+        Spacer(modifier = Modifier.height(16.dp))
+        DisableSelection {
+            footerSlot()
+        }
     }
     }
 }
@@ -719,15 +793,7 @@ fun WineCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            WdwAsyncImage(
-                url = wine.imageUrl,
-                contentDescription = "${wine.name} Image",
-                decodeWidthPx = 720,
-                decodeHeightPx = 720,
-                scale = Scale.FIT,
-                cacheTag = "wine720",
-                contentScale = ContentScale.Fit,
-                placeholderColor = Color.Transparent,
+            Box(
                 modifier = Modifier
                     .wdwSharedElementManaged(
                         key = "wine_img_${wine.id}",
@@ -735,9 +801,23 @@ fun WineCard(
                     )
                     .fillMaxWidth()
                     .height(260.dp)
-                    .clip(RoundedCornerShape(16.dp)),
-                fallback = { WineImageFallback() },
-            )
+                    .background(WdwWineBackdrop, RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                WdwAsyncImage(
+                    url = wine.imageUrl,
+                    contentDescription = "${wine.name} Image",
+                    decodeWidthPx = 720,
+                    decodeHeightPx = 720,
+                    scale = Scale.FIT,
+                    cacheTag = "wine720",
+                    contentScale = ContentScale.Fit,
+                    placeholderColor = Color.Transparent,
+                    modifier = Modifier.fillMaxSize(),
+                    fallback = { WineImageFallback() },
+                )
+            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -790,39 +870,25 @@ fun WineDetailPopup(
     onShowShareMenuChange: ((Boolean) -> Unit)? = null,
     onDismissRequest: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(onClick = onDismissRequest),
-        contentAlignment = Alignment.Center,
+    WdwModalOverlay(
+        onDismissRequest = onDismissRequest,
+        maxWidth = 560.dp,
+        widthFraction = 0.94f,
+        maxHeightFraction = 0.88f,
+        showCrest = false,
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .fillMaxHeight(0.88f)
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 560.dp)
-                .padding(vertical = 16.dp)
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                ) { /* consume backdrop click */ }
-        ) {
-            WineDetailContent(
-                wine = wine,
-                viewModel = viewModel,
-                isLoggedIn = isLoggedIn,
-                userName = userName,
-                userEmail = userEmail,
-                isDetailVisible = isDetailVisible,
-                scrollState = scrollState,
-                showShareMenuOverride = showShareMenuOverride,
-                onShowShareMenuChange = onShowShareMenuChange,
-                onCloseClick = onDismissRequest,
-            )
-        }
+        WineDetailContent(
+            wine = wine,
+            viewModel = viewModel,
+            isLoggedIn = isLoggedIn,
+            userName = userName,
+            userEmail = userEmail,
+            isDetailVisible = isDetailVisible,
+            scrollState = scrollState,
+            showShareMenuOverride = showShareMenuOverride,
+            onShowShareMenuChange = onShowShareMenuChange,
+            onCloseClick = onDismissRequest,
+        )
     }
 }
 
@@ -839,6 +905,7 @@ fun WineDetailContent(
     onShowShareMenuChange: ((Boolean) -> Unit)? = null,
     onCloseClick: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
     val reviews by viewModel.reviewsForSelectedWine.collectAsStateWithLifecycle()
     val myReview by viewModel.myReviewForSelectedWine.collectAsStateWithLifecycle()
     val isLoadingReviews by viewModel.isLoadingReviews.collectAsStateWithLifecycle()
@@ -870,168 +937,209 @@ fun WineDetailContent(
 
     val shareUrl = buildShareUrl("wine", wine.id.toString())
 
-    SelectionContainer {
-    Column(
-        modifier = Modifier
-            .padding(16.dp)
-            .verticalScroll(scrollState),
-        verticalArrangement = Arrangement.Top
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = wine.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                DisableSelection {
-                    WineRatingBadge(
-                        averageRating = wine.averageRating,
-                        reviewCount = wine.reviewCount
-                    )
-                }
-            }
-            DisableSelection {
-                IconButton(onClick = onCloseClick) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close"
-                    )
-                }
-            }
+    if (shareConfirmation != null) {
+        LaunchedEffect(shareConfirmation) {
+            kotlinx.coroutines.delay(1500)
+            shareConfirmation = null
         }
-
-        // Action buttons row — Expressive SplitButton (Share + QR Code)
-        val shareOrCopy = rememberShareOrCopy()
-        var localShowShareMenu by rememberSaveable(wine.id) { mutableStateOf(false) }
-        val showShareMenu = showShareMenuOverride ?: localShowShareMenu
-        val setShowShareMenu: (Boolean) -> Unit = { expanded ->
-            if (onShowShareMenuChange != null) onShowShareMenuChange(expanded)
-            else localShowShareMenu = expanded
-        }
-        DisableSelection {
-        WdwSplitActionButton(
-            label = if (shareConfirmation != null) "Copied!" else "Share",
-            leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
-            onPrimaryClick = {
-                val usedNative = shareOrCopy(
-                    shareUrl,
-                    wine.name,
-                    "Check out this wine: ${wine.name}"
-                )
-                shareConfirmation = if (usedNative) null else "Link copied!"
-            },
-            menuExpanded = showShareMenu,
-            onMenuExpandedChange = setShowShareMenu,
-            menuContentDescription = "More share options",
-            containerColor = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
-        ) {
-            androidx.compose.material3.DropdownMenuItem(
-                text = { Text("Show QR Code") },
-                leadingIcon = {
-                    Icon(WdwIcons.QrCode2, contentDescription = null, tint = WdwOrange)
-                },
-                onClick = {
-                    setShowShareMenu(false)
-                    viewModel.setQrDialogWineId(wine.id)
-                },
-            )
-        }
-        }
-
-        if (shareConfirmation != null) {
-            LaunchedEffect(shareConfirmation) {
-                kotlinx.coroutines.delay(1500)
-                shareConfirmation = null
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        WdwAsyncImage(
-            url = wine.imageUrl,
-            contentDescription = "${wine.name} Image",
-            decodeWidthPx = 720,
-            decodeHeightPx = 720,
-            scale = Scale.FIT,
-            cacheTag = "wine720",
-            contentScale = ContentScale.Fit,
-            placeholderColor = Color.Transparent,
-            modifier = Modifier
-                .wdwSharedElementManaged(
-                    key = "wine_img_${wine.id}",
-                    visible = isDetailVisible,
-                )
-                .fillMaxWidth()
-                .height(280.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .align(Alignment.CenterHorizontally),
-            fallback = { WineImageFallback() },
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        WineSpecsGrid(wine = wine)
-
-        Text(
-            text = wine.technicalDetails,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        if (!wine.whyWeLovedIt.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Why we loved it:",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = wine.whyWeLovedIt,
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
-
-        reviewDeleteError?.let { deleteErr ->
-            ReviewDeleteErrorBanner(
-                message = deleteErr,
-                onDismiss = { viewModel.clearReviewDeleteError() },
-            )
-        }
-
-        ReviewsSection(
-            wineId = wine.id,
-            isLoggedIn = isLoggedIn,
-            userName = userName,
-            userEmail = userEmail,
-            reviews = displayReviews,
-            myReview = displayMyReview,
-            isLoading = displayIsLoading,
-            isDeletingReview = isDeletingReview,
-            hasFetchedReviews = displayHasFetched,
-            isFlaggingReview = isFlaggingReview,
-            flagSuccess = flagSuccess,
-            flagError = flagError,
-            onWriteReviewClick = { viewModel.openWriteReview(wine.id, displayMyReview, userEmail) },
-            onEditReviewClick = { viewModel.openWriteReview(wine.id, displayMyReview, userEmail) },
-            onDeleteReview = { viewModel.deleteMyReview(it) },
-            onFlagReview = { email, reason -> viewModel.flagReview(wine.id, email, reason) },
-            onClearFlagFeedback = { viewModel.clearFlagFeedback() },
-            onRetryLoadReviews = {
-                viewModel.loadReviewsForWine(wine.id, forceRefresh = true)
-                if (isLoggedIn) {
-                    viewModel.loadMyReview(wine.id, forceRefresh = true)
-                }
-            },
-            expandedReviewKeys = expandedReviewKeys,
-            onToggleReviewExpanded = { viewModel.toggleReviewExpanded(it) },
-            onRequestDeleteConfirm = { viewModel.openDeleteConfirm(wine.id) },
-            onRequestFlagReview = { email -> viewModel.openFlagReview(wine.id, email, userEmail) },
-        )
     }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.Top,
+            ) {
+                // Warm-ivory full-bleed bottle showcase pedestal at top
+                DisableSelection {
+                    Box(
+                        modifier = Modifier
+                            .wdwSharedElementManaged(
+                                key = "wine_img_${wine.id}",
+                                visible = isDetailVisible,
+                            )
+                            .fillMaxWidth()
+                            .height(250.dp)
+                            .background(WdwWineBackdrop)
+                            .padding(horizontal = 24.dp, vertical = 18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WdwAsyncImage(
+                            url = wine.imageUrl,
+                            contentDescription = "${wine.name} Image",
+                            decodeWidthPx = 720,
+                            decodeHeightPx = 720,
+                            scale = Scale.FIT,
+                            cacheTag = "wine720",
+                            contentScale = ContentScale.Fit,
+                            placeholderColor = Color.Transparent,
+                            modifier = Modifier.fillMaxSize(),
+                            fallback = { WineImageFallback() },
+                        )
+                    }
+                }
+                HorizontalDivider(color = wdwModalBorderColor(isDark).copy(alpha = 0.65f))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                ) {
+                    DisableSelection {
+                        WineRatingBadge(
+                            averageRating = wine.averageRating,
+                            reviewCount = wine.reviewCount,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = wine.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    val subtitle = listOf(wine.type, wine.year, wine.country)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    if (subtitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Expressive SplitButton (Share + QR Code)
+                    val shareOrCopy = rememberShareOrCopy()
+                    var localShowShareMenu by rememberSaveable(wine.id) { mutableStateOf(false) }
+                    val showShareMenu = showShareMenuOverride ?: localShowShareMenu
+                    val setShowShareMenu: (Boolean) -> Unit = { expanded ->
+                        if (onShowShareMenuChange != null) onShowShareMenuChange(expanded)
+                        else localShowShareMenu = expanded
+                    }
+                    DisableSelection {
+                        WdwSplitActionButton(
+                            label = if (shareConfirmation != null) "Copied!" else "Share",
+                            leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+                            onPrimaryClick = {
+                                val usedNative = shareOrCopy(
+                                    shareUrl,
+                                    wine.name,
+                                    "Check out this wine: ${wine.name}"
+                                )
+                                shareConfirmation = if (usedNative) null else "Link copied!"
+                            },
+                            menuExpanded = showShareMenu,
+                            onMenuExpandedChange = setShowShareMenu,
+                            menuContentDescription = "More share options",
+                            containerColor = if (shareConfirmation != null) Color(0xFF2E7D32) else WdwOrangeButton,
+                        ) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Show QR Code") },
+                                leadingIcon = {
+                                    Icon(WdwIcons.QrCode2, contentDescription = null, tint = wdwAccentColor())
+                                },
+                                onClick = {
+                                    setShowShareMenu(false)
+                                    viewModel.setQrDialogWineId(wine.id)
+                                },
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    WineSpecsGrid(wine = wine)
+
+                    if (wine.technicalDetails.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = wine.technicalDetails,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (!wine.whyWeLovedIt.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Why we loved it",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = wdwAccentColor(),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = wine.whyWeLovedIt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+
+                    reviewDeleteError?.let { deleteErr ->
+                        ReviewDeleteErrorBanner(
+                            message = deleteErr,
+                            onDismiss = { viewModel.clearReviewDeleteError() },
+                        )
+                    }
+
+                    ReviewsSection(
+                        wineId = wine.id,
+                        isLoggedIn = isLoggedIn,
+                        userName = userName,
+                        userEmail = userEmail,
+                        reviews = displayReviews,
+                        myReview = displayMyReview,
+                        isLoading = displayIsLoading,
+                        isDeletingReview = isDeletingReview,
+                        hasFetchedReviews = displayHasFetched,
+                        isFlaggingReview = isFlaggingReview,
+                        flagSuccess = flagSuccess,
+                        flagError = flagError,
+                        onWriteReviewClick = { viewModel.openWriteReview(wine.id, displayMyReview, userEmail) },
+                        onEditReviewClick = { viewModel.openWriteReview(wine.id, displayMyReview, userEmail) },
+                        onDeleteReview = { viewModel.deleteMyReview(it) },
+                        onFlagReview = { email, reason -> viewModel.flagReview(wine.id, email, reason) },
+                        onClearFlagFeedback = { viewModel.clearFlagFeedback() },
+                        onRetryLoadReviews = {
+                            viewModel.loadReviewsForWine(wine.id, forceRefresh = true)
+                            if (isLoggedIn) {
+                                viewModel.loadMyReview(wine.id, forceRefresh = true)
+                            }
+                        },
+                        expandedReviewKeys = expandedReviewKeys,
+                        onToggleReviewExpanded = { viewModel.toggleReviewExpanded(it) },
+                        onRequestDeleteConfirm = { viewModel.openDeleteConfirm(wine.id) },
+                        onRequestFlagReview = { email -> viewModel.openFlagReview(wine.id, email, userEmail) },
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.matchParentSize()) {
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(scrollState),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(top = 56.dp, bottom = 12.dp, end = 3.dp),
+                style = wdwScrollbarStyle()
+            )
+        }
+
+        WdwModalCloseButton(
+            onClick = onCloseClick,
+            overMedia = true,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(14.dp),
+        )
     }
 }
 
@@ -1094,6 +1202,7 @@ fun CompactScreenWinePage(
     onRecommendationWineClick: ((String) -> Unit)? = null,
     showShareMenu: Boolean? = null,
     onShowShareMenuChange: ((Boolean) -> Unit)? = null,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
@@ -1202,6 +1311,12 @@ fun CompactScreenWinePage(
                         }
                     }
                 }
+                item(key = "wine_compact_footer", contentType = "footer") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        footerSlot()
+                    }
+                }
             }
         }
         }
@@ -1261,6 +1376,7 @@ fun LargeScreenWinePage(
     onRecommendationWineClick: ((String) -> Unit)? = null,
     showShareMenu: Boolean? = null,
     onShowShareMenuChange: ((Boolean) -> Unit)? = null,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
 
@@ -1389,6 +1505,7 @@ fun LargeScreenWinePage(
             Card(
                 modifier = Modifier.padding(16.dp),
                 elevation = CardDefaults.cardElevation(4.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ){
                 AnimatedContent(
                     targetState = selectedWine,
@@ -1400,15 +1517,24 @@ fun LargeScreenWinePage(
                     label = "wineDetailTransition",
                 ) { wine ->
                     if (wine == null) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Select a wine to see details",
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) {
+                                        "No wines match \"$searchQuery\""
+                                    } else {
+                                        "Select a wine to see details"
+                                    },
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            footerSlot()
                         }
                     } else {
                         // Detach outgoing fadeOut pane from the shared detailScrollState so
@@ -1427,6 +1553,7 @@ fun LargeScreenWinePage(
                             scrollState = paneScrollState,
                             showShareMenuOverride = showShareMenu,
                             onShowShareMenuChange = onShowShareMenuChange,
+                            footerSlot = footerSlot,
                         )
                     }
                 }

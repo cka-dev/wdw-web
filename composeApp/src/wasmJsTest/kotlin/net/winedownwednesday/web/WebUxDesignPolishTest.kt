@@ -1,0 +1,419 @@
+package net.winedownwednesday.web
+
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.v2.runComposeUiTest
+import kotlinx.coroutines.test.runTest
+import net.winedownwednesday.web.composables.HeightClass
+import net.winedownwednesday.web.composables.KeyboardShortcutController
+import net.winedownwednesday.web.composables.MenuEntry
+import net.winedownwednesday.web.composables.MobileBottomNavBar
+import net.winedownwednesday.web.composables.Route
+import net.winedownwednesday.web.composables.TopNavBar
+import net.winedownwednesday.web.composables.WdwBurgundy
+import net.winedownwednesday.web.composables.WdwBurgundyLight
+import net.winedownwednesday.web.composables.WdwContextMenuCard
+import net.winedownwednesday.web.composables.WdwModalCloseButton
+import net.winedownwednesday.web.composables.WdwModalOverlay
+import net.winedownwednesday.web.composables.WdwOrange
+import net.winedownwednesday.web.composables.WdwOrangeLightText
+import net.winedownwednesday.web.composables.WdwTabletNavigationRail
+import net.winedownwednesday.web.composables.WdwTheme
+import net.winedownwednesday.web.composables.WidthClass
+import net.winedownwednesday.web.composables.WindowSizeInfo
+import net.winedownwednesday.web.composables.resolveFullscreenStableWindowSize
+import net.winedownwednesday.web.composables.toPageTitle
+import net.winedownwednesday.web.composables.wdwAccentColor
+import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.viewmodels.EventsPageViewModel
+import net.winedownwednesday.web.viewmodels.HomePageViewModel
+import net.winedownwednesday.web.viewmodels.LoginUIState
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalTestApi::class)
+class WebUxDesignPolishTest {
+
+    @Test
+    fun themeSchemesCompleteWithZeroPurpleFallbackAndEditorialIvoryLight() = runComposeUiTest {
+        var darkPrimaryContainer: Color? = null
+        var darkTertiary: Color? = null
+        var darkAccent: Color? = null
+        var lightBg: Color? = null
+        var lightPrimary: Color? = null
+        var lightAccent: Color? = null
+        var isDark by mutableStateOf(true)
+
+        setContent {
+            WdwTheme(isDark = isDark) {
+                val cs = MaterialTheme.colorScheme
+                if (isDark) {
+                    darkPrimaryContainer = cs.primaryContainer
+                    darkTertiary = cs.tertiary
+                    darkAccent = wdwAccentColor(true)
+                } else {
+                    lightBg = cs.background
+                    lightPrimary = cs.primary
+                    lightAccent = wdwAccentColor(false)
+                }
+            }
+        }
+
+        waitForIdle()
+        // Material 3 default dark primaryContainer fallback is #4F378B (purple)
+        assertNotEquals(Color(0xFF4F378B), darkPrimaryContainer)
+        assertEquals(Color(0xFF2D1E16), darkPrimaryContainer)
+        assertEquals(WdwBurgundy, darkTertiary)
+        assertEquals(WdwOrange, darkAccent)
+
+        isDark = false
+        waitForIdle()
+        assertEquals(Color(0xFFFAF6EE), lightBg)
+        assertEquals(Color(0xFFF3ECDF), lightPrimary)
+        assertEquals(WdwOrangeLightText, lightAccent)
+        assertNotEquals(WdwBurgundy, WdwBurgundyLight)
+    }
+
+    @Test
+    fun keyboardShortcutControllerHonorsLifoPriorityAndSearchDispatch() {
+        val controller = KeyboardShortcutController()
+        val order = mutableListOf<String>()
+
+        assertFalse(controller.dispatchEscape())
+        assertFalse(controller.dispatchFocusSearch())
+
+        val disposeDetail = controller.registerEscapeHandler(priority = 5) { order.add("detail") }
+        val disposeGallery = controller.registerEscapeHandler(priority = 20) { order.add("gallery") }
+
+        assertTrue(controller.dispatchEscape())
+        assertEquals(listOf("gallery"), order)
+
+        disposeGallery()
+        assertTrue(controller.dispatchEscape())
+        assertEquals(listOf("gallery", "detail"), order)
+
+        disposeDetail()
+        assertFalse(controller.dispatchEscape())
+
+        var searchFocused = false
+        val disposeSearch = controller.registerSearchFocus { searchFocused = true }
+        assertTrue(controller.dispatchFocusSearch())
+        assertTrue(searchFocused)
+
+        disposeSearch()
+        assertFalse(controller.dispatchFocusSearch())
+    }
+
+    @Test
+    fun contextMenuCardRendersStandardAndVinoActionsWithBadges() = runComposeUiTest {
+        var invokedAction: String? = null
+        var closed = false
+        val fakeSession = object : TextContextMenuSession {
+            override fun close() {
+                closed = true
+            }
+        }
+        val entries = listOf(
+            MenuEntry.Action(
+                key = "copy",
+                label = "Copy",
+                icon = WdwIcons.ContentCopy,
+                shortcutMac = "⌘C",
+                shortcutOther = "Ctrl+C",
+                onInvoke = { s, _ ->
+                    invokedAction = "copy"
+                    s.close()
+                },
+            ),
+            MenuEntry.Separator,
+            MenuEntry.Action(
+                key = "vino_improve",
+                label = "Improve with Vino",
+                icon = WdwIcons.AutoAwesome,
+                badge = "Vino",
+                isAccent = true,
+                onInvoke = { s, _ ->
+                    invokedAction = "vino_improve"
+                    s.close()
+                },
+            ),
+        )
+
+        setContent {
+            WdwTheme(isDark = true) {
+                WdwContextMenuCard(
+                    entries = entries,
+                    session = fakeSession,
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Copy").assertIsDisplayed()
+        onNodeWithText("Improve with Vino").assertIsDisplayed()
+        onNodeWithText("Vino").assertIsDisplayed()
+
+        onNodeWithText("Improve with Vino").performClick()
+        waitForIdle()
+        assertEquals("vino_improve", invokedAction)
+        assertTrue(closed)
+    }
+
+    @Test
+    fun topNavBarDynamicallyHidesTastingNotesAndIncludesThemeToggle() = runComposeUiTest {
+        var showBlog by mutableStateOf(false)
+        var themeToggleCount = 0
+
+        setContent {
+            WdwTheme(isDark = true) {
+                TopNavBar(
+                    currentRoute = Route.Home,
+                    uiState = LoginUIState.Idle,
+                    onNavigate = {},
+                    onLogout = {},
+                    isCompactScreen = false,
+                    isDarkTheme = true,
+                    showBlogNav = showBlog,
+                    onThemeToggle = { themeToggleCount++ },
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Home").assertIsDisplayed()
+        onNodeWithText("Tasting Notes").assertDoesNotExist()
+        onNodeWithContentDescription("Switch to light mode").performClick()
+        assertEquals(1, themeToggleCount)
+
+        showBlog = true
+        waitForIdle()
+        onNodeWithText("Tasting Notes").assertIsDisplayed()
+    }
+
+    @Test
+    fun mobileBottomNavAndTabletRailHideBubblyChatWhenLoggedOut() = runComposeUiTest {
+        var authState by mutableStateOf<LoginUIState>(LoginUIState.Idle)
+
+        setContent {
+            WdwTheme(isDark = true) {
+                MobileBottomNavBar(
+                    currentRoute = Route.Home,
+                    uiState = authState,
+                    onNavigate = {},
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Home").assertIsDisplayed()
+        onNodeWithText("Gatherings").assertIsDisplayed()
+        onNodeWithText("Bubbly Chat").assertDoesNotExist()
+
+        authState = LoginUIState.Authenticated
+        waitForIdle()
+        onNodeWithText("Bubbly Chat").assertIsDisplayed()
+    }
+
+    @Test
+    fun tabletNavigationRailHidesBubblyChatWhenLoggedOutAndRespectsShowBlogNav() = runComposeUiTest {
+        var authState by mutableStateOf<LoginUIState>(LoginUIState.Idle)
+        var showBlog by mutableStateOf(false)
+
+        setContent {
+            WdwTheme(isDark = false) {
+                WdwTabletNavigationRail(
+                    currentRoute = Route.Home,
+                    uiState = authState,
+                    isDarkTheme = false,
+                    showBlogNav = showBlog,
+                    onThemeToggle = {},
+                    onNavigate = {},
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Bubbly Chat").assertDoesNotExist()
+        onNodeWithText("Tasting Notes").assertDoesNotExist()
+
+        authState = LoginUIState.Authenticated
+        showBlog = true
+        waitForIdle()
+        onNodeWithText("Bubbly Chat").assertIsDisplayed()
+        onNodeWithText("Tasting Notes").assertIsDisplayed()
+    }
+
+    @Test
+    fun routeToPageTitleProvidesBrandedTitlesForAllRoutes() {
+        val routes = listOf(
+            Route.Home,
+            Route.About,
+            Route.Members,
+            Route.Podcasts,
+            Route.Events,
+            Route.Wines,
+            Route.Login,
+            Route.Profile,
+            Route.Blog,
+            Route.Messaging,
+            Route.Settings,
+        )
+        val titles = routes.map { it.toPageTitle() }
+        assertEquals(routes.size, titles.toSet().size)
+        titles.forEach { title ->
+            assertTrue(title.contains("Wine Down Wednesday"), "Expected branded title: $title")
+        }
+    }
+
+    @Test
+    fun eventsViewModelAutoSwitchesToPastWhenUpcomingEmptyAndRespectsManualToggle() = runTest {
+        withTestBridgeHarness {
+            setMockFetchRoute(
+                pattern = "getInitialData",
+                body = """
+                    {
+                      "members": [],
+                      "events": [
+                        {
+                          "id": 401,
+                          "name": "Autumn Reserve Tasting",
+                          "description": "Past showcase",
+                          "date": "2024-10-16",
+                          "time": "19:00",
+                          "location": "Atlanta",
+                          "eventType": "SOCIAL_EVENT",
+                          "imageUrl": ""
+                        },
+                        {
+                          "id": 402,
+                          "name": "Winter Cellar Night",
+                          "description": "Most recent past gathering",
+                          "date": "2025-12-03",
+                          "time": "19:00",
+                          "location": "Atlanta",
+                          "eventType": "SOCIAL_EVENT",
+                          "imageUrl": ""
+                        }
+                      ],
+                      "episodes": [],
+                      "wines": [],
+                      "aboutItems": [],
+                      "memberSpotlight": []
+                    }
+                """.trimIndent(),
+            )
+            val repo = createTestAppRepository()
+            val eventsVm = EventsPageViewModel(repo)
+            val homeVm = HomePageViewModel(repo)
+
+            assertTrue(
+                waitUntil { !eventsVm.isLoading.value && !eventsVm.showUpcoming.value },
+                "EventsPageViewModel should auto-switch to Past Events when upcoming is empty",
+            )
+            assertEquals(
+                listOf(402L, 401L),
+                eventsVm.pastEvents.value?.map { it.id },
+                "Past events should be sorted newest-first",
+            )
+            assertTrue(waitUntil { homeVm.recentPastEvents.value.size == 2 })
+            assertEquals(402L, homeVm.recentPastEvents.value.first().id)
+
+            // Manual toggle back to Upcoming must stick
+            eventsVm.setShowUpcoming(true)
+            assertTrue(eventsVm.showUpcoming.value)
+        }
+    }
+
+    @Test
+    fun fullscreenWindowSizeLockPreservesCompactLayoutDuringFullscreenAndExitSettle() {
+        val compact = WindowSizeInfo(WidthClass.Compact, HeightClass.Medium)
+        val large = WindowSizeInfo(WidthClass.Large, HeightClass.Expanded)
+
+        // Active DOM fullscreen expands viewport to Large -> stays locked to Compact
+        assertEquals(
+            compact,
+            resolveFullscreenStableWindowSize(
+                rawSizeInfo = large,
+                lastStable = compact,
+                isFullscreenActive = true,
+                isExitSettling = false,
+            ),
+        )
+
+        // During macOS exit shrink animation while width hasn't returned yet -> still locked
+        assertEquals(
+            compact,
+            resolveFullscreenStableWindowSize(
+                rawSizeInfo = large,
+                lastStable = compact,
+                isFullscreenActive = false,
+                isExitSettling = true,
+            ),
+        )
+
+        // Once viewport shrinks back to Compact width class -> matches smoothly
+        assertEquals(
+            compact,
+            resolveFullscreenStableWindowSize(
+                rawSizeInfo = compact,
+                lastStable = compact,
+                isFullscreenActive = false,
+                isExitSettling = true,
+            ),
+        )
+
+        // Normal non-fullscreen resize updates immediately to Large
+        assertEquals(
+            large,
+            resolveFullscreenStableWindowSize(
+                rawSizeInfo = large,
+                lastStable = compact,
+                isFullscreenActive = false,
+                isExitSettling = false,
+            ),
+        )
+    }
+
+    @Test
+    fun wdwModalOverlayRendersContentAndDismissesViaCloseButton() = runComposeUiTest {
+        var visible by mutableStateOf(true)
+
+        setContent {
+            WdwTheme(isDark = false) {
+                if (visible) {
+                    WdwModalOverlay(
+                        onDismissRequest = { visible = false },
+                        showCrest = true,
+                        animateEntrance = false,
+                    ) {
+                        Text("Editorial Modal Body")
+                        WdwModalCloseButton(
+                            onClick = { visible = false },
+                            contentDescription = "Close modal",
+                        )
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Editorial Modal Body").assertIsDisplayed()
+        onNodeWithContentDescription("Close modal").performClick()
+        waitForIdle()
+        assertFalse(visible)
+        onNodeWithText("Editorial Modal Body").assertDoesNotExist()
+    }
+}

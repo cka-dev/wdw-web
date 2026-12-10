@@ -62,6 +62,9 @@ class HomePageViewModel(
     private val _upcomingEvents = MutableStateFlow<List<Event>>(emptyList())
     val upcomingEvents = _upcomingEvents.asStateFlow()
 
+    private val _recentPastEvents = MutableStateFlow<List<Event>>(emptyList())
+    val recentPastEvents = _recentPastEvents.asStateFlow()
+
     private val _eventsLoaded = MutableStateFlow(false)
     val eventsLoaded = _eventsLoaded.asStateFlow()
 
@@ -103,7 +106,12 @@ class HomePageViewModel(
                         val d = it.date.toEventLocalDate() ?: return@filter false
                         d >= todayFor(it)
                     }.sortedBy { it.date.toEventLocalDate() }
+                    val past = events.filter {
+                        val d = it.date.toEventLocalDate() ?: return@filter false
+                        d < todayFor(it)
+                    }.sortedByDescending { it.date.toEventLocalDate() }
                     _upcomingEvents.value = upcoming
+                    _recentPastEvents.value = past
                     _selectedEvent.value?.let { current ->
                         events.firstOrNull { it.id == current.id }?.let { updated ->
                             _selectedEvent.value = updated

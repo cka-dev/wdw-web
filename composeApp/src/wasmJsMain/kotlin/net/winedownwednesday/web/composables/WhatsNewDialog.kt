@@ -68,25 +68,23 @@ fun WhatsNewDialog(
     onDismiss: () -> Unit,
     userKey: String? = null,
 ) {
-    BasicAlertDialog(onDismissRequest = {
+    val dismissWithSeen = {
         markWhatsNewSeen(whatsNew.version, userKey)
         onDismiss()
-    }) {
-        Box(
-            modifier = Modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth()
-                .background(
-                    MaterialTheme.colorScheme.surface,
-                    RoundedCornerShape(16.dp)
-                )
-                .padding(28.dp)
-        ) {
+    }
+
+    WdwModalDialog(
+        onDismissRequest = dismissWithSeen,
+        maxWidth = 460.dp,
+        showCrest = true,
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 26.dp, vertical = 26.dp)
             ) {
                 // ── Sparkle emoji header ────────────────────
                 Text(
@@ -133,35 +131,37 @@ fun WhatsNewDialog(
                                 text = item.description,
                                 fontSize = 13.sp,
                                 color = MaterialTheme
-                                    .colorScheme.onSurface
-                                    .copy(alpha = 0.65f),
+                                    .colorScheme.onSurfaceVariant,
                                 lineHeight = 18.sp,
                             )
                         }
                     }
                 }
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(22.dp))
 
                 // ── Dismiss button ──────────────────────────
                 Button(
-                    onClick = {
-                        markWhatsNewSeen(whatsNew.version, userKey)
-                        onDismiss()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentOrange
-                    ),
-                    shape = RoundedCornerShape(8.dp),
+                    onClick = dismissWithSeen,
+                    colors = wdwPrimaryButtonColors(),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = "Got it!",
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(vertical = 2.dp),
                     )
                 }
             }
+
+            WdwModalCloseButton(
+                onClick = dismissWithSeen,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(14.dp),
+            )
         }
     }
 }

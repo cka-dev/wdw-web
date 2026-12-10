@@ -1,28 +1,35 @@
 package net.winedownwednesday.web.composables
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,9 +52,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 
@@ -55,7 +65,8 @@ import net.winedownwednesday.web.viewmodels.LoginUIState
 fun LoginScreen(
     isCompactScreen: Boolean,
     onLoginSuccess: () -> Unit,
-    viewModel: AuthPageViewModel
+    viewModel: AuthPageViewModel,
+    initialSignUp: Boolean = false,
 ) {
     val email by viewModel.email.collectAsStateWithLifecycle()
     val emailState = rememberTextFieldState(initialText = email)
@@ -64,9 +75,14 @@ fun LoginScreen(
         externalValue = email,
         onValueChange = viewModel::setEmail,
     )
-    var isRegistering by rememberSaveable { mutableStateOf(false) }
-    var isShowingOtherOptions by rememberSaveable { mutableStateOf(false) }
+    var isRegistering by rememberSaveable(initialSignUp) { mutableStateOf(initialSignUp) }
+    var isShowingPasswordOptions by rememberSaveable(initialSignUp) { mutableStateOf(false) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(initialSignUp) {
+        isRegistering = initialSignUp
+        viewModel.checkIsNewUser(initialSignUp)
+    }
 
     // Clear stale error banner when leaving the Login route (AUTH-17).
     DisposableEffect(viewModel) {
@@ -97,6 +113,7 @@ fun LoginScreen(
     }
 
     val isDark = LocalIsDarkTheme.current
+    val accent = wdwAccentColor(isDark)
     val meshBackdrop = rememberWdwHeroMeshPainter(isDark = isDark)
 
     Surface(
@@ -110,7 +127,8 @@ fun LoginScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
@@ -118,173 +136,222 @@ fun LoginScreen(
                     modifier = (if (isCompactScreen) {
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 400.dp)
+                            .heightIn(min = 420.dp)
                     } else {
                         Modifier
-                            .width(400.dp)
+                            .width(440.dp)
                             .heightIn(min = 450.dp)
                     }).wdwGlowShadow(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isDark) WdwBurgundy else ChampagneDark,
-                        radius = 28.dp,
-                        alpha = 0.35f,
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (isDark) WdwBurgundy else Color(0xFF9C7B5C),
+                        radius = 24.dp,
+                        alpha = if (isDark) 0.32f else 0.16f,
                     ),
-                    shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 10.dp else 4.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFF343434)
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
                 ) {
-                    Crossfade(targetState = isShowingOtherOptions) { showingOther ->
-                        if (showingOther) {
-                            OtherSignInOptionsScreen(
-                                onBack = {
-                                    isShowingOtherOptions = false
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Top segmented Sign In / Create Account switcher so newcomers
+                        // immediately see how to join vs sign in.
+                        WdwConnectedToggleGroup(
+                            options = listOf("Sign In", "Create Account"),
+                            selectedIndex = if (isRegistering) 1 else 0,
+                            onSelect = { idx ->
+                                val nextReg = idx == 1
+                                if (nextReg != isRegistering) {
+                                    isRegistering = nextReg
+                                    viewModel.checkIsNewUser(nextReg)
                                     viewModel.resetToIdle()
-                                },
-                                viewModel = viewModel,
-                                onLoginSuccess = onLoginSuccess,
-                                emailState = emailState,
-                            )
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                }
+                            },
+                        )
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        if (isRegistering) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = if (isRegistering)
-                                        "Register with Passkey" else
-                                        "Login with Passkey",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.headlineSmall
-                                )
-
-                                Text(
-                                    text = if (isRegistering)
-                                        "Create a passkey-enabled account"
-                                    else
-                                        "Secure login with passkey",
-                                    color = Color.LightGray,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-
-                                Spacer(modifier = Modifier.height(24.dp))
-
-                                val isLoading = uiState is LoginUIState.Loading
-
-                                OutlinedTextField(
-                                    state = emailState,
-                                    label = { Text("Email") },
-                                    lineLimits = TextFieldLineLimits.SingleLine,
-                                    enabled = !isLoading,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onKeyEvent { event ->
-                                            if (event.type != KeyEventType.KeyDown || isLoading) {
-                                                return@onKeyEvent false
-                                            }
-                                            return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
-                                                val currentEmail = emailState.text.toString().trim()
-                                                if (currentEmail.isNotBlank()) {
-                                                    if (isRegistering) {
-                                                        viewModel.registerPasskeyV2(email = currentEmail)
-                                                    } else {
-                                                        viewModel.authenticateWithPasskeyV2(email = currentEmail)
-                                                    }
-                                                }
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Color(0xFF800020),
-                                        unfocusedBorderColor = Color.LightGray,
-                                        focusedLabelColor = Color(0xFF800020),
-                                        cursorColor = Color.White
-                                    )
-                                )
-
-                                Spacer(modifier = Modifier.height(24.dp))
-
-                                Button(
-                                    onClick = {
-                                        val currentEmail = emailState.text.toString().trim()
-                                        if (isRegistering) {
-                                            viewModel.registerPasskeyV2(email = currentEmail)
-                                        } else {
-                                            viewModel.authenticateWithPasskeyV2(email = currentEmail)
-                                        }
-                                    },
-                                    enabled = !isLoading && emailState.text.isNotBlank(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF800020),
-                                        contentColor = Color.White
-                                    )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = if (isRegistering) "Register" else "Login",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Bold
+                                        text = "What you unlock as a member",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent,
                                     )
+                                    JoinBenefitRow("RSVP to Atlanta & community wine gatherings", accent)
+                                    JoinBenefitRow("Rate, review & discover wines in The Cellar", accent)
+                                    JoinBenefitRow("Join Bubbly Chat & Vino, our AI sommelier", accent)
                                 }
+                            }
+                            Spacer(modifier = Modifier.height(18.dp))
+                        }
 
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                TextButton(
-                                    onClick = {
-                                        isRegistering = !isRegistering
-                                        viewModel.checkIsNewUser(isRegistering)
+                        Crossfade(targetState = isShowingPasswordOptions, label = "authMethod") { showingPassword ->
+                            if (showingPassword) {
+                                OtherSignInOptionsScreen(
+                                    onBack = {
+                                        isShowingPasswordOptions = false
                                         viewModel.resetToIdle()
                                     },
-                                    enabled = !isLoading,
+                                    viewModel = viewModel,
+                                    onLoginSuccess = onLoginSuccess,
+                                    emailState = emailState,
+                                    isSignUpOverride = isRegistering,
+                                    onIsSignUpChange = { next ->
+                                        isRegistering = next
+                                        viewModel.checkIsNewUser(next)
+                                        viewModel.resetToIdle()
+                                    },
+                                )
+                            } else {
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = Color(0xFF800020)
-                                    )
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
                                         text = if (isRegistering)
-                                            "Already have a passkey? Login"
-                                        else
-                                            "No passkey yet? Register",
-                                        color = Color.White
+                                            "Join with a Passkey" else
+                                            "Sign In with Passkey",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        modifier = Modifier.semantics { heading() }
                                     )
-                                }
 
-                                TextButton(
-                                    onClick = {
-                                        isShowingOtherOptions = true
-                                        viewModel.resetToIdle()
-                                    },
-                                    enabled = !isLoading,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Other sign in options", color = Color.White)
-                                }
+                                    Text(
+                                        text = if (isRegistering)
+                                            "Fast, passwordless sign-up using Face ID, Touch ID, or device lock"
+                                        else
+                                            "Sign in instantly with your saved passkey",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    )
 
-                                when (uiState) {
-                                    is LoginUIState.Error -> {
+                                    Spacer(modifier = Modifier.height(20.dp))
+
+                                    val isLoading = uiState is LoginUIState.Loading
+
+                                    OutlinedTextField(
+                                        state = emailState,
+                                        label = { Text("Email") },
+                                        lineLimits = TextFieldLineLimits.SingleLine,
+                                        enabled = !isLoading,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onKeyEvent { event ->
+                                                if (event.type != KeyEventType.KeyDown || isLoading) {
+                                                    return@onKeyEvent false
+                                                }
+                                                return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
+                                                    val currentEmail = emailState.text.toString().trim()
+                                                    if (currentEmail.isNotBlank()) {
+                                                        if (isRegistering) {
+                                                            viewModel.registerPasskeyV2(email = currentEmail)
+                                                        } else {
+                                                            viewModel.authenticateWithPasskeyV2(email = currentEmail)
+                                                        }
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            },
+                                        colors = wdwOutlinedTextFieldColors(isDark),
+                                    )
+
+                                    Spacer(modifier = Modifier.height(20.dp))
+
+                                    Button(
+                                        onClick = {
+                                            val currentEmail = emailState.text.toString().trim()
+                                            if (isRegistering) {
+                                                viewModel.registerPasskeyV2(email = currentEmail)
+                                            } else {
+                                                viewModel.authenticateWithPasskeyV2(email = currentEmail)
+                                            }
+                                        },
+                                        enabled = !isLoading && emailState.text.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = wdwBurgundyButtonColors(),
+                                    ) {
+                                        Icon(
+                                            imageVector = WdwIcons.Fingerprint,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            (uiState as LoginUIState.Error).message,
-                                            color = Color.Red,
-                                            modifier = Modifier.padding(top = 8.dp),
-                                            textAlign = TextAlign.Center
+                                            text = if (isRegistering) "Create Passkey Account" else "Continue with Passkey",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
                                     }
-                                    is LoginUIState.Loading -> {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.padding(top = 8.dp),
-                                            color = Color(0xFF800020)
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            isShowingPasswordOptions = true
+                                            viewModel.resetToIdle()
+                                        },
+                                        enabled = !isLoading,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = if (isRegistering)
+                                                "Use Email & Password instead"
+                                            else
+                                                "Sign in with Email & Password",
+                                            color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
-                                    else -> { /* Side effects handled in LaunchedEffect */ }
+
+                                    when (uiState) {
+                                        is LoginUIState.Error -> {
+                                            Text(
+                                                (uiState as LoginUIState.Error).message,
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 12.dp)
+                                                    .background(
+                                                        MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                                                        RoundedCornerShape(8.dp)
+                                                    )
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                        is LoginUIState.Loading -> {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.padding(top = 12.dp),
+                                                color = accent
+                                            )
+                                        }
+                                        else -> { /* Side effects handled in LaunchedEffect */ }
+                                    }
                                 }
                             }
                         }
@@ -292,5 +359,25 @@ fun LoginScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun JoinBenefitRow(text: String, accent: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

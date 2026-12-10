@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -34,14 +35,18 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +58,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -67,12 +73,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.HtmlElementView
 import kotlinx.browser.document
 import kotlinx.coroutines.delay
 import net.winedownwednesday.web.data.Episode
+import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.PodcastsPageViewModel
 import net.winedownwednesday.web.viewmodels.matchesQuery
 import org.koin.compose.koinInject
@@ -108,7 +116,7 @@ private external fun jsSetYoutubeObscured(iframe: HTMLIFrameElement, obscured: B
 private external fun jsEncodedOrigin(): String
 
 @JsFun(
-    """(iframe, initialSec, onReadyLoad, onTimeUpdate, getSavedSec, isObscuredNow, isPausedByUserNow, onUserPauseStateChange) => {
+    """(iframe, initialSec, shouldResumeOnMount, onReadyLoad, onTimeUpdate, getSavedSec, isObscuredNow, isPausedByUserNow, onUserPauseStateChange) => {
     try {
         if (!iframe) return null;
         let disposed = false;
@@ -123,6 +131,9 @@ private external fun jsEncodedOrigin(): String
         let userPaused = Boolean(isPausedByUserNow());
         let pauseAfterReload = userPaused;
         let pauseAfterReloadDeadline = userPaused ? (Date.now() + 6000) : 0;
+        let resumeAfterReload = Boolean(shouldResumeOnMount) && !userPaused && !isObscuredNow();
+        let resumeAfterReloadDeadline = resumeAfterReload ? (Date.now() + 7000) : 0;
+        let lastPlayCmdAt = 0;
         let pendingSeekActive = false;
         let pendingSeekSec = 0;
         let seekSent = false;
@@ -177,6 +188,30 @@ private external fun jsEncodedOrigin(): String
             return false;
         };
 
+        const shouldAutoResume = () => {
+            if (shouldAutoPause()) {
+                resumeAfterReload = false;
+                return false;
+            }
+            if (resumeAfterReload && Date.now() <= resumeAfterReloadDeadline) return true;
+            resumeAfterReload = false;
+            return false;
+        };
+
+        const sendPlay = (force) => {
+            try {
+                if (disposed || !iframe.contentWindow) return;
+                if (shouldAutoPause()) return;
+                const now = Date.now();
+                if (!force && (now - lastPlayCmdAt) < 450) return;
+                lastPlayCmdAt = now;
+                iframe.contentWindow.postMessage(
+                    JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+                    '*'
+                );
+            } catch (_) {}
+        };
+
         const sendSeek = (sec) => {
             try {
                 if (disposed || !iframe.contentWindow || !(sec >= 0)) return;
@@ -186,6 +221,8 @@ private external fun jsEncodedOrigin(): String
                 );
                 if (shouldAutoPause()) {
                     sendPause();
+                } else if (shouldAutoResume()) {
+                    sendPlay(true);
                 }
             } catch (_) {}
         };
@@ -196,6 +233,7 @@ private external fun jsEncodedOrigin(): String
             try { onReadyLoad(); } catch (_) {}
             handshakeAcked = false;
             seekSent = false;
+            const pausedNow = userPaused || Boolean(isPausedByUserNow());
             if (loadCount > 1 || hasReceivedDelivery) {
                 let saved = lastKnownSec;
                 try {
@@ -212,11 +250,20 @@ private external fun jsEncodedOrigin(): String
                     pendingSeekActive = false;
                     pendingSeekSec = 0;
                 }
-                const pausedNow = userPaused || Boolean(isPausedByUserNow());
                 if (pausedNow) {
                     pauseAfterReload = true;
                     pauseAfterReloadDeadline = Date.now() + 6000;
+                    resumeAfterReload = false;
+                } else if (!isObscuredNow()) {
+                    pauseAfterReload = false;
+                    resumeAfterReload = true;
+                    resumeAfterReloadDeadline = Date.now() + 7000;
+                    lastPlayCmdAt = 0;
                 }
+            } else if (!pausedNow && !isObscuredNow() && shouldResumeOnMount) {
+                resumeAfterReload = true;
+                resumeAfterReloadDeadline = Date.now() + 7000;
+                lastPlayCmdAt = 0;
             }
             startHandshake();
         };
@@ -252,7 +299,11 @@ private external fun jsEncodedOrigin(): String
                 }
             } else if (ev === 'onReady' || (ev === 'initialDelivery' && !hasReceivedDelivery)) {
                 try {
-                    if (shouldAutoPause()) sendPause();
+                    if (shouldAutoPause()) {
+                        sendPause();
+                    } else if (shouldAutoResume()) {
+                        sendPlay(true);
+                    }
                 } catch (_) {}
             }
 
@@ -266,6 +317,7 @@ private external fun jsEncodedOrigin(): String
                             hasEnded = true;
                             userPaused = false;
                             pauseAfterReload = false;
+                            resumeAfterReload = false;
                             try { onUserPauseStateChange(false); } catch (_) {}
                             lastKnownSec = 0;
                             if (lastReportedSec !== 0) {
@@ -277,21 +329,32 @@ private external fun jsEncodedOrigin(): String
                             hasEnded = false;
                             if (shouldAutoPause()) {
                                 sendPause();
-                            } else if (userPaused) {
-                                userPaused = false;
-                                try { onUserPauseStateChange(false); } catch (_) {}
+                            } else {
+                                if (!pendingSeekActive) {
+                                    resumeAfterReload = false;
+                                }
+                                if (userPaused) {
+                                    userPaused = false;
+                                    try { onUserPauseStateChange(false); } catch (_) {}
+                                }
                             }
                         } else if (info.playerState === 2) {
                             if (pauseAfterReload && !pendingSeekActive) {
                                 pauseAfterReload = false;
                             }
-                            if (!isObscuredNow() && !userPaused) {
+                            if (shouldAutoResume()) {
+                                // Transient pause from iframe reload/seek — resume instead of marking userPaused
+                                sendPlay(false);
+                            } else if (!pendingSeekActive && !isObscuredNow() && !userPaused) {
                                 userPaused = true;
                                 try { onUserPauseStateChange(true); } catch (_) {}
                             }
-                        } else if (info.playerState === 5) {
+                        } else if (info.playerState === 5 || info.playerState === -1) {
                             if (pauseAfterReload && !pendingSeekActive) {
                                 pauseAfterReload = false;
+                            }
+                            if (shouldAutoResume()) {
+                                sendPlay(false);
                             }
                         } else if (info.playerState === 3) {
                             hasEnded = false;
@@ -308,10 +371,14 @@ private external fun jsEncodedOrigin(): String
                         if (pendingSeekActive) {
                             if (Math.abs(sec - pendingSeekSec) <= 3 || Date.now() > pendingSeekDeadline) {
                                 pendingSeekActive = false;
-                                if (lastPlayerState === 2 || lastPlayerState === 5) {
-                                    pauseAfterReload = false;
-                                } else if (shouldAutoPause()) {
+                                if (shouldAutoPause()) {
                                     sendPause();
+                                } else if (lastPlayerState === 1) {
+                                    resumeAfterReload = false;
+                                } else if (shouldAutoResume()) {
+                                    sendPlay(true);
+                                } else if (lastPlayerState === 2 || lastPlayerState === 5) {
+                                    pauseAfterReload = false;
                                 }
                             } else {
                                 return;
@@ -351,6 +418,7 @@ private external fun jsEncodedOrigin(): String
 private external fun jsAttachYoutubeTracking(
     iframe: HTMLIFrameElement,
     initialSec: Int,
+    shouldResumeOnMount: Boolean,
     onReadyLoad: () -> Unit,
     onTimeUpdate: (Int) -> Unit,
     getSavedSec: () -> Int,
@@ -366,6 +434,7 @@ private external fun jsDisposeYoutubeTracking(handle: JsAny?)
 fun PodcastsPage(
     sizeInfo: WindowSizeInfo,
     isObscured: Boolean = false,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val viewModel: PodcastsPageViewModel = koinInject()
     val episodes by viewModel.episodes.collectAsStateWithLifecycle()
@@ -384,6 +453,32 @@ fun PodcastsPage(
     val isPausedByUser by viewModel.isPausedByUser.collectAsStateWithLifecycle()
     val pendingPodcastId by viewModel.pendingPodcastId.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
+    var qrDialogEpisode by remember { mutableStateOf<Episode?>(null) }
+
+    // Dismiss compact episode popup on Escape without triggering browser Back,
+    // while never closing the popup if Escape is exiting DOM fullscreen.
+    WdwOverlayEscapeHandler(
+        enabled = sizeInfo.useCompactNav && selectedEpisode.value != null && qrDialogEpisode == null,
+        priority = 5,
+        onDismiss = {
+            if (!jsIsDocumentFullscreen()) {
+                viewModel.clearSelectedEpisode()
+            }
+        },
+    )
+
+    // On wide desktop split-pane, auto-preview the latest matching episode without
+    // writing into viewModel.selectedEpisode (so resizing < 840dp never pops an
+    // unexpected modal over the mobile list or steals SearchBar focus).
+    val desktopDisplayedEpisode = remember(filteredEpisodes, selectedEpisode.value) {
+        val list = filteredEpisodes
+        val sel = selectedEpisode.value
+        when {
+            list.isNullOrEmpty() -> null
+            sel != null && list.any { it.id == sel.id } -> sel
+            else -> list.first()
+        }
+    }
 
     // Stop active playback cleanly when leaving the Podcasts tab so returning later
     // displays the thumbnail facade instead of unexpectedly auto-playing audio.
@@ -475,8 +570,18 @@ fun PodcastsPage(
                     }
                 }
             }
+            RegisterSearchShortcut(
+                enabled = params.canRestoreFocus,
+                onFocusSearch = {
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                        // Ignore if detached
+                    }
+                },
+            )
             SearchBar(
-                label = "Search Uncorked Conversations episodes",
+                label = "Search episodes",
                 query = params.query,
                 onQueryChange = params.onQueryChange,
                 modifier = Modifier
@@ -502,7 +607,8 @@ fun PodcastsPage(
 
     val podcastContent: @Composable () -> Unit = {
         val currentSelected = selectedEpisode.value
-        val isCurrentPlaying = currentSelected != null && playingEpisodeId == currentSelected.id
+        val activeForPlayback = if (sizeInfo.useCompactNav) currentSelected else desktopDisplayedEpisode
+        val isCurrentPlaying = activeForPlayback != null && playingEpisodeId == activeForPlayback.id
         if (sizeInfo.useCompactNav) {
             // Compact + Medium → stacked card list
             CompactPodcastsScreen(
@@ -515,15 +621,17 @@ fun PodcastsPage(
                 onSelectedEpisodeChange = { viewModel.setSelectedEpisode(it) },
                 onDismissRequest = { viewModel.clearSelectedEpisode() },
                 onSearchQueryChange = { viewModel.setSearchQuery(it) },
-                isObscured = isObscured,
+                isObscured = isObscured || qrDialogEpisode != null,
                 listState = episodeListState,
                 descriptionScrollState = descriptionScrollState,
+                onShowQrCode = { qrDialogEpisode = it },
+                footerSlot = footerSlot,
                 searchBarSlot = {
                     sharedSearchBar(
                         PodcastSearchParams(
                             query = searchQuery,
                             useCompactNav = true,
-                            canRestoreFocus = !isSearchObscured,
+                            canRestoreFocus = !isSearchObscured && qrDialogEpisode == null,
                             onQueryChange = { viewModel.setSearchQuery(it) },
                         )
                     )
@@ -532,7 +640,7 @@ fun PodcastsPage(
                     sharedPlayer(
                         PodcastPlayerParams(
                             url = ep.videoUrl,
-                            isObscured = isObscured,
+                            isObscured = isObscured || qrDialogEpisode != null,
                             isPlaying = isCurrentPlaying,
                             isPausedByUser = isPausedByUser,
                             onPlayingChange = { playing ->
@@ -567,17 +675,20 @@ fun PodcastsPage(
                 lastError = lastError,
                 onRetry = { viewModel.refresh {} },
                 onEpisodeSelected = { viewModel.setSelectedEpisode(it) },
-                selectedEpisode = currentSelected,
+                selectedEpisode = desktopDisplayedEpisode,
                 listWeight = listWeight,
                 detailWeight = detailWeight,
-                isObscured = isObscured,
+                isObscured = isObscured || qrDialogEpisode != null,
                 listState = episodeListState,
+                descriptionScrollState = descriptionScrollState,
+                onShowQrCode = { qrDialogEpisode = it },
+                footerSlot = footerSlot,
                 searchBarSlot = {
                     sharedSearchBar(
                         PodcastSearchParams(
                             query = searchQuery,
                             useCompactNav = false,
-                            canRestoreFocus = !isSearchObscured,
+                            canRestoreFocus = !isSearchObscured && qrDialogEpisode == null,
                             onQueryChange = { viewModel.setSearchQuery(it) },
                         )
                     )
@@ -586,10 +697,13 @@ fun PodcastsPage(
                     sharedPlayer(
                         PodcastPlayerParams(
                             url = ep.videoUrl,
-                            isObscured = isObscured,
+                            isObscured = isObscured || qrDialogEpisode != null,
                             isPlaying = isCurrentPlaying,
                             isPausedByUser = isPausedByUser,
                             onPlayingChange = { playing ->
+                                if (playing && currentSelected?.id != ep.id) {
+                                    viewModel.setSelectedEpisode(ep)
+                                }
                                 viewModel.setPlayingEpisodeId(if (playing) ep.id else null)
                             },
                             onPausedByUserChange = { paused ->
@@ -615,7 +729,13 @@ fun PodcastsPage(
         modifier = Modifier.fillMaxSize()
     ) { podcastContent() }
 
-
+    qrDialogEpisode?.let { ep ->
+        QrCodeDialog(
+            url = buildShareUrl("podcast", ep.id.toString()),
+            title = ep.title,
+            onDismiss = { qrDialogEpisode = null },
+        )
+    }
 }
 
 @Composable
@@ -632,6 +752,9 @@ fun LargeScreenPodcastPage(
     detailWeight: Float = 2f,
     isObscured: Boolean = false,
     listState: LazyListState = rememberWdwLazyListState(),
+    descriptionScrollState: ScrollState = rememberScrollState(),
+    onShowQrCode: (Episode) -> Unit = {},
+    footerSlot: @Composable () -> Unit = {},
     searchBarSlot: (@Composable () -> Unit)? = null,
     playerSlot: (@Composable (Episode) -> Unit)? = null,
 ){
@@ -650,7 +773,7 @@ fun LargeScreenPodcastPage(
                 searchBarSlot()
             } else {
                 SearchBar(
-                    label = "Search Uncorked Conversations episodes",
+                    label = "Search episodes",
                     query = searchQuery,
                     onQueryChange = onQueryChange
                 )
@@ -754,22 +877,35 @@ fun LargeScreenPodcastPage(
                     .padding(16.dp)
                     .fillMaxSize(),
                 elevation = CardDefaults.cardElevation(4.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
                 if (selectedEpisode == null) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Select an episode to see the details and watch",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                        )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "No episodes match \"$searchQuery\""
+                                } else {
+                                    "Select an episode to see the details and watch"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        footerSlot()
                     }
                 } else {
                     EpisodeVideoDetail(
                         episode = selectedEpisode,
                         isObscured = isObscured,
+                        scrollState = descriptionScrollState,
+                        onShowQrCode = { onShowQrCode(selectedEpisode) },
+                        footerSlot = footerSlot,
                         playerSlot = playerSlot,
                     )
                 }
@@ -850,19 +986,189 @@ fun EpisodeListItem(
 fun EpisodeVideoDetail(
     episode: Episode,
     isObscured: Boolean = false,
+    scrollState: ScrollState = rememberScrollState(),
+    onShowQrCode: (() -> Unit)? = null,
+    footerSlot: @Composable () -> Unit = {},
     playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
-    // Right panel is dedicated to the video on large screens.
-    // Episode title / guest info are shown in the left list — no need to repeat them here.
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (playerSlot != null) {
-            playerSlot(episode)
-        } else {
-            KmpYoutubeVideoPlayer(
-                url = episode.videoUrl,
-                isObscured = isObscured,
-            )
+    val shareUrl = buildShareUrl("podcast", episode.id.toString())
+    val shareOrCopy = rememberShareOrCopy()
+    var shareConfirmation by remember(episode.id) { mutableStateOf<String?>(null) }
+    val accent = wdwAccentColor()
+
+    LaunchedEffect(shareConfirmation) {
+        if (shareConfirmation != null) {
+            delay(1500)
+            shareConfirmation = null
         }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // True 16:9 video frame so YouTube thumbnails and embeds never distort
+                    DisableSelection {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .widthIn(max = 880.dp)
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(14.dp)),
+                            ) {
+                                if (playerSlot != null) {
+                                    playerSlot(episode)
+                                } else {
+                                    KmpYoutubeVideoPlayer(
+                                        url = episode.videoUrl,
+                                        isObscured = isObscured,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = episode.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (episode.guestPictureUrl.isNotBlank()) {
+                            DisableSelection {
+                                WdwAsyncImage(
+                                    url = episode.guestPictureUrl,
+                                    contentDescription = "${episode.guestName}'s picture",
+                                    decodeWidthPx = 160,
+                                    decodeHeightPx = 160,
+                                    cacheTag = "guest160",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            if (episode.guestName.isNotBlank()) {
+                                Text(
+                                    text = "Guest: ${episode.guestName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (episode.date.isNotBlank()) {
+                                Text(
+                                    text = episode.date,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        DisableSelection {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val usedNative = shareOrCopy(
+                                            shareUrl,
+                                            episode.title,
+                                            "Watch Uncorked Conversations: ${episode.title}"
+                                        )
+                                        shareConfirmation = if (usedNative) null else "Link copied!"
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+                                        contentDescription = null,
+                                        tint = if (shareConfirmation != null) Color(0xFF2E7D32) else accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (shareConfirmation != null) "Copied!" else "Share",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                if (onShowQrCode != null) {
+                                    OutlinedButton(
+                                        onClick = onShowQrCode,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            imageVector = WdwIcons.QrCode2,
+                                            contentDescription = "Show QR code",
+                                            tint = accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "QR",
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (episode.description.isNotBlank()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                        Text(
+                            text = episode.description,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                DisableSelection {
+                    footerSlot()
+                }
+            }
+        }
+        VerticalScrollbar(
+            adapter = rememberScrollbarAdapter(scrollState),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .padding(end = 2.dp),
+            style = wdwScrollbarStyle(),
+        )
     }
 }
 
@@ -926,6 +1232,7 @@ fun KmpYoutubeVideoPlayer(
         val handle = jsAttachYoutubeTracking(
             iframe = iframe,
             initialSec = mountStartSeconds,
+            shouldResumeOnMount = isPlaying && !latestIsPausedByUser && !latestIsObscured,
             onReadyLoad = {
                 isIframeReady = true
                 if (latestIsObscured) {
@@ -1089,7 +1396,7 @@ fun KmpYoutubeVideoPlayer(
                         setAttribute(
                             "allow",
                             "accelerometer; autoplay; clipboard-write; encrypted-media; " +
-                                "gyroscope; picture-in-picture; web-share"
+                                "gyroscope; picture-in-picture; web-share; fullscreen"
                         )
                         style.width = "100%"
                         style.height = "100%"
@@ -1169,19 +1476,22 @@ fun CompactPodcastsScreen(
     isObscured: Boolean = false,
     listState: LazyListState = rememberWdwLazyListState(),
     descriptionScrollState: ScrollState = rememberScrollState(),
+    onShowQrCode: (Episode) -> Unit = {},
+    footerSlot: @Composable () -> Unit = {},
     searchBarSlot: (@Composable () -> Unit)? = null,
     playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
 
+    Box(modifier = modifier.fillMaxSize()) {
     Column(
-        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
     ) {
 
         if (searchBarSlot != null) {
             searchBarSlot()
         } else {
             SearchBar(
-                label = "Search Uncorked Conversations episodes",
+                label = "Search episodes",
                 query = searchQuery,
                 onQueryChange = onSearchQueryChange
             )
@@ -1231,7 +1541,7 @@ fun CompactPodcastsScreen(
                         state = listState,
                         cacheWindow = WdwListCacheWindow,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 120.dp)
+                        contentPadding = PaddingValues(bottom = 0.dp)
                     ) {
                         itemsIndexed(
                             items = episodes,
@@ -1243,6 +1553,12 @@ fun CompactPodcastsScreen(
                                     episode = episode,
                                     onClick = { onSelectedEpisodeChange(episode) }
                                 )
+                            }
+                        }
+                        item(key = "podcasts_compact_footer", contentType = "footer") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                                footerSlot()
                             }
                         }
                     }
@@ -1257,17 +1573,19 @@ fun CompactPodcastsScreen(
                     )
                 }
             }
-
-            if (selectedEpisode != null) {
-                EpisodeVideoPopup(
-                    episode = selectedEpisode,
-                    onDismissRequest = { onDismissRequest() },
-                    isObscured = isObscured,
-                    descriptionScrollState = descriptionScrollState,
-                    playerSlot = playerSlot,
-                )
-            }
         }
+    }
+
+    if (selectedEpisode != null) {
+        EpisodeVideoPopup(
+            episode = selectedEpisode,
+            onDismissRequest = { onDismissRequest() },
+            isObscured = isObscured,
+            descriptionScrollState = descriptionScrollState,
+            onShowQrCode = { onShowQrCode(selectedEpisode) },
+            playerSlot = playerSlot,
+        )
+    }
     }
 }
 
@@ -1336,47 +1654,28 @@ fun EpisodeVideoPopup(
     onDismissRequest: () -> Unit,
     isObscured: Boolean = false,
     descriptionScrollState: ScrollState = rememberScrollState(),
+    onShowQrCode: (() -> Unit)? = null,
     playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
-    // Plain Box (never BoxWithConstraints/SubcomposeLayout) so sharedPlayer movableContentOf
-    // transfers seamlessly across the 840dp Medium <-> Expanded breakpoint without tearing
-    // down and recreating KmpYoutubeVideoPlayer or its DOM iframe.
-    val windowInfo = LocalWindowInfo.current
-    val density = LocalDensity.current
-    val maxPopupHeight = remember(windowInfo.containerSize.height, density) {
-        with(density) { (windowInfo.containerSize.height.toDp() * 0.88f).coerceAtLeast(280.dp) }
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable(onClick = onDismissRequest)
+    // Plain Box inside WdwModalOverlay (never BoxWithConstraints/SubcomposeLayout) so
+    // sharedPlayer movableContentOf transfers seamlessly across 840dp without recreating
+    // KmpYoutubeVideoPlayer or its DOM iframe.
+    WdwModalOverlay(
+        onDismissRequest = onDismissRequest,
+        maxWidth = 640.dp,
+        widthFraction = 0.94f,
+        maxHeightFraction = 0.90f,
+        showCrest = true,
+        animateEntrance = true,
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(0.9f)
-                .heightIn(max = maxPopupHeight)
-                .padding(16.dp)
-                // Consume clicks so tapping inside the popup
-                // does not propagate to the scrim and dismiss.
-                .clickable(
-                    indication = null,
-                    interactionSource = remember {
-                        androidx.compose.foundation.interaction.MutableInteractionSource()
-                    }
-                ) { /* intentionally empty — swallows the event */ }
-        ) {
-            EpisodeVideoContent(
-                episode = episode,
-                onCloseClick = onDismissRequest,
-                isObscured = isObscured,
-                descriptionScrollState = descriptionScrollState,
-                playerSlot = playerSlot,
-            )
-        }
+        EpisodeVideoContent(
+            episode = episode,
+            onCloseClick = onDismissRequest,
+            isObscured = isObscured,
+            descriptionScrollState = descriptionScrollState,
+            onShowQrCode = onShowQrCode,
+            playerSlot = playerSlot,
+        )
     }
 }
 
@@ -1386,16 +1685,30 @@ fun EpisodeVideoContent(
     onCloseClick: () -> Unit,
     isObscured: Boolean = false,
     descriptionScrollState: ScrollState = rememberScrollState(),
+    onShowQrCode: (() -> Unit)? = null,
     playerSlot: (@Composable (Episode) -> Unit)? = null,
 ) {
+    val shareUrl = buildShareUrl("podcast", episode.id.toString())
+    val shareOrCopy = rememberShareOrCopy()
+    var shareConfirmation by remember(episode.id) { mutableStateOf<String?>(null) }
+    val accent = wdwAccentColor()
+    LaunchedEffect(shareConfirmation) {
+        if (shareConfirmation != null) {
+            delay(1500)
+            shareConfirmation = null
+        }
+    }
+
     // Keep the header and 16:9 YouTube player pinned inside the popup while
     // scrolling ONLY the description below so the DOM iframe can never scroll
     // outside the popup over top/bottom navigation bars.
     SelectionContainer {
-    Column(
-        modifier = Modifier.padding(16.dp),
-        verticalArrangement = Arrangement.Top
-    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.Top
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1403,63 +1716,156 @@ fun EpisodeVideoContent(
             ) {
                 Text(
                     text = episode.title,
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
+                        .padding(end = 12.dp)
                         .semantics { heading() }
                 )
                 DisableSelection {
-                    IconButton(onClick = onCloseClick) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    WdwModalCloseButton(onClick = onCloseClick)
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             DisableSelection {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(14.dp))
                 ) {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-                        modifier = Modifier.fillMaxSize()
+                    if (playerSlot != null) {
+                        playerSlot(episode)
+                    } else {
+                        KmpYoutubeVideoPlayer(
+                            url = episode.videoUrl,
+                            isObscured = isObscured,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Guest + Date metadata & compact Share / QR actions (matching desktop detail)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (episode.guestPictureUrl.isNotBlank()) {
+                    DisableSelection {
+                        WdwAsyncImage(
+                            url = episode.guestPictureUrl,
+                            contentDescription = "${episode.guestName}'s picture",
+                            decodeWidthPx = 120,
+                            decodeHeightPx = 120,
+                            cacheTag = "guest160",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    if (episode.guestName.isNotBlank()) {
+                        Text(
+                            text = "Guest: ${episode.guestName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (episode.date.isNotBlank()) {
+                        Text(
+                            text = episode.date,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                DisableSelection {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (playerSlot != null) {
-                            playerSlot(episode)
-                        } else {
-                            KmpYoutubeVideoPlayer(
-                                url = episode.videoUrl,
-                                isObscured = isObscured,
+                        OutlinedButton(
+                            onClick = {
+                                val usedNative = shareOrCopy(
+                                    shareUrl,
+                                    episode.title,
+                                    "Watch Uncorked Conversations: ${episode.title}"
+                                )
+                                shareConfirmation = if (usedNative) null else "Link copied!"
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (shareConfirmation != null) Color(0xFF2E7D32)
+                                else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+                                contentDescription = "Share episode",
+                                tint = if (shareConfirmation != null) Color(0xFF2E7D32) else accent,
+                                modifier = Modifier.size(15.dp),
                             )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (shareConfirmation != null) "Copied!" else "Share",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        if (onShowQrCode != null) {
+                            OutlinedButton(
+                                onClick = onShowQrCode,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = WdwIcons.QrCode2,
+                                    contentDescription = "Show QR code",
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(descriptionScrollState)
-            ) {
-                Text(
-                    text = episode.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            if (episode.description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(descriptionScrollState)
+                ) {
+                    Text(
+                        text = episode.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+                    )
+                }
             }
         }
     }

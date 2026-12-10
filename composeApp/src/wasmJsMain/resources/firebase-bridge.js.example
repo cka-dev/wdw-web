@@ -12,8 +12,13 @@
         try {
             const parsed = new URL(url, window.location.origin);
             const host = parsed.hostname;
+            const isSameOriginApi = (
+                parsed.origin === window.location.origin
+                && parsed.pathname.startsWith('/api/')
+            );
             isApi = (
-                host === 'us-central1-YOUR_PROJECT_ID.cloudfunctions.net'
+                isSameOriginApi
+                || host === 'us-central1-YOUR_PROJECT_ID.cloudfunctions.net'
                 || host.endsWith('-YOUR_PROJECT_ID.cloudfunctions.net')
                 || host.endsWith('-YOUR_CLOUD_RUN_HASH-uc.a.run.app')
             );
@@ -515,7 +520,7 @@ window.wdwFirebaseBridge = {
             }
             return await this.getTokenFn(this.messaging, tokenOptions);
         } catch (error) {
-            console.error("FirebaseBridge: Error getting FCM token:", error);
+            console.warn("FirebaseBridge: FCM token unavailable in this browser context:", error);
             return null;
         }
     },

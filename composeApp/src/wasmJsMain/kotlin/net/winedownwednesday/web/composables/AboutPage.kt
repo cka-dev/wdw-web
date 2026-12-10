@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,7 +81,9 @@ private val ABOUT_CAROUSEL_IMAGES = listOf(
 
 @Composable
 fun AboutPage(
-    sizeInfo: WindowSizeInfo
+    sizeInfo: WindowSizeInfo,
+    onContactClick: (() -> Unit)? = null,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val viewModel: AboutPageViewModel = koinInject()
     val aboutSections by viewModel.aboutSections.collectAsStateWithLifecycle()
@@ -101,7 +107,7 @@ fun AboutPage(
                     modifier       = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
-                    contentPadding = PaddingValues(bottom = 120.dp)
+                    contentPadding = PaddingValues(bottom = 0.dp)
                 ) {
             item(key = "about_hero", contentType = "hero") {
                 Box(
@@ -125,8 +131,10 @@ fun AboutPage(
                                 Text(
                                     text = "About Wine Down Wednesday",
                                     style = MaterialTheme.typography.headlineLarge,
+                                    fontWeight = FontWeight.Bold,
                                     color = Color.White,
-                                    textAlign = TextAlign.Center
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.semantics { heading() }
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
@@ -190,6 +198,7 @@ fun AboutPage(
                             ),
                     ) {
                         aboutSections.forEachIndexed { index, section ->
+                            val isContactCard = section.title.contains("Contact", ignoreCase = true)
                             GridItemReveal(
                                 index = index,
                                 itemKey = "about_card_${section.title}_$index",
@@ -197,17 +206,33 @@ fun AboutPage(
                                 if (sizeInfo.isCompact) {
                                     CompactScreenAboutCard(
                                         section = section,
+                                        ctaLabel = if (isContactCard && onContactClick != null) {
+                                            "Open Contact Form →"
+                                        } else {
+                                            "Read more →"
+                                        },
                                         onClick = { viewModel.selectSection(section) },
                                     )
                                 } else {
                                     LSAboutCard(
                                         section = section,
+                                        ctaLabel = if (isContactCard && onContactClick != null) {
+                                            "Open Contact Form →"
+                                        } else {
+                                            "Read more →"
+                                        },
                                         onClick = { viewModel.selectSection(section) },
                                     )
                                 }
                             }
                         }
                     }
+                }
+            }
+            item(key = "about_footer", contentType = "footer") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(32.dp))
+                    footerSlot()
                 }
             }
             }
@@ -234,8 +259,10 @@ fun AboutPage(
     ) { aboutContent() }
 
     selectedSection?.let { section ->
+        val isContactCard = section.title.contains("Contact", ignoreCase = true)
         AboutSectionDialog(
             section = section,
+            onContactClick = if (isContactCard) onContactClick else null,
             onDismiss = { viewModel.selectSection(null) }
         )
     }
@@ -244,66 +271,105 @@ fun AboutPage(
 @Composable
 fun AboutSectionDialog(
     section: AboutSection,
+    onContactClick: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(24.dp),
+    val isDark = LocalIsDarkTheme.current
+    val modalBg = wdwModalSurfaceColor(isDark)
+
+    WdwModalDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = 560.dp,
+        showCrest = false,
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .height(220.dp)
                 ) {
                     AboutImage(
                         imageRes = section.imageRes,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black.copy(alpha = 0.28f),
+                                        0.30f to Color.Transparent,
+                                        0.68f to Color.Transparent,
+                                        1.0f to modalBg.copy(alpha = 0.92f),
+                                    )
+                                )
+                            )
+                    )
+                }
+                SelectionContainer {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(200.dp)
-                    )
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp)
-                        ) {
-                            Text(
-                                text = section.title,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = section.body,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                            )
-                            Spacer(modifier = Modifier.height(24.dp))
+                            .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 26.dp)
+                    ) {
+                        Text(
+                            text = section.title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = section.body,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f)
+                        )
+                        if (onContactClick != null) {
+                            Spacer(modifier = Modifier.height(22.dp))
                             DisableSelection {
-                                Row(
+                                Button(
+                                    onClick = {
+                                        onDismiss()
+                                        onContactClick()
+                                    },
+                                    colors = wdwPrimaryButtonColors(),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End
                                 ) {
-                                    TextButton(onClick = onDismiss) {
-                                        Text("Close", color = MaterialTheme.colorScheme.onSurface)
-                                    }
+                                    Text(
+                                        text = "Open Contact Form",
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+
+            WdwModalCloseButton(
+                onClick = onDismiss,
+                overMedia = true,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(14.dp),
+            )
+        }
     }
 }
 
 @Composable
 fun LSAboutCard(
     section: AboutSection,
+    ctaLabel: String = "Read more →",
     onClick: () -> Unit
 ) {
     Card(
@@ -334,7 +400,7 @@ fun LSAboutCard(
                 )
                 Spacer(modifier = Modifier.width(24.dp))
                 Box(modifier = Modifier.weight(1f)) {
-                    AboutText(section.title, section.body, maxLines = 3)
+                    AboutText(section.title, section.body, maxLines = 3, ctaLabel = ctaLabel)
                 }
             }
         }
@@ -344,6 +410,7 @@ fun LSAboutCard(
 @Composable
 fun CompactScreenAboutCard(
     section: AboutSection,
+    ctaLabel: String = "Read more →",
     onClick: () -> Unit
 ) {
     Card(
@@ -372,29 +439,44 @@ fun CompactScreenAboutCard(
                     .fillMaxWidth()
                     .padding(24.dp)
             ) {
-                AboutText(section.title, section.body, maxLines = 3)
+                AboutText(section.title, section.body, maxLines = 3, ctaLabel = ctaLabel)
             }
         }
     }
 }
 
 @Composable
-fun AboutText(title: String, body: String, maxLines: Int = Int.MAX_VALUE) {
+fun AboutText(
+    title: String,
+    body: String,
+    maxLines: Int = Int.MAX_VALUE,
+    ctaLabel: String? = null,
+) {
     Column {
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = body,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             minLines = if (maxLines < Int.MAX_VALUE) maxLines else 1,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis
         )
+        if (!ctaLabel.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = ctaLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = wdwAccentColor(),
+            )
+        }
     }
 }
 

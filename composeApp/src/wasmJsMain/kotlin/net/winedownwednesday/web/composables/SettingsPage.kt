@@ -263,9 +263,7 @@ fun SettingsPage(
     }
 
     val isDark = LocalIsDarkTheme.current
-    val backgroundBrush = if (!isDark) Brush.verticalGradient(
-        colors = listOf(Color(0xFFFFE08A), Color(0xFFD4AF37))
-    ) else null
+    val accent = wdwAccentColor(isDark)
 
     LaunchedEffect(Unit) {
         viewModel.fetchBlockedUsers()
@@ -275,10 +273,7 @@ fun SettingsPage(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .let { m ->
-                    if (backgroundBrush != null) m.background(brush = backgroundBrush)
-                    else m.background(MaterialTheme.colorScheme.background)
-                }
+                .background(MaterialTheme.colorScheme.background)
         ) {
             Column(
                 modifier = Modifier
@@ -295,14 +290,13 @@ fun SettingsPage(
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = if (isDark) Color.White else LightOnPrimaryContainer
+                            tint = MaterialTheme.colorScheme.onBackground
                         )
                     }
                     Text(
                         text = "Settings",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = if (isDark) MaterialTheme.colorScheme.onBackground
-                            else LightOnPrimaryContainer,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.semantics { heading() }
                     )
@@ -419,9 +413,12 @@ fun SettingsPage(
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = Color(0xFF343434)
+                                containerColor = MaterialTheme.colorScheme.surface
                             ),
-                            elevation = CardDefaults.cardElevation(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp, MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            elevation = CardDefaults.cardElevation(if (isDark) 6.dp else 1.dp),
                             modifier = Modifier
                                 .width(220.dp)
                                 .fillMaxHeight()
@@ -434,7 +431,7 @@ fun SettingsPage(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(
-                                                if (isSelected) Color(0xFF4A4A4A)
+                                                if (isSelected) MaterialTheme.colorScheme.primaryContainer
                                                 else Color.Transparent
                                             )
                                             .clickable { selectedCategoryName = category.name }
@@ -446,17 +443,17 @@ fun SettingsPage(
                                             category.icon,
                                             contentDescription = category.label,
                                             tint = if (category == SettingsCategory.DANGER_ZONE)
-                                                Color(0xFFFF6B6B)
-                                            else if (isSelected) Color(0xFFFF7F33)
-                                            else Color.LightGray,
+                                                MaterialTheme.colorScheme.error
+                                            else if (isSelected) accent
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
                                             category.label,
                                             color = if (category == SettingsCategory.DANGER_ZONE)
-                                                Color(0xFFFF6B6B)
-                                            else if (isSelected) Color.White
-                                            else Color.LightGray,
+                                                MaterialTheme.colorScheme.error
+                                            else if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = if (isSelected) FontWeight.Bold
                                                 else FontWeight.Normal
@@ -470,9 +467,12 @@ fun SettingsPage(
                         Card(
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = Color(0xFF343434)
+                                containerColor = MaterialTheme.colorScheme.surface
                             ),
-                            elevation = CardDefaults.cardElevation(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp, MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            elevation = CardDefaults.cardElevation(if (isDark) 6.dp else 1.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -656,9 +656,7 @@ fun SettingsPage(
                             confirmUnblockUserId = null
                         },
                         enabled = !isUnblocking,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFF7F33)
-                        )
+                        colors = wdwPrimaryButtonColors()
                     ) {
                         Text("Unblock")
                     }
@@ -684,8 +682,13 @@ private fun NotificationsSection(
     isSaving: Boolean,
     onTogglePreference: (String, Boolean) -> Unit
 ) {
+    val accent = wdwAccentColor()
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White,
+        checkedTrackColor = WdwOrangeButton,
+    )
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -696,16 +699,16 @@ private fun NotificationsSection(
             Text(
                 "Notification Preferences",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold
             )
 
-            HorizontalDivider(color = Color(0xFF444444))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Text(
                 "Choose which notifications you would like to receive. Note: these apply across all your devices.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.LightGray
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(4.dp))
 
@@ -716,14 +719,14 @@ private fun NotificationsSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("Event Reminders", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Text("Get notified when an event you RSVP'd to is coming up.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                    Text("Event Reminders", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Get notified when an event you RSVP'd to is coming up.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = preferences?.eventReminders ?: true,
                     onCheckedChange = { onTogglePreference("eventReminders", it) },
                     enabled = !isSaving,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFFFF7F33), checkedTrackColor = Color(0xFFFF7F33).copy(alpha = 0.5f))
+                    colors = switchColors
                 )
             }
 
@@ -734,14 +737,14 @@ private fun NotificationsSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("Chat Messages", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Text("Receive notifications for direct messages and mentions.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                    Text("Chat Messages", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Receive notifications for direct messages and mentions.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = preferences?.chatMessages ?: true,
                     onCheckedChange = { onTogglePreference("chatMessages", it) },
                     enabled = !isSaving,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFFFF7F33), checkedTrackColor = Color(0xFFFF7F33).copy(alpha = 0.5f))
+                    colors = switchColors
                 )
             }
 
@@ -752,14 +755,14 @@ private fun NotificationsSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("Community Updates", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Text("Stay up to date with new announcements, blog posts, and community events.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                    Text("Community Updates", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Stay up to date with new announcements, blog posts, and community events.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = preferences?.communityUpdates ?: true,
                     onCheckedChange = { onTogglePreference("communityUpdates", it) },
                     enabled = !isSaving,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFFFF7F33), checkedTrackColor = Color(0xFFFF7F33).copy(alpha = 0.5f))
+                    colors = switchColors
                 )
             }
 
@@ -770,14 +773,14 @@ private fun NotificationsSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("RSVP Confirmations", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Text("Get registration receipts and updates regarding events you're attending.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                    Text("RSVP Confirmations", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Get registration receipts and updates regarding events you're attending.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = preferences?.rsvpConfirmations ?: true,
                     onCheckedChange = { onTogglePreference("rsvpConfirmations", it) },
                     enabled = !isSaving,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFFFF7F33), checkedTrackColor = Color(0xFFFF7F33).copy(alpha = 0.5f))
+                    colors = switchColors
                 )
             }
 
@@ -788,14 +791,14 @@ private fun NotificationsSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("Marketing & Offers", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Text("Receive occasional offers and promotional updates from us.", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                    Text("Marketing & Offers", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Receive occasional offers and promotional updates from us.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = preferences?.marketing ?: true,
                     onCheckedChange = { onTogglePreference("marketing", it) },
                     enabled = !isSaving,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFFFF7F33), checkedTrackColor = Color(0xFFFF7F33).copy(alpha = 0.5f))
+                    colors = switchColors
                 )
             }
         }
@@ -822,9 +825,12 @@ private fun SecuritySection(
     onClearPasskeyError: () -> Unit,
 ) {
     val isPasskeyBusy = isLoadingPasskeys || isAddingPasskey
+    val accent = wdwAccentColor()
+    val statusSuccess = if (LocalIsDarkTheme.current) Color(0xFF4CAF50) else Color(0xFF2E7D32)
+    val errorColor = MaterialTheme.colorScheme.error
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -835,11 +841,11 @@ private fun SecuritySection(
             Text(
                 "Security",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold
             )
 
-            HorizontalDivider(color = Color(0xFF444444))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             // Password status
             Row(
@@ -851,28 +857,28 @@ private fun SecuritySection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Password", color = Color.White, modifier = Modifier.width(80.dp))
+                    Text("Password", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(80.dp))
                     Icon(
                         if (hasPassword) Icons.Default.Check else WdwIcons.Cancel,
                         contentDescription = if (hasPassword) "Linked" else "Not linked",
-                        tint = if (hasPassword) Color(0xFF4CAF50) else Color(0xFFFF5252),
+                        tint = if (hasPassword) statusSuccess else errorColor,
                         modifier = Modifier.size(18.dp)
                     )
                 }
                 if (hasPassword) {
                     TextButton(onClick = onOpenChangePassword) {
-                        Text("Change", color = Color(0xFFFF7F33))
+                        Text("Change", color = accent)
                     }
                 } else {
                     TextButton(onClick = onOpenLinkPassword) {
-                        Text("Link Password", color = Color(0xFFFF7F33))
+                        Text("Link Password", color = accent)
                     }
                 }
             }
 
             // ── Passkey section ──
             if (isPasskeyEnhancementsEnabled) {
-                HorizontalDivider(color = Color(0xFF444444))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 // Prefer the live list size for immediate
                 // optimistic updates; fall back to profile count
@@ -888,14 +894,14 @@ private fun SecuritySection(
                     Text(
                         "Passkeys ($displayCount/8)",
                         style = MaterialTheme.typography.titleSmall,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold
                     )
                     if (isPasskeyBusy) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = Color(0xFFFF7F33)
+                            color = accent
                         )
                     }
                 }
@@ -906,7 +912,7 @@ private fun SecuritySection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                errorColor.copy(alpha = 0.14f),
                                 RoundedCornerShape(8.dp)
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -916,11 +922,11 @@ private fun SecuritySection(
                         Text(
                             passkeyError,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFF5252),
+                            color = errorColor,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = onClearPasskeyError) {
-                            Text("Dismiss", color = Color.Gray,
+                            Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall)
                         }
                     }
@@ -938,15 +944,15 @@ private fun SecuritySection(
                     Text(
                         "No passkeys registered. Add one for faster, more secure login.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.Gray
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     TextButton(
                         onClick = onAddPasskey,
                         enabled = !isPasskeyBusy
                     ) {
-                        Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Color(0xFFFF7F33))
+                        Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = accent)
                         Spacer(Modifier.width(4.dp))
-                        Text("Add Passkey", color = Color(0xFFFF7F33))
+                        Text("Add Passkey", color = accent)
                     }
                 } else {
                     passkeys.forEach { passkey ->
@@ -964,20 +970,20 @@ private fun SecuritySection(
                             onClick = onAddPasskey,
                             enabled = !isPasskeyBusy
                         ) {
-                            Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Color(0xFFFF7F33))
+                            Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = accent)
                             Spacer(Modifier.width(4.dp))
-                            Text("Add Another Passkey", color = Color(0xFFFF7F33))
+                            Text("Add Another Passkey", color = accent)
                         }
                         Text(
                             "You can register up to 8 passkeys",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.Gray
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         Text(
                             "Maximum passkeys reached (8/8)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFF7F33)
+                            color = accent
                         )
                     }
                 }
@@ -993,11 +999,11 @@ private fun SecuritySection(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Passkey", color = Color.White, modifier = Modifier.width(80.dp))
+                        Text("Passkey", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(80.dp))
                         Icon(
                             if (hasPasskey) Icons.Default.Check else WdwIcons.Cancel,
                             contentDescription = if (hasPasskey) "Registered" else "Not registered",
-                            tint = if (hasPasskey) Color(0xFF4CAF50) else Color(0xFFFF5252),
+                            tint = if (hasPasskey) statusSuccess else errorColor,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1008,7 +1014,7 @@ private fun SecuritySection(
                         ) {
                             Text(
                                 if (isAddingPasskey) "Adding..." else "Add Passkey",
-                                color = Color(0xFFFF7F33)
+                                color = accent
                             )
                         }
                     }
@@ -1018,7 +1024,7 @@ private fun SecuritySection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                errorColor.copy(alpha = 0.14f),
                                 RoundedCornerShape(8.dp)
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1028,13 +1034,13 @@ private fun SecuritySection(
                         Text(
                             passkeyError,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFF5252),
+                            color = errorColor,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = onClearPasskeyError) {
                             Text(
                                 "Dismiss",
-                                color = Color.Gray,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
@@ -1061,8 +1067,9 @@ private fun PasskeyCard(
     onRequestDelete: () -> Unit,
     onRequestRename: () -> Unit,
 ) {
+    val accent = wdwAccentColor()
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF363636)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1082,13 +1089,13 @@ private fun PasskeyCard(
                     Icon(
                         platformIcon(passkey.platform),
                         contentDescription = passkey.platform,
-                        tint = Color(0xFFFF7F33),
+                        tint = accent,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
                         passkey.label,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -1099,7 +1106,7 @@ private fun PasskeyCard(
                     ) {
                         Icon(
                             Icons.Default.Edit, "Rename",
-                            tint = Color.Gray,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1109,7 +1116,7 @@ private fun PasskeyCard(
                     ) {
                         Icon(
                             Icons.Default.Delete, "Delete",
-                            tint = Color(0xFFFF5252),
+                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1123,7 +1130,7 @@ private fun PasskeyCard(
                 Text(
                     metaParts.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.Gray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1142,20 +1149,23 @@ private fun RenamePasskeyDialog(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val accent = wdwAccentColor()
+    val errorColor = MaterialTheme.colorScheme.error
+
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        title = { Text("Rename Passkey", color = Color.White) },
+        title = { Text("Rename Passkey", color = MaterialTheme.colorScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage ?: "",
-                        color = Color(0xFFFF5252),
+                        color = errorColor,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                errorColor.copy(alpha = 0.14f),
                                 RoundedCornerShape(8.dp)
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1171,15 +1181,7 @@ private fun RenamePasskeyDialog(
                     inputTransformation = InputTransformation.maxLengthTrim(50),
                     lineLimits = TextFieldLineLimits.SingleLine,
                     enabled = !isSubmitting,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color(0xFFFF7F33),
-                        unfocusedBorderColor = Color(0xFF666666),
-                        focusedLabelColor = Color(0xFFFF7F33),
-                        unfocusedLabelColor = Color.Gray,
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color(0xFFFF7F33),
-                    ),
+                    colors = wdwOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1204,10 +1206,10 @@ private fun RenamePasskeyDialog(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = Color(0xFFFF7F33)
+                        color = accent
                     )
                 } else {
-                    Text("Save", color = Color(0xFFFF7F33))
+                    Text("Save", color = accent)
                 }
             }
         },
@@ -1216,10 +1218,10 @@ private fun RenamePasskeyDialog(
                 onClick = onDismiss,
                 enabled = !isSubmitting
             ) {
-                Text("Cancel", color = Color.Gray)
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        containerColor = Color(0xFF2A2A2A),
+        containerColor = MaterialTheme.colorScheme.surface,
     )
 }
 
@@ -1235,20 +1237,23 @@ private fun ConfirmDeletePasskeyDialog(
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
+    val errorColor = MaterialTheme.colorScheme.error
+    val accent = wdwAccentColor()
+
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        title = { Text("Delete Passkey", color = Color.White) },
+        title = { Text("Delete Passkey", color = MaterialTheme.colorScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage ?: "",
-                        color = Color(0xFFFF5252),
+                        color = errorColor,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                errorColor.copy(alpha = 0.14f),
                                 RoundedCornerShape(8.dp)
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1256,13 +1261,13 @@ private fun ConfirmDeletePasskeyDialog(
                 }
                 Text(
                     "Are you sure you want to delete \"$passkeyLabel\"?",
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 if (isLastPasskey) {
                     Text(
                         "⚠️ This is your last passkey. " +
                             "You will lose the ability to log in with a passkey.",
-                        color = Color(0xFFFF9800),
+                        color = accent,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -1286,10 +1291,10 @@ private fun ConfirmDeletePasskeyDialog(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = Color(0xFFFF5252)
+                        color = errorColor
                     )
                 } else {
-                    Text("Delete", color = Color(0xFFFF5252))
+                    Text("Delete", color = errorColor)
                 }
             }
         },
@@ -1298,10 +1303,10 @@ private fun ConfirmDeletePasskeyDialog(
                 onClick = onDismiss,
                 enabled = !isSubmitting
             ) {
-                Text("Cancel", color = Color.Gray)
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        containerColor = Color(0xFF2A2A2A),
+        containerColor = MaterialTheme.colorScheme.surface,
     )
 }
 
@@ -1542,8 +1547,9 @@ private fun PrivacySection(
     onDismissUnblockError: () -> Unit = {},
     onRequestUnblock: (String) -> Unit
 ) {
+    val errorColor = MaterialTheme.colorScheme.error
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -1558,32 +1564,32 @@ private fun PrivacySection(
                 Text(
                     "Blocked Users",
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold
                 )
                 if (blockedUsers.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .background(Color(0xFFFF5252), CircleShape)
+                            .background(errorColor, CircleShape)
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
                             "${blockedUsers.size}",
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onError,
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
                 }
             }
 
-            HorizontalDivider(color = Color(0xFF444444))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             if (unblockError != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            Color(0xFFFF5252).copy(alpha = 0.15f),
+                            errorColor.copy(alpha = 0.14f),
                             RoundedCornerShape(8.dp)
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1593,11 +1599,11 @@ private fun PrivacySection(
                     Text(
                         unblockError,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFF5252),
+                        color = errorColor,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = onDismissUnblockError) {
-                        Text("Dismiss", color = Color.Gray, style = MaterialTheme.typography.labelSmall)
+                        Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -1611,20 +1617,16 @@ private fun PrivacySection(
                     }
                 }
             } else if (errorMessage != null && blockedUsers.isEmpty()) {
-                MaterialTheme(
-                    colorScheme = MaterialTheme.colorScheme.copy(onSurface = Color.White)
-                ) {
-                    OfflineOrErrorState(
-                        title = "Couldn't load blocked users",
-                        subtitle = errorMessage,
-                        onRetry = onRetry,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
-                }
+                OfflineOrErrorState(
+                    title = "Couldn't load blocked users",
+                    subtitle = errorMessage,
+                    onRetry = onRetry,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
             } else if (isLoaded && errorMessage == null && blockedUsers.isEmpty()) {
                 Text(
                     "You haven't blocked anyone.",
-                    color = Color.Gray,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(vertical = 8.dp)
                 )
@@ -1635,7 +1637,7 @@ private fun PrivacySection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF333333))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -1648,19 +1650,19 @@ private fun PrivacySection(
                                 Box(
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .background(Color(0xFF555555), CircleShape),
+                                        .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         user.name.firstOrNull()?.uppercase() ?: "?",
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                                 Text(
                                     user.name,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }
@@ -1668,8 +1670,8 @@ private fun PrivacySection(
                             Button(
                                 onClick = { onRequestUnblock(user.id) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF444444),
-                                    contentColor = Color.White
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
                                 ),
                                 shape = RoundedCornerShape(8.dp),
                                 enabled = !isUnblocking
@@ -1678,7 +1680,7 @@ private fun PrivacySection(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(14.dp),
                                         strokeWidth = 2.dp,
-                                        color = Color.White
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 } else {
                                     Text("Unblock", style = MaterialTheme.typography.bodySmall)

@@ -14,6 +14,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
@@ -58,18 +61,24 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
@@ -102,9 +111,16 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.HtmlElementView
 import androidx.compose.ui.window.Dialog
@@ -153,6 +169,14 @@ private val EVENTS_NON_ALNUM_REGEX = Regex("[^a-zA-Z0-9]")
 private val EVENTS_WHITESPACE_REGEX = Regex("\\s+")
 private val EVENTS_NON_DIGIT_REGEX = Regex("[^0-9]")
 private val EVENTS_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+private val EVENTS_URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+")
+
+private data class RsvpGateNotice(
+    val title: String,
+    val message: String,
+    val primaryActionLabel: String? = null,
+    val onPrimaryAction: (() -> Unit)? = null,
+)
 
 @JsFun("(video, sec) => { try { if (!video || !(sec > 0)) return; const apply = () => { if (!isFinite(video.duration) || sec < video.duration) video.currentTime = sec; }; if (video.readyState >= 1) apply(); else video.addEventListener('loadedmetadata', apply, { once: true }); } catch (_) {} }")
 private external fun jsRestoreVideoTime(video: HTMLVideoElement, sec: Double)
@@ -204,7 +228,10 @@ private fun rememberMovableRsvpFocusModifier(layoutKey: Boolean): Modifier {
 fun EventsPage(
     sizeInfo: WindowSizeInfo,
     authPageViewModel: AuthPageViewModel,
-    uiState: LoginUIState
+    uiState: LoginUIState,
+    onNavigateToLogin: () -> Unit = {},
+    onNavigateToProfile: () -> Unit = {},
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val viewModel: EventsPageViewModel = koinInject()
 
@@ -236,6 +263,19 @@ fun EventsPage(
     val profileFetchFailed by authPageViewModel.profileFetchFailed.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
     val isUserAuthenticated = uiState is LoginUIState.Authenticated
+    var rsvpGateNotice by remember { mutableStateOf<RsvpGateNotice?>(null) }
+
+    // Dismiss EventDetailPopup cleanly on Escape without triggering browser Back
+    WdwOverlayEscapeHandler(
+        enabled = selectedEvent != null &&
+            !galleryOpen &&
+            !showDetailQrDialog &&
+            eventForRsvp == null &&
+            eventForCancelRsvp == null &&
+            rsvpGateNotice == null,
+        priority = 5,
+        onDismiss = { viewModel.setSelectedEvent(null) },
+    )
 
     // Dismiss auth-gated RSVP/cancel modals immediately on sign-out
     LaunchedEffect(isUserAuthenticated) {
@@ -250,13 +290,19 @@ fun EventsPage(
             hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
             when {
                 !isUserAuthenticated -> {
-                    window.alert("You need to register or log in to RSVP.")
+                    rsvpGateNotice = RsvpGateNotice(
+                        title = "Sign In to RSVP",
+                        message = "Create a free account or sign in to reserve your spot at Wine Down Wednesday gatherings.",
+                        primaryActionLabel = "Sign In",
+                        onPrimaryAction = onNavigateToLogin,
+                    )
                 }
                 flags.onboardingEnforcement &&
                     userProfileData == null &&
                     isFetchingProfile -> {
-                    window.alert(
-                        "Still loading your profile. Please try again in a moment."
+                    rsvpGateNotice = RsvpGateNotice(
+                        title = "Loading Your Profile",
+                        message = "Still loading your profile. Please try again in a moment.",
                     )
                 }
                 flags.onboardingEnforcement &&
@@ -265,18 +311,23 @@ fun EventsPage(
                     val userEmail = authPageViewModel.email.value
                     if (NetworkMonitor.isOnline.value && userEmail.isNotBlank()) {
                         authPageViewModel.fetchProfile(userEmail, force = true)
-                        window.alert(
-                            "Unable to load your profile right now. Retrying — please try again in a moment."
+                        rsvpGateNotice = RsvpGateNotice(
+                            title = "Retrying Profile Load",
+                            message = "Unable to load your profile right now. Retrying — please try again in a moment.",
                         )
                     } else {
-                        window.alert(
-                            "You're offline and unable to load your profile. Please reconnect and try again."
+                        rsvpGateNotice = RsvpGateNotice(
+                            title = "You're Offline",
+                            message = "You're offline and unable to load your profile. Please reconnect and try again.",
                         )
                     }
                 }
                 flags.onboardingEnforcement && userProfileData?.isOnboardingComplete != true -> {
-                    window.alert(
-                        "Please complete your profile and verify your email before you can RSVP."
+                    rsvpGateNotice = RsvpGateNotice(
+                        title = "Complete Your Profile",
+                        message = "Please complete your profile and verify your email before you can RSVP.",
+                        primaryActionLabel = "Go to Profile",
+                        onPrimaryAction = onNavigateToProfile,
                     )
                 }
                 else -> {
@@ -353,28 +404,48 @@ fun EventsPage(
             .fillMaxSize()
             .background(color = MaterialTheme.colorScheme.background)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.semantics {
-                    heading()
-                    contentDescription = if (showUpcoming) "Upcoming Events" else "Past Events"
-                }
-            )
+        if (sizeInfo.isCompact) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Gatherings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.semantics { heading() }
+                )
+                WdwConnectedToggleGroup(
+                    options = listOf("Upcoming Events", "Past Events"),
+                    selectedIndex = if (showUpcoming) 0 else 1,
+                    onSelect = { idx -> viewModel.setShowUpcoming(idx == 0) },
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Gatherings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.semantics { heading() }
+                )
 
-            WdwConnectedToggleGroup(
-                options = listOf("Upcoming Events", "Past Events"),
-                selectedIndex = if (showUpcoming) 0 else 1,
-                onSelect = { idx -> viewModel.setShowUpcoming(idx == 0) },
-            )
+                WdwConnectedToggleGroup(
+                    options = listOf("Upcoming Events", "Past Events"),
+                    selectedIndex = if (showUpcoming) 0 else 1,
+                    onSelect = { idx -> viewModel.setShowUpcoming(idx == 0) },
+                )
+            }
         }
 
         val eventsToDisplay = if (showUpcoming) upcomingEvents else pastEvents
@@ -407,42 +478,62 @@ fun EventsPage(
                     }
                 }
             } else if (eventsToDisplay.isNullOrEmpty() && eventsLastError != null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    OfflineOrErrorState(
-                        title = "Couldn't load Gatherings",
-                        subtitle = eventsLastError ?: "Check your connection and try again.",
-                        onRetry = { viewModel.refresh {} },
-                    )
-                }
-            } else if (eventsToDisplay.isNullOrEmpty()) {
-                // Empty state — centered in the available space
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(32.dp)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = if (showUpcoming) "No Upcoming Gatherings"
-                                   else "No Past Events",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = if (showUpcoming)
-                                "Stay tuned — our next gathering is being planned!"
-                            else
-                                "Check back after our first event!",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            textAlign = TextAlign.Center
+                        OfflineOrErrorState(
+                            title = "Couldn't load Gatherings",
+                            subtitle = eventsLastError ?: "Check your connection and try again.",
+                            onRetry = { viewModel.refresh {} },
                         )
                     }
+                    footerSlot()
+                }
+            } else if (eventsToDisplay.isNullOrEmpty()) {
+                // Empty state — centered in the available space with direct CTA to Past Gatherings
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(32.dp)
+                        ) {
+                            Text(
+                                text = if (showUpcoming) "No Upcoming Gatherings"
+                                       else "No Past Events",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = if (showUpcoming)
+                                    "Stay tuned — our next gathering is being planned!"
+                                else
+                                    "Check back after our first event!",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (showUpcoming && !pastEvents.isNullOrEmpty()) {
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Button(
+                                    onClick = { viewModel.setShowUpcoming(false) },
+                                    colors = wdwPrimaryButtonColors(),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text("Browse Past Gatherings")
+                                }
+                            }
+                        }
+                    }
+                    footerSlot()
                 }
             } else {
                 LazyVerticalGrid(
@@ -450,7 +541,7 @@ fun EventsPage(
                     state = activeGridState,
                     contentPadding = PaddingValues(
                         start = 16.dp, end = 16.dp,
-                        top = 16.dp, bottom = 120.dp
+                        top = 12.dp, bottom = 0.dp
                     ),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -484,6 +575,20 @@ fun EventsPage(
                                     viewModel.setEventForCancelRsvp(event)
                                 },
                             )
+                        }
+                    }
+                    item(
+                        key = "events_footer",
+                        span = { GridItemSpan(maxLineSpan) },
+                        contentType = "footer",
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 24.dp)
+                                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        ) {
+                            footerSlot()
                         }
                     }
                 }
@@ -767,6 +872,54 @@ fun EventsPage(
             )
         }
     }
+
+    rsvpGateNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { rsvpGateNotice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = {
+                Text(
+                    text = notice.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = { Text(notice.message) },
+            confirmButton = {
+                if (notice.primaryActionLabel != null && notice.onPrimaryAction != null) {
+                    Button(
+                        onClick = {
+                            val action = notice.onPrimaryAction
+                            rsvpGateNotice = null
+                            action()
+                        },
+                        colors = wdwPrimaryButtonColors(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(notice.primaryActionLabel)
+                    }
+                } else {
+                    Button(
+                        onClick = { rsvpGateNotice = null },
+                        colors = wdwPrimaryButtonColors(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("OK")
+                    }
+                }
+            },
+            dismissButton = if (notice.primaryActionLabel != null) {
+                {
+                    TextButton(onClick = { rsvpGateNotice = null }) {
+                        Text("Not Now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else {
+                null
+            },
+        )
+    }
 }
 
 @Composable
@@ -899,49 +1052,44 @@ fun EventCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            if (showUpcoming) {
+                Spacer(modifier = Modifier.height(16.dp))
 
-            Row(
-                horizontalArrangement = Arrangement.End,
-                modifier = Modifier.fillMaxWidth()
-            )
-            {
-                val flags = LocalFeatureFlags.current
-
-                // Cancel RSVP button (only when RSVPd + flag on; confirmation hoisted to EventsPage)
-                if (userHasRsvped && flags.rsvpCancellation && showUpcoming) {
-                    Button(
-                        enabled = !isCancelling,
-                        onClick = onCancelRsvpClick,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = Color(0xFFE53935)
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp, Color(0xFFE53935)
-                        ),
-                        modifier = Modifier.padding(end = 8.dp)
-                    ) {
-                        Text(
-                            text = if (isCancelling) "Cancelling…"
-                                   else "Cancel RSVP"
-                        )
-                    }
-                }
-
-                Button(
-                    enabled = showUpcoming,
-                    onClick = { onRsvpClick() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(8.dp)
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = buttonLabel
-                    )
+                    val flags = LocalFeatureFlags.current
+
+                    // Cancel RSVP button (only when RSVPd + flag on; confirmation hoisted to EventsPage)
+                    if (userHasRsvped && flags.rsvpCancellation) {
+                        Button(
+                            enabled = !isCancelling,
+                            onClick = onCancelRsvpClick,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp, MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = if (isCancelling) "Cancelling…"
+                                       else "Cancel RSVP"
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { onRsvpClick() },
+                        colors = wdwPrimaryButtonColors(),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(text = buttonLabel)
+                    }
                 }
             }
         }
@@ -967,54 +1115,31 @@ fun EventDetailPopup(
     onShowQrDialogChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismissRequest,
-            )
+    WdwModalOverlay(
+        onDismissRequest = onDismissRequest,
+        maxWidth = 620.dp,
+        widthFraction = if (isCompactScreen) 0.94f else 0.90f,
+        maxHeightFraction = 0.88f,
+        showCrest = false,
+        modifier = modifier,
     ) {
-        val surfaceSizeModifier = if (isCompactScreen) {
-            Modifier.fillMaxWidth(0.92f)
-        } else {
-            Modifier
-                .widthIn(min = 480.dp, max = 620.dp)
-                .fillMaxWidth(0.9f)
-        }
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .then(surfaceSizeModifier)
-                .fillMaxHeight(0.86f)
-                .padding(16.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { /* consume click so it doesn't reach dismissing background */ }
-        ) {
-            EventDetailContent(
-                event = event,
-                onCloseClick = onDismissRequest,
-                onRsvpClick = onRsvpClick,
-                userHasRsvped = userHasRsvped,
-                isDetailVisible = isDetailVisible,
-                galleryOpen = galleryOpen,
-                galleryPageIndex = galleryPageIndex,
-                galleryCarouselIndex = galleryCarouselIndex,
-                onOpenGallery = onOpenGallery,
-                onGalleryPageChange = onGalleryPageChange,
-                onGalleryCarouselIndexChange = onGalleryCarouselIndexChange,
-                onCloseGallery = onCloseGallery,
-                showQrDialogOverride = showQrDialog,
-                onShowQrDialogChange = onShowQrDialogChange,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        EventDetailContent(
+            event = event,
+            onCloseClick = onDismissRequest,
+            onRsvpClick = onRsvpClick,
+            userHasRsvped = userHasRsvped,
+            isDetailVisible = isDetailVisible,
+            galleryOpen = galleryOpen,
+            galleryPageIndex = galleryPageIndex,
+            galleryCarouselIndex = galleryCarouselIndex,
+            onOpenGallery = onOpenGallery,
+            onGalleryPageChange = onGalleryPageChange,
+            onGalleryCarouselIndexChange = onGalleryCarouselIndexChange,
+            onCloseGallery = onCloseGallery,
+            showQrDialogOverride = showQrDialog,
+            onShowQrDialogChange = onShowQrDialogChange,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -1076,7 +1201,7 @@ fun EventDetailContent(
     onShowQrDialogChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-
+    val isDark = LocalIsDarkTheme.current
     var shareConfirmation by remember(event.id) { mutableStateOf<String?>(null) }
     var localShowQrDialog by rememberSaveable(event.id) { mutableStateOf(false) }
     val showQrDialog = showQrDialogOverride ?: localShowQrDialog
@@ -1087,270 +1212,368 @@ fun EventDetailContent(
     var showCalendarMenu by rememberSaveable(event.id) { mutableStateOf(false) }
 
     val shareUrl = buildShareUrl("event", event.id.toString())
-
     val scrollState = key(event.id) { rememberScrollState() }
-    Box(modifier = modifier) {
+    val accent = wdwAccentColor()
+    val eventLocalDate = event.date.toEventLocalDate()
+    val isUpcomingEvent = eventLocalDate != null &&
+        eventLocalDate >= CalendarUtils.todayInTimezone(event.timezone)
+    val modalBg = wdwModalSurfaceColor(isDark)
+
+    if (shareConfirmation != null) {
+        LaunchedEffect(shareConfirmation) {
+            delay(1500)
+            shareConfirmation = null
+        }
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
         SelectionContainer {
-        Column(
-            modifier = Modifier
-                .padding(
-                    start = 16.dp, end = 16.dp,
-                    top = 16.dp, bottom = 120.dp
-                )
-                .verticalScroll(scrollState)
-                .windowInsetsPadding(WindowInsets.systemBars)
-        ) {
-            // Title row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
             ) {
-                Text(
-                    text = event.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
+                // Full-bleed 16:9 editorial hero banner at top of the modal card
                 DisableSelection {
-                    IconButton(onClick = onCloseClick) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                    ) {
+                        WdwAsyncImage(
+                            url = event.imageUrl,
+                            contentDescription = "${event.name} Image",
+                            decodeWidthPx = 960,
+                            decodeHeightPx = 540,
+                            cacheTag = "card800x450",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .wdwSharedElementManaged(
+                                    key = "event_img_${event.id}",
+                                    visible = isDetailVisible,
+                                )
+                                .fillMaxSize(),
+                            fallback = {
+                                Image(
+                                    painter = painterResource(Res.drawable.placeholder),
+                                    contentDescription = "${event.name} Image",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            },
                         )
+                        // Subtle top & bottom gradient vignettes for crisp badge/close contrast
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Black.copy(alpha = 0.28f),
+                                            0.30f to Color.Transparent,
+                                            0.68f to Color.Transparent,
+                                            1.0f to modalBg.copy(alpha = 0.92f),
+                                        )
+                                    )
+                                )
+                        )
+                        // Floating status pill
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isUpcomingEvent) {
+                                WdwOrangeButton.copy(alpha = 0.94f)
+                            } else {
+                                Color(0xFF141012).copy(alpha = 0.72f)
+                            },
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                Color.White.copy(alpha = 0.22f),
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(14.dp),
+                        ) {
+                            Text(
+                                text = if (isUpcomingEvent) "Upcoming Gathering" else "Past Highlight",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
-            }
 
-            // Action buttons row — Material 3 Expressive SplitButton for Share + Calendar/QR options
-            val shareOrCopy = rememberShareOrCopy()
-            DisableSelection {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WdwSplitActionButton(
-                    label = if (shareConfirmation != null) "Copied!" else "Share",
-                    leadingIcon = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
-                    onPrimaryClick = {
-                        val usedNative = shareOrCopy(
-                            shareUrl,
-                            event.name,
-                            "Check out this event: ${event.name}"
-                        )
-                        shareConfirmation = if (usedNative) null else "Link copied!"
-                    },
-                    menuExpanded = showCalendarMenu,
-                    onMenuExpandedChange = { showCalendarMenu = it },
-                    menuContentDescription = "Calendar and QR options",
-                    containerColor = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 28.dp),
                 ) {
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text("Add to Google Calendar") },
-                        leadingIcon = {
-                            Icon(Icons.Default.DateRange, contentDescription = null, tint = WdwOrange)
-                        },
-                        onClick = {
-                            showCalendarMenu = false
-                            val url = CalendarUtils.buildGoogleCalendarUrl(
-                                title = event.name,
-                                date = event.date,
-                                time = event.time,
-                                location = event.location,
-                                description = event.description,
-                                timezone = event.timezone
-                            )
-                            if (url.isNotEmpty()) {
-                                window.open(url, "_blank")
-                            }
-                        }
+                    Text(
+                        text = event.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.semantics { heading() }
                     )
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text("Download .ics (Apple/Outlook)") },
-                        leadingIcon = {
-                            Icon(Icons.Default.DateRange, contentDescription = null, tint = WdwOrange)
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Structured 2-column event logistics grid
+                    Grid(
+                        config = {
+                            column(minmax(0.dp, 1.fr))
+                            column(minmax(0.dp, 1.fr))
+                            gap(row = 10.dp, column = 12.dp)
                         },
-                        onClick = {
-                            showCalendarMenu = false
-                            val ics = CalendarUtils.buildIcsContent(
-                                title = event.name,
-                                date = event.date,
-                                time = event.time,
-                                location = event.location,
-                                description = event.description,
-                                timezone = event.timezone
-                            )
-                            if (ics.isNotEmpty()) {
-                                val filename = event.name
-                                    .replace(EVENTS_NON_ALNUM_REGEX, "_") + ".ics"
-                                downloadIcsFile(
-                                    ics.toJsString(),
-                                    filename.toJsString()
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        EventMetaCell(label = "Date", value = event.date.toEventDisplayDate())
+                        val displayTime = CalendarUtils.formatEventDisplayTime(
+                            date = event.date,
+                            time = event.time,
+                            timezone = event.timezone
+                        )
+                        if (!displayTime.isNullOrBlank()) {
+                            EventMetaCell(label = "Time", value = displayTime)
+                        }
+                        EventMetaCell(
+                            label = "Event Type",
+                            value = event.eventType.toString().replace('_', ' '),
+                        )
+                        EventMetaCell(label = "Location", value = event.location)
+                    }
+
+                    // Primary Register / Modify RSVP CTA when event is upcoming
+                    if (isUpcomingEvent) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        DisableSelection {
+                            Button(
+                                onClick = { onRsvpClick() },
+                                colors = wdwPrimaryButtonColors(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (userHasRsvped) "Modify RSVP" else "Register",
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(vertical = 2.dp),
                                 )
                             }
                         }
-                    )
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { Text("Show QR Code") },
-                        leadingIcon = {
-                            Icon(WdwIcons.QrCode2, contentDescription = null, tint = WdwOrange)
-                        },
-                        onClick = {
-                            showCalendarMenu = false
-                            setShowQrDialog(true)
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Secondary inline utility actions — Share, Add to Calendar, QR Code
+                    val shareOrCopy = rememberShareOrCopy()
+                    DisableSelection {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val usedNative = shareOrCopy(
+                                        shareUrl,
+                                        event.name,
+                                        "Check out this event: ${event.name}"
+                                    )
+                                    shareConfirmation = if (usedNative) null else "Link copied!"
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (shareConfirmation != null) Color(0xFF2E7D32)
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
+                                    contentDescription = null,
+                                    tint = if (shareConfirmation != null) Color(0xFF2E7D32) else accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (shareConfirmation != null) "Copied!" else "Share",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+
+                            Box {
+                                OutlinedButton(
+                                    onClick = { showCalendarMenu = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DateRange,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Add to Calendar",
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showCalendarMenu,
+                                    onDismissRequest = { showCalendarMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Add to Google Calendar") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.DateRange, contentDescription = null, tint = accent)
+                                        },
+                                        onClick = {
+                                            showCalendarMenu = false
+                                            val url = CalendarUtils.buildGoogleCalendarUrl(
+                                                title = event.name,
+                                                date = event.date,
+                                                time = event.time,
+                                                location = event.location,
+                                                description = event.description,
+                                                timezone = event.timezone
+                                            )
+                                            if (url.isNotEmpty()) {
+                                                window.open(url, "_blank")
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Download .ics (Apple/Outlook)") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.DateRange, contentDescription = null, tint = accent)
+                                        },
+                                        onClick = {
+                                            showCalendarMenu = false
+                                            val ics = CalendarUtils.buildIcsContent(
+                                                title = event.name,
+                                                date = event.date,
+                                                time = event.time,
+                                                location = event.location,
+                                                description = event.description,
+                                                timezone = event.timezone
+                                            )
+                                            if (ics.isNotEmpty()) {
+                                                val filename = event.name
+                                                    .replace(EVENTS_NON_ALNUM_REGEX, "_") + ".ics"
+                                                downloadIcsFile(
+                                                    ics.toJsString(),
+                                                    filename.toJsString()
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = { setShowQrDialog(true) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = WdwIcons.QrCode2,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "QR Code",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    EventDetailRow(
+                        label = "Description",
+                        value = event.description
                     )
-                }
-            }
-            }
 
-            // Animated share confirmation toast
-            if (shareConfirmation != null) {
-                androidx.compose.runtime.LaunchedEffect(
-                    shareConfirmation
-                ) {
-                    delay(1500)
-                    shareConfirmation = null
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                WdwAsyncImage(
-                    url = event.imageUrl,
-                    contentDescription = "${event.name} Image",
-                    decodeWidthPx = 800,
-                    decodeHeightPx = 450,
-                    cacheTag = "card800x450",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .wdwSharedElementManaged(
-                            key = "event_img_${event.id}",
-                            visible = isDetailVisible,
+                    if (!event.wineSelection.isNullOrBlank()) {
+                        EventDetailRow(
+                            label = "Wine Selection",
+                            value = event.wineSelection
                         )
-                        .widthIn(max = 520.dp)
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(16.dp)),
-                    fallback = {
-                        Image(
-                            painter = painterResource(Res.drawable.placeholder),
-                            contentDescription = "${event.name} Image",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                    }
+                    if (!event.wineSelector.isNullOrBlank()) {
+                        EventDetailRow(
+                            label = "Wine Selector",
+                            value = event.wineSelector
                         )
-                    },
-                )
-            }
+                    }
+                    if (!event.additionalInfo.isNullOrBlank()) {
+                        EventDetailRow(
+                            label = "Additional Info",
+                            value = event.additionalInfo
+                        )
+                    }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Structured 2-column event logistics grid (Compose 1.13 Grid)
-            Grid(
-                config = {
-                    column(minmax(0.dp, 1.fr))
-                    column(minmax(0.dp, 1.fr))
-                    gap(row = 10.dp, column = 12.dp)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                EventMetaCell(label = "Date", value = event.date.toEventDisplayDate())
-                val displayTime = CalendarUtils.formatEventDisplayTime(
-                    date = event.date,
-                    time = event.time,
-                    timezone = event.timezone
-                )
-                if (!displayTime.isNullOrBlank()) {
-                    EventMetaCell(label = "Time", value = displayTime)
-                }
-                EventMetaCell(
-                    label = "Event Type",
-                    value = event.eventType.toString().replace('_', ' '),
-                )
-                EventMetaCell(label = "Location", value = event.location)
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            EventDetailRow(
-                label = "Description",
-                value = event.description
-            )
-
-            if (event.wineSelection != null) {
-                EventDetailRow(
-                    label = "Wine Selection",
-                    value = event.wineSelection
-                )
-            }
-            if (event.wineSelector != null) {
-                EventDetailRow(
-                    label = "Wine Selector",
-                    value = event.wineSelector
-                )
-            }
-            if (event.additionalInfo != null) {
-                EventDetailRow(
-                    label = "Additional Info",
-                    value = event.additionalInfo
-                )
-            }
-
-            val eventLocalDate = event.date.toEventLocalDate()
-            if (eventLocalDate != null &&
-                eventLocalDate >= CalendarUtils.todayInTimezone(event.timezone)
-            ) {
-                Spacer(modifier = Modifier.height(16.dp))
-                DisableSelection {
-                    Button(
-                        onClick = { onRsvpClick() },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    if (event.gallery.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(18.dp))
                         Text(
-                            text = if (userHasRsvped) "Modify RSVP"
-                                   else "Register"
+                            text = "Gallery",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        DisableSelection {
+                            key(event.id) {
+                                MediaGallery(
+                                    mediaItems = event.gallery,
+                                    galleryOpenOverride = galleryOpen,
+                                    galleryPageIndexOverride = galleryPageIndex,
+                                    savedCarouselIndex = galleryCarouselIndex,
+                                    onOpenGallery = onOpenGallery,
+                                    onGalleryPageChange = onGalleryPageChange,
+                                    onCarouselIndexChange = onGalleryCarouselIndexChange,
+                                    onCloseGallery = onCloseGallery,
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
 
-            if (event.gallery.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Gallery",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                DisableSelection {
-                    key(event.id) {
-                        MediaGallery(
-                            mediaItems = event.gallery,
-                            galleryOpenOverride = galleryOpen,
-                            galleryPageIndexOverride = galleryPageIndex,
-                            savedCarouselIndex = galleryCarouselIndex,
-                            onOpenGallery = onOpenGallery,
-                            onGalleryPageChange = onGalleryPageChange,
-                            onCarouselIndexChange = onGalleryCarouselIndexChange,
-                            onCloseGallery = onCloseGallery,
-                        )
-                    }
-                }
-            }
+        // Scrollbar matches measured modal height without inflating content-hugging popups
+        Box(modifier = Modifier.matchParentSize()) {
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(scrollState),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(top = 56.dp, bottom = 12.dp, end = 3.dp),
+                style = wdwScrollbarStyle()
+            )
         }
-        }
-        VerticalScrollbar(
-            adapter  = rememberScrollbarAdapter(scrollState),
+
+        // Floating circular close pill stays pinned top-right while scrolling
+        WdwModalCloseButton(
+            onClick = onCloseClick,
+            overMedia = true,
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .padding(end = 2.dp),
-            style = wdwScrollbarStyle()
+                .align(Alignment.TopEnd)
+                .padding(14.dp),
         )
     }
 
@@ -1396,15 +1619,48 @@ fun EventDetailRow(
     value: String,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+    val accent = wdwAccentColor()
+    val annotatedValue = remember(value, accent) {
+        buildAnnotatedString {
+            var cursor = 0
+            for (match in EVENTS_URL_REGEX.findAll(value)) {
+                if (match.range.first > cursor) {
+                    append(value.substring(cursor, match.range.first))
+                }
+                val rawUrl = match.value.trimEnd('.', ',', ';', '!')
+                withLink(
+                    LinkAnnotation.Url(
+                        url = rawUrl,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = accent,
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        )
+                    )
+                ) {
+                    append(rawUrl)
+                }
+                val trailing = match.value.removePrefix(rawUrl)
+                if (trailing.isNotEmpty()) append(trailing)
+                cursor = match.range.last + 1
+            }
+            if (cursor < value.length) {
+                append(value.substring(cursor))
+            }
+        }
+    }
+    Column(modifier = modifier.padding(vertical = 4.dp)) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium
+            text = annotatedValue,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -1442,31 +1698,78 @@ fun MediaGallery(
             }
     }
 
-    HorizontalMultiBrowseCarousel(
-        state = carouselState,
-        preferredItemWidth = 148.dp,
-        itemSpacing = 10.dp,
-        contentPadding = PaddingValues(horizontal = 8.dp),
+    val carouselScope = rememberCoroutineScope()
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(124.dp)
             .padding(vertical = 8.dp),
-    ) { index ->
-        val mediaItem = mediaItems.getOrNull(index) ?: return@HorizontalMultiBrowseCarousel
-        MediaItemThumbnail(
-            mediaItem = mediaItem,
-            modifier = Modifier
-                .fillMaxSize()
-                .maskClip(RoundedCornerShape(14.dp)),
-            onClick = {
-                if (onOpenGallery != null) {
-                    onOpenGallery(index)
-                } else {
-                    localSelectedIndex = index
-                    localShowGallery = true
+    ) {
+        HorizontalMultiBrowseCarousel(
+            state = carouselState,
+            preferredItemWidth = 148.dp,
+            itemSpacing = 10.dp,
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) { index ->
+            val mediaItem = mediaItems.getOrNull(index) ?: return@HorizontalMultiBrowseCarousel
+            MediaItemThumbnail(
+                mediaItem = mediaItem,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .maskClip(RoundedCornerShape(14.dp)),
+                onClick = {
+                    if (onOpenGallery != null) {
+                        onOpenGallery(index)
+                    } else {
+                        localSelectedIndex = index
+                        localShowGallery = true
+                    }
+                }
+            )
+        }
+        if (mediaItems.size > 2) {
+            if (carouselState.currentItem > 0) {
+                IconButton(
+                    onClick = {
+                        val target = (carouselState.currentItem - 1).coerceAtLeast(0)
+                        carouselScope.launch { carouselState.animateScrollToItem(target) }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 4.dp)
+                        .size(32.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "Previous media",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
-        )
+            if (carouselState.currentItem < mediaItems.lastIndex) {
+                IconButton(
+                    onClick = {
+                        val target = (carouselState.currentItem + 1).coerceAtMost(mediaItems.lastIndex)
+                        carouselScope.launch { carouselState.animateScrollToItem(target) }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .size(32.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Next media",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
     }
 
     if (showGallery) {
@@ -1516,6 +1819,12 @@ fun GalleryViewer(
             }
     }
 
+    WdwOverlayEscapeHandler(
+        enabled = true,
+        priority = 20,
+        onDismiss = { latestOnDismiss() },
+    )
+
     // Keyboard navigation: left/right arrows + Escape
     DisposableEffect(Unit) {
         val listener: (org.w3c.dom.events.Event) -> Unit = { event ->
@@ -1539,12 +1848,13 @@ fun GalleryViewer(
                 }
                 "Escape" -> {
                     keyEvent.preventDefault()
+                    keyEvent.stopImmediatePropagation()
                     latestOnDismiss()
                 }
             }
         }
-        window.addEventListener("keydown", listener)
-        onDispose { window.removeEventListener("keydown", listener) }
+        window.addEventListener("keydown", listener, true)
+        onDispose { window.removeEventListener("keydown", listener, true) }
     }
 
     Dialog(

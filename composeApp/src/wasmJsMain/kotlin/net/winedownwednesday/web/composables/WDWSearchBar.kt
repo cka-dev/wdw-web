@@ -15,11 +15,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -27,7 +31,8 @@ fun WDWSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     searchText: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
 ) {
     val state = rememberTextFieldState(initialText = query)
     SyncExternalTextFieldState(
@@ -36,22 +41,38 @@ fun WDWSearchBar(
         onValueChange = onQueryChange,
     )
 
+    val focusManager = LocalFocusManager.current
     OutlinedTextField(
         state = state,
         modifier = modifier
             .padding(16.dp)
             .fillMaxWidth()
+            .then(
+                if (focusRequester != null) Modifier.focusRequester(focusRequester)
+                else Modifier
+            )
             .onPreviewKeyEvent { event ->
-                if (event.key == Key.Escape && state.text.isNotEmpty()) {
+                if (event.key == Key.Escape) {
                     if (event.type == KeyEventType.KeyDown) {
-                        state.clearText()
+                        if (state.text.isNotEmpty()) {
+                            state.clearText()
+                        } else {
+                            focusManager.clearFocus()
+                        }
                     }
                     true
                 } else {
                     false
                 }
             },
-        placeholder = { Text(text = searchText) },
+        placeholder = {
+            Text(
+                text = searchText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        colors = wdwOutlinedTextFieldColors(),
         leadingIcon = {
             Icon(
                 imageVector = Icons.Default.Search,

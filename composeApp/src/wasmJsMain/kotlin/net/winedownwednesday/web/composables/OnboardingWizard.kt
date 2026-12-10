@@ -112,12 +112,16 @@ fun OnboardingWizard(
         else -> currentIndex
     }
 
+    val accent = wdwAccentColor()
+    val fieldColors = wdwOutlinedTextFieldColors()
+    val isDark = LocalIsDarkTheme.current
+
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(20.dp),
-        elevation = CardDefaults.cardElevation(12.dp),
+        elevation = CardDefaults.cardElevation(if (isDark) 10.dp else 2.dp),
         border = androidx.compose.foundation.BorderStroke(
-            1.dp, Color(0xFF3A3A3A)
+            1.dp, MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -140,7 +144,7 @@ fun OnboardingWizard(
                                 .height(5.dp)
                                 .background(
                                     color = if (i <= currentProgress)
-                                        Color(0xFFFF7F33) else Color(0xFF444444),
+                                        accent else MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(3.dp)
                                 )
                         )
@@ -150,7 +154,7 @@ fun OnboardingWizard(
                 Text(
                     text = "Step $currentProgress of $totalSteps",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF999999),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
@@ -183,7 +187,7 @@ fun OnboardingWizard(
                                     .width(48.dp)
                                     .height(4.dp)
                                     .background(
-                                        Color(0xFFFF7F33),
+                                        accent,
                                         RoundedCornerShape(2.dp)
                                     )
                             )
@@ -191,7 +195,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "Welcome to Wine Down Wednesday!",
                                 style = MaterialTheme.typography.headlineMedium,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -199,7 +203,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
                                 text = "We're excited to have you join our community.\nLet's get your profile set up so other members can get to know you.",
-                                color = Color(0xFFBBBBBB),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyLarge,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -211,7 +215,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "What's your name?",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -219,7 +223,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "This is how other members will know you.",
-                                color = Color(0xFFCCCCCC),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -230,14 +234,8 @@ fun OnboardingWizard(
                                 onValueChange = { value ->
                                     viewModel.updateOnboardingDraft { it.copy(name = value) }
                                 },
-                                label = { Text("Full Name *", color = Color.White) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color(0xFFFF7F33),
-                                    unfocusedBorderColor = Color(0xFF555555)
-                                ),
+                                label = { Text("Full Name *") },
+                                colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth(),
                                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
@@ -247,7 +245,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "Verify your email",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -255,7 +253,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "We need to verify your email address to secure your account.",
-                                color = Color(0xFFCCCCCC),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -265,11 +263,17 @@ fun OnboardingWizard(
                                 value = email,
                                 onValueChange = {},
                                 readOnly = true,
-                                label = { Text("Email Address *", color = Color.White) },
+                                label = { Text("Email Address *") },
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color(0xFF333333),
-                                    focusedContainerColor = Color(0xFF333333)
+                                    cursorColor = accent,
+                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    focusedLabelColor = accent,
+                                    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    focusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
@@ -289,7 +293,7 @@ fun OnboardingWizard(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         "Email verified!",
-                                        color = Color(0xFF4CAF50),
+                                        color = if (isDark) Color(0xFF4CAF50) else Color(0xFF2E7D32),
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -320,9 +324,7 @@ fun OnboardingWizard(
                                             }
                                         }
                                     },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFFFF7F33)
-                                    ),
+                                    colors = wdwPrimaryButtonColors(),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     if (isSendingVerification) {
@@ -342,7 +344,7 @@ fun OnboardingWizard(
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Card(
                                         colors = CardDefaults.cardColors(
-                                            containerColor = Color(0xFF333333)
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant
                                         ),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth()
@@ -353,18 +355,18 @@ fun OnboardingWizard(
                                                 .padding(20.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
-                                            CircularProgressIndicator(color = Color(0xFFFF7F33), modifier = Modifier.size(24.dp))
+                                            CircularProgressIndicator(color = accent, modifier = Modifier.size(24.dp))
                                             Spacer(modifier = Modifier.height(8.dp))
                                             Text(
                                                 "Waiting for verification...",
-                                                color = Color.White,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 textAlign = TextAlign.Center,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                             Text(
                                                 "Check your inbox and click the link.",
-                                                color = Color(0xFFCCCCCC),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 textAlign = TextAlign.Center,
                                                 modifier = Modifier.fillMaxWidth()
@@ -383,7 +385,7 @@ fun OnboardingWizard(
                                                     }
                                                 }
                                             }) {
-                                                Text("I clicked it, check now", color = Color(0xFFFF7F33))
+                                                Text("I clicked it, check now", color = accent)
                                             }
                                         }
                                     }
@@ -395,7 +397,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "What's your phone number?",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -403,7 +405,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "We need this to keep you in the loop about community events.",
-                                color = Color(0xFFCCCCCC),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -414,14 +416,8 @@ fun OnboardingWizard(
                                 onPhoneChange = { value ->
                                     viewModel.updateOnboardingDraft { it.copy(phone = value) }
                                 },
-                                label = { Text("Phone Number *", color = Color.White) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color(0xFFFF7F33),
-                                    unfocusedBorderColor = Color(0xFF555555),
-                                ),
+                                label = { Text("Phone Number *") },
+                                colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -430,7 +426,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "Tell us about yourself",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -438,7 +434,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "Optional — skip anytime.",
-                                color = Color(0xFFCCCCCC),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -449,14 +445,8 @@ fun OnboardingWizard(
                                 onValueChange = { value ->
                                     viewModel.updateOnboardingDraft { it.copy(profession = value) }
                                 },
-                                label = { Text("Profession", color = Color.White) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color(0xFFFF7F33),
-                                    unfocusedBorderColor = Color(0xFF555555)
-                                ),
+                                label = { Text("Profession") },
+                                colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth(),
                                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
@@ -466,14 +456,8 @@ fun OnboardingWizard(
                                 onValueChange = { value ->
                                     viewModel.updateOnboardingDraft { it.copy(company = value) }
                                 },
-                                label = { Text("Company", color = Color.White) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color(0xFFFF7F33),
-                                    unfocusedBorderColor = Color(0xFF555555)
-                                ),
+                                label = { Text("Company") },
+                                colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth(),
                                 lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
                             )
@@ -483,7 +467,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "What are your interests?",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -491,7 +475,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "Optional — skip anytime.",
-                                color = Color(0xFFCCCCCC),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -502,15 +486,9 @@ fun OnboardingWizard(
                                 onValueChange = { value ->
                                     viewModel.updateOnboardingDraft { it.copy(interestsText = value) }
                                 },
-                                label = { Text("Interests (comma-separated)", color = Color.White) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color(0xFFFF7F33),
-                                    unfocusedBorderColor = Color(0xFF555555)
-                                ),
-                                placeholder = { Text("Wine, Travel, Cooking", color = Color(0xFF666666)) },
+                                label = { Text("Interests (comma-separated)") },
+                                colors = fieldColors,
+                                placeholder = { Text("Wine, Travel, Cooking") },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(12.dp))
@@ -519,15 +497,9 @@ fun OnboardingWizard(
                                 onValueChange = { value ->
                                     viewModel.updateOnboardingDraft { it.copy(favoriteWinesText = value) }
                                 },
-                                label = { Text("Favorite Wines (comma-separated)", color = Color.White) },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = Color(0xFFFF7F33),
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedContainerColor = Color.Transparent,
-                                    focusedBorderColor = Color(0xFFFF7F33),
-                                    unfocusedBorderColor = Color(0xFF555555)
-                                ),
-                                placeholder = { Text("Cabernet, Merlot, Pinot Noir", color = Color(0xFF666666)) },
+                                label = { Text("Favorite Wines (comma-separated)") },
+                                colors = fieldColors,
+                                placeholder = { Text("Cabernet, Merlot, Pinot Noir") },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -536,7 +508,7 @@ fun OnboardingWizard(
                             Text(
                                 text = "Add a profile photo",
                                 style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -544,7 +516,7 @@ fun OnboardingWizard(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = "Recommended — helps members recognize you.",
-                                color = Color(0xFFCCCCCC),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.fillMaxWidth()
@@ -618,14 +590,14 @@ fun OnboardingWizard(
                                 Text(
                                     text = "You're all set!",
                                     style = MaterialTheme.typography.headlineMedium,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
                                     text = "Your profile is complete.\nWelcome to the Wine Down Wednesday community!",
-                                    color = Color(0xFFBBBBBB),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyLarge,
                                     textAlign = TextAlign.Center
                                 )
@@ -641,7 +613,7 @@ fun OnboardingWizard(
             draft.saveError?.let { errorMsg ->
                 Text(
                     text = errorMsg,
-                    color = Color(0xFFFF6B6B),
+                    color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -673,7 +645,7 @@ fun OnboardingWizard(
                             }
                         }
                     ) {
-                        Text("← Back", color = Color.White)
+                        Text("← Back", color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
 
@@ -759,15 +731,15 @@ fun OnboardingWizard(
                             onClick = handleAdvance,
                             enabled = isNextEnabled && !isSavingProfile,
                             colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFFFF7F33)
+                                contentColor = accent
                             ),
                             border = androidx.compose.foundation.BorderStroke(
-                                1.dp, Color(0xFFFF7F33).copy(alpha = 0.5f)
+                                1.dp, accent.copy(alpha = 0.55f)
                             )
                         ) {
                             if (isSavingProfile) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFFFF7F33),
+                                    color = accent,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -781,9 +753,7 @@ fun OnboardingWizard(
                         Button(
                             onClick = handleAdvance,
                             enabled = isNextEnabled && !isSavingProfile,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFF7F33)
-                            )
+                            colors = wdwPrimaryButtonColors()
                         ) {
                             if (isSavingProfile) {
                                 CircularProgressIndicator(
@@ -801,7 +771,7 @@ fun OnboardingWizard(
                 } else {
                     // Brief spinner on COMPLETE while redirecting to Home
                     CircularProgressIndicator(
-                        color = Color(0xFFFF7F33),
+                        color = accent,
                         modifier = Modifier.size(24.dp)
                     )
                 }

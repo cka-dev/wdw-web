@@ -229,13 +229,16 @@ fun QrCodeDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss
+    val accent = wdwAccentColor()
+
+    WdwModalDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = 380.dp,
+        showCrest = true,
     ) {
         Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surface)
+                .fillMaxWidth()
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -247,25 +250,19 @@ fun QrCodeDialog(
             ) {
                 Text(
                     text = "Scan to View",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                WdwModalCloseButton(onClick = onDismiss)
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // QR code image
             Box(
                 modifier = Modifier
-                    .size(280.dp)
+                    .size(264.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         MaterialTheme.colorScheme.surfaceVariant
@@ -281,7 +278,7 @@ fun QrCodeDialog(
                             qrDataUrl = null
                             qrFailed = true
                         },
-                        modifier = Modifier.size(280.dp)
+                        modifier = Modifier.size(264.dp)
                     )
                 } else if (qrFailed) {
                     Column(
@@ -307,7 +304,7 @@ fun QrCodeDialog(
                         ) {
                             Text(
                                 text = "Retry",
-                                color = WdwOrange,
+                                color = accent,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -322,9 +319,9 @@ fun QrCodeDialog(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Event title
+            // Title
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
@@ -348,13 +345,14 @@ fun QrCodeDialog(
                 Icon(
                     imageVector = WdwIcons.ContentCopy,
                     contentDescription = null,
-                    tint = WdwOrange,
+                    tint = accent,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (showCopied) "Copied!" else "Copy Link",
-                    color = WdwOrange
+                    color = accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
 

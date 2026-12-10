@@ -217,13 +217,17 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
         }
     }
 
-    BasicAlertDialog(onDismissRequest = { if (!loading) onDismiss() }) {
+    WdwModalDialog(
+        onDismissRequest = { if (!loading) onDismiss() },
+        maxWidth = 480.dp,
+        showCrest = true,
+        dismissOnBackPress = !loading,
+        dismissOnClickOutside = !loading,
+    ) {
         Box(
             modifier = Modifier
-                .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                .padding(28.dp)
+                .padding(24.dp)
         ) {
             if (success) {
                 Column(
@@ -233,7 +237,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = "Success",
-                        tint = AccentOrange,
+                        tint = wdwAccentColor(),
                         modifier = Modifier.size(48.dp)
                     )
                     Spacer(Modifier.height(12.dp))
@@ -247,28 +251,41 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                     Text(
                         text = "Thank you for reaching out. We'll get back to you soon.",
                         fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(20.dp))
                     Button(
                         onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                        colors = wdwPrimaryButtonColors(),
+                        shape = RoundedCornerShape(10.dp),
                     ) { Text("Close") }
                 }
             } else {
                 Column {
-                    Text(
-                        text = "Get in Touch",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "We'd love to hear from you.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                    )
-                    Spacer(Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Get in Touch",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "We'd love to hear from you.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        WdwModalCloseButton(
+                            onClick = { if (!loading) onDismiss() },
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
                     ContactField(
                         label = "Name",
                         value = name,
@@ -325,7 +342,7 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                                 onDismiss()
                             },
                             enabled = !loading
-                        ) { Text("Cancel", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)) }
+                        ) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = {
@@ -333,10 +350,8 @@ fun ContactFormDialog(onDismiss: () -> Unit) {
                                 submit()
                             },
                             enabled = !loading,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = AccentOrange
-                            ),
-                            shape = RoundedCornerShape(8.dp)
+                            colors = wdwPrimaryButtonColors(),
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             if (loading) {
                                 CircularProgressIndicator(

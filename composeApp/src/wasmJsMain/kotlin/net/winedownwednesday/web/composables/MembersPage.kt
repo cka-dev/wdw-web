@@ -122,7 +122,8 @@ private data class MembersSearchParams(
 fun MembersPage(
     sizeInfo: WindowSizeInfo,
     uiState: LoginUIState,
-    userProfileData: UserProfileData?
+    userProfileData: UserProfileData?,
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val viewModel: MembersPageViewModel = koinInject()
     val memberSections by viewModel.allMemberSections.collectAsStateWithLifecycle()
@@ -147,6 +148,13 @@ fun MembersPage(
     var showFullPhoto by rememberSaveable(selectedMember?.id) { mutableStateOf(false) }
     var showQrDialog by rememberSaveable(selectedMember?.id) { mutableStateOf(false) }
     val isAuthenticated = uiState is LoginUIState.Authenticated
+
+    // Dismiss selected member detail pane / modal cleanly on Escape
+    WdwOverlayEscapeHandler(
+        enabled = selectedMember != null && !showFullPhoto && !showQrDialog,
+        priority = 5,
+        onDismiss = { viewModel.clearSelectedMember() },
+    )
 
     // Deep-link: auto-select a member by ID (only clear unmatched IDs after live network refresh)
     val pendingMemberId by viewModel.pendingMemberId.collectAsStateWithLifecycle()
@@ -217,6 +225,16 @@ fun MembersPage(
                     }
                 }
             }
+            RegisterSearchShortcut(
+                enabled = !params.isObscuredByModal,
+                onFocusSearch = {
+                    try {
+                        focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                        // Ignore if detached
+                    }
+                },
+            )
             SearchBar(
                 label = params.label,
                 query = params.query,
@@ -269,6 +287,7 @@ fun MembersPage(
                 },
                 uiState          = uiState,
                 userProfileData  = userProfileData,
+                footerSlot       = footerSlot,
             )
         } else {
             // ── Narrow: grid + modal dialog ───────────────────────────────────
@@ -294,7 +313,7 @@ fun MembersPage(
                 searchBarSlot   = {
                     sharedSearchBar(
                         MembersSearchParams(
-                            label = "Search our members directory",
+                            label = "Search members",
                             query = searchQuery,
                             useTwoColumnLayout = false,
                             isObscuredByModal = selectedMember != null,
@@ -304,6 +323,7 @@ fun MembersPage(
                 },
                 uiState         = uiState,
                 userProfileData = userProfileData,
+                footerSlot      = footerSlot,
             )
         }
     }
@@ -383,6 +403,7 @@ private fun MembersListDetailLayout(
     searchBarSlot:     (@Composable () -> Unit)? = null,
     uiState:           LoginUIState,
     userProfileData:   UserProfileData?,
+    footerSlot:        @Composable () -> Unit = {},
 ) {
     val memberInfoFlags = LocalFeatureFlags.current
     val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
@@ -498,7 +519,7 @@ private fun MembersListDetailLayout(
                             columns               = GridCells.Fixed(targetColumns),
                             state                 = gridState,
                             modifier              = Modifier.fillMaxSize(),
-                            contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
+                            contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 0.dp),
                             verticalArrangement   = Arrangement.spacedBy(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -530,6 +551,20 @@ private fun MembersListDetailLayout(
                                             onClick    = { onMemberClick(member) },
                                         )
                                     }
+                                }
+                            }
+                            item(
+                                key = "members_wide_footer",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "footer",
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 24.dp)
+                                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                                ) {
+                                    footerSlot()
                                 }
                             }
                         }
@@ -605,6 +640,7 @@ private fun MembersGridLayout(
     searchBarSlot:     (@Composable () -> Unit)? = null,
     uiState:           LoginUIState,
     userProfileData:   UserProfileData?,
+    footerSlot:        @Composable () -> Unit = {},
 ) {
     val memberInfoFlags = LocalFeatureFlags.current
     val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
@@ -672,7 +708,7 @@ private fun MembersGridLayout(
                         columns              = GridCells.Adaptive(minSize = 140.dp),
                         state                = gridState,
                         modifier             = Modifier.fillMaxSize(),
-                        contentPadding       = PaddingValues(16.dp),
+                        contentPadding       = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 0.dp),
                         verticalArrangement  = Arrangement.spacedBy(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -702,6 +738,20 @@ private fun MembersGridLayout(
                                 }
                             }
                         }
+                        item(
+                            key = "members_compact_footer",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "footer",
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 20.dp)
+                                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            ) {
+                                footerSlot()
+                            }
+                        }
                     }
                     VerticalScrollbar(
                         adapter  = rememberScrollbarAdapter(gridState),
@@ -729,40 +779,27 @@ private fun MembersGridLayout(
         }
         val member = selectedMember ?: lastSelectedMember
         if (member != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center,
+            WdwModalOverlay(
+                onDismissRequest = onDismiss,
+                maxWidth = 540.dp,
+                widthFraction = 0.94f,
+                maxHeightFraction = 0.88f,
+                showCrest = true,
             ) {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth(0.92f)
-                        .fillMaxHeight(0.88f)
-                        .padding(vertical = 16.dp)
-                        .clickable(
-                            interactionSource = null,
-                            indication = null,
-                        ) { /* consume backdrop click */ },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                ) {
-                    MemberDetailPane(
-                        member          = member,
-                        scrollState     = detailScrollState,
-                        onOpenFullPhoto = onOpenFullPhoto,
-                        onOpenQrDialog  = onOpenQrDialog,
-                        onClose         = onDismiss,
-                        uiState         = uiState,
-                        userProfileData = userProfileData,
-                        avatarModifier  = Modifier.wdwSharedElementManaged(
-                            key = "member_avatar_${member.id}",
-                            visible = selectedMember != null,
-                        ),
-                    )
-                }
+                MemberDetailPane(
+                    member          = member,
+                    scrollState     = detailScrollState,
+                    onOpenFullPhoto = onOpenFullPhoto,
+                    onOpenQrDialog  = onOpenQrDialog,
+                    onClose         = onDismiss,
+                    uiState         = uiState,
+                    userProfileData = userProfileData,
+                    isModal         = true,
+                    avatarModifier  = Modifier.wdwSharedElementManaged(
+                        key = "member_avatar_${member.id}",
+                        visible = selectedMember != null,
+                    ),
+                )
             }
         }
     }
@@ -826,14 +863,15 @@ fun MemberCard(
             )
             if (member.isEmeritus) {
                 Spacer(Modifier.height(4.dp))
+                val accent = wdwAccentColor()
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = Color(0xFFFF7F33).copy(alpha = 0.15f),
+                    color = accent.copy(alpha = 0.14f),
                 ) {
                     Text(
                         text     = "🎖 Emeritus",
                         fontSize = 10.sp,
-                        color    = Color(0xFFFF7F33),
+                        color    = accent,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
@@ -855,6 +893,7 @@ private fun MemberDetailPane(
     onClose:         () -> Unit,
     uiState:         LoginUIState,
     userProfileData: UserProfileData?,
+    isModal:         Boolean = false,
     avatarModifier:  Modifier = Modifier,
     modifier:        Modifier = Modifier,
 ) {
@@ -862,30 +901,34 @@ private fun MemberDetailPane(
     var shareConfirmationTick by remember(member.id) { mutableIntStateOf(0) }
     val isAuthenticated = uiState is LoginUIState.Authenticated
     val shareUrl = buildShareUrl("member", member.id.toString())
+    val accent = wdwAccentColor()
 
-    Box(modifier = modifier.fillMaxSize()) {
-        SelectionContainer {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.surface)
-                .verticalScroll(scrollState)
-                .padding(20.dp),
-        ) {
-        // Header: name + close button
+    val outerModifier = if (isModal) {
+        modifier.fillMaxWidth()
+    } else {
+        modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+    }
+
+    Column(modifier = outerModifier) {
+        // Sticky header: name + Emeritus badge + circular Close pill
         Row(
-            modifier              = Modifier.fillMaxWidth(),
+            modifier              = Modifier
+                .fillMaxWidth()
+                .padding(start = 22.dp, end = 14.dp, top = 16.dp, bottom = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment     = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     text      = member.name,
-                    style     = MaterialTheme.typography.headlineMedium,
+                    style     = if (isModal) MaterialTheme.typography.headlineSmall
+                                else MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color     = MaterialTheme.colorScheme.onSurface,
                     maxLines  = 2,
@@ -895,30 +938,37 @@ private fun MemberDetailPane(
                 if (member.isEmeritus) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = Color(0xFFFF7F33).copy(alpha = 0.15f),
+                        color = accent.copy(alpha = 0.14f),
                     ) {
                         Text(
                             text       = "🎖 Emeritus",
                             fontSize   = 12.sp,
-                            color      = Color(0xFFFF7F33),
+                            color      = accent,
                             fontWeight = FontWeight.Medium,
                             modifier   = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
             }
-            DisableSelection {
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector        = Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint               = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    )
-                }
-            }
+            WdwModalCloseButton(onClick = onClose)
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-        // Share actions (auth-gated)
+        Box(
+            modifier = if (isModal) {
+                Modifier.weight(1f, fill = false).fillMaxWidth()
+            } else {
+                Modifier.weight(1f).fillMaxWidth()
+            }
+        ) {
+            SelectionContainer {
+            Column(
+                modifier = Modifier
+                    .then(if (isModal) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 22.dp, vertical = 20.dp),
+            ) {
+            // Share actions (auth-gated)
         if (isAuthenticated) {
             val shareOrCopy = rememberShareOrCopy()
             DisableSelection {
@@ -1066,15 +1116,18 @@ private fun MemberDetailPane(
         }
         }  // end Column
         }  // end SelectionContainer
-        VerticalScrollbar(
-            adapter  = rememberScrollbarAdapter(scrollState),
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .padding(end = 2.dp),
-            style = wdwScrollbarStyle()
-        )
-    }  // end Box
+        Box(modifier = Modifier.matchParentSize()) {
+            VerticalScrollbar(
+                adapter  = rememberScrollbarAdapter(scrollState),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(end = 3.dp, top = 6.dp, bottom = 6.dp),
+                style = wdwScrollbarStyle()
+            )
+        }
+        }  // end scrollable Box
+    }  // end outer Column
 }
 
 
@@ -1105,7 +1158,7 @@ private fun MemberTagFlexSection(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = WdwOrange,
+            color = wdwAccentColor(),
             fontWeight = FontWeight.SemiBold,
         )
         FlexBox(

@@ -158,7 +158,7 @@ fun ImageCropperDialog(
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(12.dp),
             modifier = Modifier
                 .padding(16.dp)
@@ -174,13 +174,13 @@ fun ImageCropperDialog(
                 Text(
                     "Crop Photo",
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
                 Text(
                     "Drag to reposition. Pinch or scroll to zoom.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.LightGray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 // Crop canvas — responsive square capped at CROP_VIEW_SIZE.dp so narrow phones
@@ -250,24 +250,24 @@ fun ImageCropperDialog(
                         onClick = { applyZoomMultiplier(zoomMultiplier * 0.8f) },
                         modifier = Modifier
                             .size(32.dp)
-                            .background(Color(0xFF444444), CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
                     ) {
-                        Text("−", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Text("−", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                     }
 
                     Text(
                         "Zoom: ${(zoomMultiplier * 100).toInt()}%",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.LightGray
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     IconButton(
                         onClick = { applyZoomMultiplier(zoomMultiplier * 1.25f) },
                         modifier = Modifier
                             .size(32.dp)
-                            .background(Color(0xFF444444), CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
                     ) {
-                        Text("+", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Text("+", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                     }
                 }
 
@@ -275,7 +275,7 @@ fun ImageCropperDialog(
                     Text(
                         text = errorMsg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFF6B6B),
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
 
@@ -287,7 +287,7 @@ fun ImageCropperDialog(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Cancel", color = Color.LightGray)
+                        Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     Button(
@@ -306,10 +306,7 @@ fun ImageCropperDialog(
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFF7F33),
-                            contentColor = Color.White
-                        )
+                        colors = wdwPrimaryButtonColors()
                     ) {
                         Text("Crop")
                     }

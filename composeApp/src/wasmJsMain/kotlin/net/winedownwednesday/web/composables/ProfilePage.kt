@@ -141,21 +141,12 @@ fun ProfilePage(
     }
 
     val isDark = LocalIsDarkTheme.current
-    val backgroundBrush = if (!isDark) Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFFFFE08A),
-            Color(0xFFD4AF37)
-        )
-    ) else null
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .let { m ->
-                    if (backgroundBrush != null) m.background(brush = backgroundBrush)
-                    else m.background(MaterialTheme.colorScheme.background)
-                }
+                .background(MaterialTheme.colorScheme.background)
         ) {
             Column(
                 modifier = Modifier
@@ -166,7 +157,7 @@ fun ProfilePage(
                 Text(
                     text = "Your Profile",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = if (isDark) MaterialTheme.colorScheme.onBackground else LightOnPrimaryContainer,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
@@ -176,16 +167,20 @@ fun ProfilePage(
                         "Update your personal information"
                     else
                         "View and edit your personal details",
-                    color = if (isDark) MaterialTheme.colorScheme.onBackground else LightOnPrimaryContainer,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
 
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDark) 8.dp else 2.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     colors = CardDefaults.cardColors(
-                        containerColor = Color(0xFF343434)
+                        containerColor = MaterialTheme.colorScheme.surface
                     ),
                     modifier = if (isCompactScreen) {
                         Modifier.fillMaxWidth()
@@ -346,10 +341,7 @@ fun ProfilePage(
                                         enabled = canEditProfile,
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFFFF7F33),
-                                            contentColor = Color.White
-                                        )
+                                        colors = wdwPrimaryButtonColors()
                                     ) {
                                         Text("Edit Profile")
                                     }
@@ -359,8 +351,8 @@ fun ProfilePage(
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFF555555),
-                                            contentColor = Color.White
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = MaterialTheme.colorScheme.onSurface
                                         )
                                     ) {
                                         Text("Settings")
@@ -371,8 +363,8 @@ fun ProfilePage(
                                         modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color.DarkGray,
-                                            contentColor = Color.White
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = MaterialTheme.colorScheme.onSurface
                                         )
                                     ) {
                                         Text("Sign Out")
@@ -408,11 +400,13 @@ fun ProfileReadSection(
     viewModel: AuthPageViewModel
 ) {
     val formattedPhone = formatPhoneNumber(profile.phone ?: "")
+    val statusSuccess = if (LocalIsDarkTheme.current) Color(0xFF4CAF50) else Color(0xFF2E7D32)
+    val statusFail = MaterialTheme.colorScheme.error
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(8.dp),
+        elevation = CardDefaults.cardElevation(2.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -432,25 +426,25 @@ fun ProfileReadSection(
             Text(
                 text = profile.name ?: "",
                 style = MaterialTheme.typography.titleLarge,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             Text(
                 text = profile.email ?: "",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.LightGray
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Text(
                 text = formattedPhone,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.LightGray
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             if (!profile.birthDate.isNullOrEmpty()) {
                 Text(
                     text = "Birth Date: ${profile.birthDate}",
-                    color = Color.LightGray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -460,7 +454,7 @@ fun ProfileReadSection(
             ) {
                 Text(
                     text = "Verified:",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.width(80.dp)
                 )
@@ -469,13 +463,13 @@ fun ProfileReadSection(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Verified",
-                        tint = Color(0xFF00FF00),
+                        tint = statusSuccess,
                     )
                 } else {
                     Icon(
                         imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Verified",
-                        tint = Color(0xFFFF0000)
+                        tint = statusFail
                     )
                 }
             }
@@ -486,7 +480,7 @@ fun ProfileReadSection(
             ) {
                 Text(
                     text = "Member:",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.width(80.dp)
                 )
@@ -494,13 +488,13 @@ fun ProfileReadSection(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Member",
-                        tint = Color(0xFF00FF00),
+                        tint = statusSuccess,
                     )
                 } else {
                     Icon(
                         imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Member",
-                        tint = Color(0xFFFF0000)
+                        tint = statusFail
                     )
                 }
             }
@@ -508,40 +502,40 @@ fun ProfileReadSection(
             if (!profile.profession.isNullOrEmpty()) {
                 Text(
                     text = "Profession: ${profile.profession}",
-                    color = Color.LightGray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (!profile.company.isNullOrEmpty()) {
                 Text(
                     text = "Company: ${profile.company}",
-                    color = Color.LightGray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (!profile.interests.isNullOrEmpty()) {
                 Text(
                     text = "Interests: ${profile.interests.joinToString(", ")}",
-                    color = Color.LightGray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             if (!profile.favoriteWines.isNullOrEmpty()) {
                 Text(
                     text = "Favorite Wines: ${profile.favoriteWines.joinToString(", ")}",
-                    color = Color.LightGray
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
             Text(
                 text = "About Me",
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = profile.aboutMe ?: "",
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.LightGray,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
@@ -612,10 +606,15 @@ fun ProfileEditSection(
             .ifEmpty { null },
     )
 
+    val accent = wdwAccentColor()
+    val fieldColors = wdwOutlinedTextFieldColors()
+    val statusSuccess = if (LocalIsDarkTheme.current) Color(0xFF4CAF50) else Color(0xFF2E7D32)
+    val statusFail = MaterialTheme.colorScheme.error
+
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF2A2A2A)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(8.dp),
+        elevation = CardDefaults.cardElevation(2.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -659,7 +658,7 @@ fun ProfileEditSection(
             Text(
                 text = "Personal Info",
                 style = MaterialTheme.typography.titleSmall,
-                color = Color(0xFFFF7F33),
+                color = accent,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -667,10 +666,10 @@ fun ProfileEditSection(
             WdwOutlinedTextField(
                 value = draft.name,
                 onValueChange = { value -> onUpdateDraft { it.copy(name = value) } },
-                label = { Text("Name *", color = Color.White) },
+                label = { Text("Name *") },
                 enabled = !isSaving,
                 isError = draft.name.isBlank(),
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = fieldColors
             )
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -678,22 +677,18 @@ fun ProfileEditSection(
                 value = email,
                 onValueChange = {},
                 readOnly = true,
-                label = { Text("Email *", color = Color.White) },
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                label = { Text("Email *") },
+                colors = fieldColors
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwPhoneOutlinedTextField(
                 phone = draft.phone,
                 onPhoneChange = { value -> onUpdateDraft { it.copy(phone = value) } },
-                label = { Text("Phone *", color = Color.White) },
+                label = { Text("Phone *") },
                 enabled = !isSaving,
                 isError = draft.phone.isBlank(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    cursorColor = Color(0xFFFF7F33),
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent,
-                )
+                colors = fieldColors
             )
 
 
@@ -716,7 +711,7 @@ fun ProfileEditSection(
             Text(
                 text = "About You",
                 style = MaterialTheme.typography.titleSmall,
-                color = Color(0xFFFF7F33),
+                color = accent,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -724,47 +719,47 @@ fun ProfileEditSection(
             WdwOutlinedTextField(
                 value = draft.profession,
                 onValueChange = { value -> onUpdateDraft { it.copy(profession = value) } },
-                label = { Text("Profession", color = Color.White) },
+                label = { Text("Profession") },
                 enabled = !isSaving,
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = fieldColors
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
                 value = draft.company,
                 onValueChange = { value -> onUpdateDraft { it.copy(company = value) } },
-                label = { Text("Company", color = Color.White) },
+                label = { Text("Company") },
                 enabled = !isSaving,
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33))
+                colors = fieldColors
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
                 value = draft.interestsText,
                 onValueChange = { value -> onUpdateDraft { it.copy(interestsText = value) } },
-                label = { Text("Interests (comma-separated)", color = Color.White) },
+                label = { Text("Interests (comma-separated)") },
                 enabled = !isSaving,
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
-                placeholder = { Text("Wine, Travel, Cooking", color = Color.Gray) }
+                colors = fieldColors,
+                placeholder = { Text("Wine, Travel, Cooking") }
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
                 value = draft.favoriteWinesText,
                 onValueChange = { value -> onUpdateDraft { it.copy(favoriteWinesText = value) } },
-                label = { Text("Favorite Wines (comma-separated)", color = Color.White) },
+                label = { Text("Favorite Wines (comma-separated)") },
                 enabled = !isSaving,
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
-                placeholder = { Text("Cabernet, Merlot, Pinot Noir", color = Color.Gray) }
+                colors = fieldColors,
+                placeholder = { Text("Cabernet, Merlot, Pinot Noir") }
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             WdwOutlinedTextField(
                 value = draft.aboutMe,
                 onValueChange = { value -> onUpdateDraft { it.copy(aboutMe = value) } },
-                label = { Text("About Me", color = Color.White) },
+                label = { Text("About Me") },
                 enabled = !isSaving,
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
+                colors = fieldColors,
                 modifier = Modifier.heightIn(min = 80.dp)
             )
 
@@ -776,7 +771,7 @@ fun ProfileEditSection(
             ) {
                 Text(
                     text = "Verified:",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.width(80.dp)
                 )
@@ -785,22 +780,20 @@ fun ProfileEditSection(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Verified",
-                        tint = Color(0xFF00FF00),
+                        tint = statusSuccess,
                     )
                 } else {
                     Icon(
                         imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Verified",
-                        tint = Color(0xFFFF0000)
+                        tint = statusFail
                     )
                     Button(
                         onClick = {
                             onEmailVerification()
                         },
                         enabled = !isSendingVerification && !isSaving,
-                        colors = ButtonDefaults.buttonColors(
-                            contentColor = Color.White
-                        )
+                        colors = wdwPrimaryButtonColors()
                     ) {
                         Text(if (isSendingVerification) "Sending..." else "Verify your email")
                     }
@@ -812,7 +805,7 @@ fun ProfileEditSection(
                 Text(
                     text = "⚠️ Email verification is required " +
                             "to access messaging and events",
-                    color = Color(0xFFFFB74D),
+                    color = accent,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -825,7 +818,7 @@ fun ProfileEditSection(
             ) {
                 Text(
                     text = "Member:",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.width(80.dp)
                 )
@@ -833,13 +826,13 @@ fun ProfileEditSection(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Member",
-                        tint = Color(0xFF00FF00),
+                        tint = statusSuccess,
                     )
                 } else {
                     Icon(
                         imageVector = WdwIcons.Cancel,
                         contentDescription = "Not Member",
-                        tint = Color(0xFFFF0000)
+                        tint = statusFail
                     )
                 }
             }
@@ -855,10 +848,7 @@ fun ProfileEditSection(
                     enabled = !isSaving,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFFF7F33),
-                        contentColor = Color.White
-                    )
+                    colors = wdwPrimaryButtonColors()
                 ) {
                     Text(if (isSaving) "Saving..." else "Save")
                 }
@@ -870,8 +860,8 @@ fun ProfileEditSection(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF333333),
-                            contentColor = Color.White
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
                     ) {
                         Text(
@@ -943,11 +933,11 @@ fun BirthDateField(
             WdwOutlinedTextField(
                 value = birthDate ?: "",
                 onValueChange = { onBirthDateChange(it) },
-                label = { Text("Date of birth", color = Color.White) },
-                placeholder = { Text("MM/DD/YYYY", color = Color.White) },
+                label = { Text("Date of birth") },
+                placeholder = { Text("MM/DD/YYYY") },
                 readOnly = true,
                 interactionSource = source,
-                colors = OutlinedTextFieldDefaults.colors(cursorColor = Color(0xFFFF7F33)),
+                colors = wdwOutlinedTextFieldColors(),
             )
         }
 
@@ -981,7 +971,7 @@ fun BirthDateField(
                             text = "${BIRTH_MONTH_NAMES[selectedMonth - 1]} $clampedDay, $selectedYear",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFFF7F33)
+                            color = wdwAccentColor()
                         )
                         // Month selector
                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -1325,27 +1315,27 @@ private fun ProfilePhotoActionSheet(
                     onClick = onViewPhoto,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("View Photo", color = Color.White)
+                    Text("View Photo", color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (hasExistingBitmap) {
                     TextButton(
                         onClick = onCropExisting,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Crop Photo", color = Color.White)
+                        Text("Crop Photo", color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
                 TextButton(
                     onClick = onChooseNew,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Choose New Photo", color = Color.White)
+                    Text("Choose New Photo", color = MaterialTheme.colorScheme.onSurface)
                 }
                 TextButton(
                     onClick = onRemove,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Remove Photo", color = Color(0xFFFF5252))
+                    Text("Remove Photo", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -1439,9 +1429,13 @@ fun DeleteAccountSection(
     val isDeleting by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
     val requiredPhrase = "DELETE MY ACCOUNT"
 
+    val dangerColor = MaterialTheme.colorScheme.error
+    val dangerContainer = MaterialTheme.colorScheme.errorContainer
+    val onDangerContainer = MaterialTheme.colorScheme.onErrorContainer
+
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF2A1A1A)
+            containerColor = dangerContainer.copy(alpha = if (LocalIsDarkTheme.current) 0.55f else 0.7f)
         ),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
@@ -1455,7 +1449,7 @@ fun DeleteAccountSection(
         ) {
             Text(
                 "Danger Zone",
-                color = Color(0xFFFF6B6B),
+                color = dangerColor,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleSmall
             )
@@ -1463,7 +1457,7 @@ fun DeleteAccountSection(
             Text(
                 "Permanently delete your account and all associated data. " +
                     "This action cannot be undone.",
-                color = Color.Gray,
+                color = onDangerContainer.copy(alpha = 0.8f),
                 style = MaterialTheme.typography.bodySmall
             )
             Spacer(Modifier.height(12.dp))
@@ -1477,8 +1471,8 @@ fun DeleteAccountSection(
                     enabled = !isDeleting,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF4A2020),
-                        contentColor = Color(0xFFFF6B6B)
+                        containerColor = dangerColor,
+                        contentColor = MaterialTheme.colorScheme.onError
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1487,7 +1481,7 @@ fun DeleteAccountSection(
             } else {
                 Text(
                     "Type \"$requiredPhrase\" to confirm:",
-                    color = Color.White,
+                    color = onDangerContainer,
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(8.dp))
@@ -1500,13 +1494,13 @@ fun DeleteAccountSection(
                     enabled = !isDeleting,
                     lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Color(0xFF1A1A1A),
-                        unfocusedContainerColor = Color(0xFF1A1A1A),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color(0xFFFF6B6B),
-                        focusedBorderColor = Color(0xFFFF6B6B),
-                        unfocusedBorderColor = Color(0xFF444444)
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        cursorColor = dangerColor,
+                        focusedBorderColor = dangerColor,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
                     ),
                     modifier = confirmFieldModifier.fillMaxWidth()
                 )
@@ -1514,12 +1508,12 @@ fun DeleteAccountSection(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = activeDeleteError,
-                        color = Color(0xFFFF5252),
+                        color = dangerColor,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                Color(0xFFFF5252).copy(alpha = 0.15f),
+                                dangerColor.copy(alpha = 0.14f),
                                 RoundedCornerShape(8.dp)
                             )
                             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -1539,8 +1533,8 @@ fun DeleteAccountSection(
                         enabled = !isDeleting,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.DarkGray,
-                            contentColor = Color.White
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1564,15 +1558,16 @@ fun DeleteAccountSection(
                         enabled = activeConfirmText == requiredPhrase && !isDeleting,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFFF6B6B),
-                            disabledContainerColor = Color(0xFF333333)
+                            containerColor = dangerColor,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                            disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                            disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
                             if (isDeleting) "Deleting..."
-                            else "Delete Forever",
-                            color = Color.White
+                            else "Delete Forever"
                         )
                     }
                 }

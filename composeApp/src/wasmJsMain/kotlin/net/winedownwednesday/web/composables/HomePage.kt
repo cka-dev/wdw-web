@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Grid
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,6 +50,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CardDefaults.cardElevation
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -68,14 +72,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,6 +100,7 @@ import net.winedownwednesday.web.utils.WdwDateClock
 import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.Wine
+import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.viewmodels.HomePageViewModel
@@ -167,11 +179,16 @@ private val BIRTHDAY_FULL_MONTH_NAMES = listOf(
 fun HomePage(
     sizeInfo: WindowSizeInfo,
     isLoggedIn: Boolean = false,
+    userProfileData: UserProfileData? = null,
     onJoinClick: () -> Unit = {},
+    onSignInClick: () -> Unit = onJoinClick,
+    onExploreEventsClick: () -> Unit = {},
+    footerSlot: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val viewModel: HomePageViewModel = koinInject()
     val upcomingEvents by viewModel.upcomingEvents.collectAsStateWithLifecycle()
+    val recentPastEvents by viewModel.recentPastEvents.collectAsStateWithLifecycle()
     val featuredWines by viewModel.featuredWines.collectAsStateWithLifecycle()
     val highlightedMembers by viewModel.highlightedMembers.collectAsStateWithLifecycle()
     val eventsLoaded by viewModel.eventsLoaded.collectAsStateWithLifecycle()
@@ -188,14 +205,25 @@ fun HomePage(
     val spotlightCarouselIndex by viewModel.spotlightCarouselIndex.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
+    val featureFlags = LocalFeatureFlags.current
+    val canViewMemberBirthdays = if (featureFlags.memberInfoGating) {
+        isLoggedIn && userProfileData?.isMember == true
+    } else {
+        true
+    }
+    val showPastFallback = eventsLoaded &&
+        upcomingEvents.isEmpty() &&
+        lastError == null &&
+        recentPastEvents.isNotEmpty()
+
     val verticalPadding = when (sizeInfo.widthClass) {
         WidthClass.Compact  -> 20.dp
-        WidthClass.Medium   -> 30.dp
-        else                -> 50.dp
+        WidthClass.Medium   -> 28.dp
+        else                -> 40.dp
     }
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
         val homeListState = rememberWdwLazyListState()
@@ -204,15 +232,13 @@ fun HomePage(
         val content: @Composable () -> Unit = {
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
-                state = homeListState,
-                cacheWindow = WdwListCacheWindow,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(bottom = 120.dp)
-            ) {
+                    state = homeListState,
+                    cacheWindow = WdwListCacheWindow,
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(top = 16.dp, bottom = 0.dp)
+                ) {
             item(key = "home_hero", contentType = "hero") {
                 val fullTitle = "Welcome to the Wine Down Wednesday Social Club"
                 val skipHeroIntro = remember {
@@ -262,7 +288,9 @@ fun HomePage(
                 SelectionContainer {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                     ) {
                         Text(
                             text = fullTitle,
@@ -273,7 +301,7 @@ fun HomePage(
                                 maxFontSize = 34.sp,
                             ),
                             maxLines = if (sizeInfo.widthClass == WidthClass.Compact) 3 else 2,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            fontWeight = FontWeight.Bold,
                             fontFamily = playfair,
                             textAlign = TextAlign.Center,
                             minLines = if (sizeInfo.widthClass == WidthClass.Compact) 2 else 1,
@@ -285,7 +313,7 @@ fun HomePage(
                             text = "Connecting wine enthusiasts from around Atlanta and the world.",
                             fontSize = 16.sp,
                             textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.74f),
                         )
                         if (!isLoggedIn) {
                             DisableSelection {
@@ -294,26 +322,26 @@ fun HomePage(
                                     Button(
                                         onClick = onJoinClick,
                                         shape = RoundedCornerShape(50),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = Color(0xFFFF7F33)
-                                        ),
-                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                            horizontal = 20.dp, vertical = 8.dp
+                                        colors = wdwPrimaryButtonColors(),
+                                        contentPadding = PaddingValues(
+                                            horizontal = 24.dp, vertical = 10.dp
                                         )
                                     ) {
                                         Text(
                                             text = "Become a Member  >>",
-                                            fontSize = 13.sp,
-                                            color = Color.White,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = "Already a member? Sign in",
                                         fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
-                                        modifier = Modifier.clickable { onJoinClick() }
+                                        fontWeight = FontWeight.Medium,
+                                        color = wdwAccentColor(),
+                                        modifier = Modifier
+                                            .clickable { onSignInClick() }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
@@ -341,7 +369,7 @@ fun HomePage(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
+                            .padding(horizontal = 24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Grid(
@@ -366,7 +394,14 @@ fun HomePage(
                                 delayMs = 0,
                             ) {
                                 AutoScrollingEventDisplay(
-                                    events = upcomingEvents,
+                                    title = if (showPastFallback) "Recent Gathering" else "Upcoming Gatherings",
+                                    events = if (showPastFallback) {
+                                        listOf(recentPastEvents.first())
+                                    } else {
+                                        upcomingEvents
+                                    },
+                                    isPastFallback = showPastFallback,
+                                    onExploreEventsClick = onExploreEventsClick,
                                     sizeInfo = sizeInfo,
                                     onEventDetailsClick = { event -> viewModel.selectEvent(event) },
                                     savedIndex = eventCarouselIndex,
@@ -401,6 +436,7 @@ fun HomePage(
                                 MemberSpotlightCard(
                                     members = highlightedMembers,
                                     sizeInfo = sizeInfo,
+                                    showBirthdayDetails = canViewMemberBirthdays,
                                     savedIndex = spotlightCarouselIndex,
                                     onIndexChange = { viewModel.setSpotlightCarouselIndex(it) },
                                     onMemberDetailsClick = { member ->
@@ -413,6 +449,12 @@ fun HomePage(
                             }
                         }
                     }
+                }
+            }
+            item(key = "home_footer", contentType = "footer") {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(28.dp))
+                    footerSlot()
                 }
             }
             }
@@ -455,6 +497,7 @@ fun HomePage(
         MemberDetailsDialog(
             member = member,
             isCompactScreen = sizeInfo.useCompactNav,
+            showBirthdayDetails = canViewMemberBirthdays,
             onDismiss = { viewModel.selectSpotlightMember(null) }
         )
     }
@@ -520,6 +563,8 @@ fun AutoScrollingEventDisplay(
     onRetry: (() -> Unit)? = null,
     savedIndex: Int = 0,
     onIndexChange: ((Int) -> Unit)? = null,
+    isPastFallback: Boolean = false,
+    onExploreEventsClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (events.size <= 1) {
@@ -531,6 +576,8 @@ fun AutoScrollingEventDisplay(
             isLoaded = isLoaded,
             lastError = lastError,
             onRetry = onRetry,
+            isPastFallback = isPastFallback,
+            onExploreEventsClick = onExploreEventsClick,
             modifier = modifier,
         )
         return
@@ -565,6 +612,24 @@ fun AutoScrollingEventDisplay(
                 isCarouselVisible = visible
             }
             .hoverScale()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || currentIndex != null) {
+                    return@onPreviewKeyEvent false
+                }
+                when (keyEvent.key) {
+                    Key.DirectionLeft -> {
+                        localIndex = (localIndex - 1).mod(events.size)
+                        latestOnIndexChange?.invoke(localIndex)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        localIndex = (localIndex + 1).mod(events.size)
+                        latestOnIndexChange?.invoke(localIndex)
+                        true
+                    }
+                    else -> false
+                }
+            }
             .clickable {
                 onEventDetailsClick(events[effectiveIndex])
             }
@@ -668,6 +733,24 @@ fun AutoScrollingWineListHorizontal(
                 isCarouselVisible = visible
             }
             .hoverScale()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || currentIndex != null) {
+                    return@onPreviewKeyEvent false
+                }
+                when (keyEvent.key) {
+                    Key.DirectionLeft -> {
+                        localIndex = (localIndex - 1).mod(wines.size)
+                        latestOnIndexChange?.invoke(localIndex)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        localIndex = (localIndex + 1).mod(wines.size)
+                        latestOnIndexChange?.invoke(localIndex)
+                        true
+                    }
+                    else -> false
+                }
+            }
             .clickable {
                 onWineDetailsClick(wines[effectiveIndex])
             }
@@ -732,8 +815,11 @@ private fun SingleEventOrEmptyHorizontal(
     isLoaded: Boolean = false,
     lastError: String? = null,
     onRetry: (() -> Unit)? = null,
+    isPastFallback: Boolean = false,
+    onExploreEventsClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val accent = wdwAccentColor()
     val seWidthMod = Modifier.fillMaxWidth()
     val seHeightMod = when (sizeInfo.widthClass) {
         WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
@@ -753,12 +839,37 @@ private fun SingleEventOrEmptyHorizontal(
                 } else Modifier
             )
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isPastFallback) {
+                    Text(
+                        text = "Past Highlight",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        modifier = Modifier
+                            .background(
+                                accent.copy(alpha = 0.14f),
+                                RoundedCornerShape(6.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             if (events.isEmpty()) {
                 if (!isLoaded) {
@@ -796,8 +907,20 @@ private fun SingleEventOrEmptyHorizontal(
                             Text(
                                 text = "Stay tuned for our next gathering!",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                             )
+                            if (onExploreEventsClick != null) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Browse Past Gatherings →",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accent,
+                                    modifier = Modifier
+                                        .clickable { onExploreEventsClick() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -805,8 +928,22 @@ private fun SingleEventOrEmptyHorizontal(
                 HomePageEventCard(
                     event = events.first(),
                     onDetailsClick = { onEventDetailsClick(events.first()) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
                 )
+                if (isPastFallback && onExploreEventsClick != null) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "Browse All Gatherings →",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        modifier = Modifier
+                            .clickable { onExploreEventsClick() }
+                            .padding(top = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -843,7 +980,11 @@ private fun SingleWineOrEmptyHorizontal(
                 } else Modifier
             )
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
@@ -919,21 +1060,22 @@ fun HomePageEventCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 250.dp)
-            .padding(16.dp)
+            .padding(vertical = 8.dp)
     ) {
-        MarqueeText(
+        Text(
             text = event.name,
             style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            autoStartDelayMs = 5500,
-            enabled = marqueeEnabled,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp)
+                .clip(RoundedCornerShape(10.dp))
         ) {
             WdwAsyncImage(
                 url = event.imageUrl,
@@ -952,7 +1094,7 @@ fun HomePageEventCard(
             Text(
                 text = event.description,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
@@ -960,12 +1102,15 @@ fun HomePageEventCard(
             Text(
                 text = "Location: ${event.location}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "Date: ${event.date.toEventDisplayDate()}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
@@ -981,29 +1126,36 @@ fun WineCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 350.dp)
-            .padding(16.dp)
+            .padding(vertical = 8.dp)
     ) {
-        MarqueeText(
+        Text(
             text = wine.name,
             style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            autoStartDelayMs = 5500,
-            enabled = marqueeEnabled,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(8.dp))
+        // Warm-ivory pedestal frames portrait bottle photography with ContentScale.Fit
+        // so bottle tops and labels are never amputated.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp)
+                .background(WdwWineBackdrop, RoundedCornerShape(12.dp))
+                .padding(8.dp),
+            contentAlignment = Alignment.Center,
         ) {
             WdwAsyncImage(
                 url = wine.imageUrl,
-                contentDescription = null,
-                decodeWidthPx = 800,
-                decodeHeightPx = 450,
-                cacheTag = "wine800x450",
-                contentScale = ContentScale.Crop,
+                contentDescription = "${wine.name} bottle",
+                decodeWidthPx = 600,
+                decodeHeightPx = 600,
+                scale = Scale.FIT,
+                cacheTag = "wineFit600",
+                placeholderColor = Color.Transparent,
+                contentScale = ContentScale.Fit,
                 showShimmerWhileLoading = false,
                 crossfade = false,
                 modifier = Modifier.fillMaxSize()
@@ -1014,20 +1166,48 @@ fun WineCard(
             Text(
                 text = wine.technicalDetails,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "${wine.type} - ${wine.year} - ${wine.country}",
+                text = "${wine.type} · ${wine.year} · ${wine.country}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
+
+@Composable
+private fun HomeModalMetaCell(
+    label: String,
+    value: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
 
 @Composable
 fun EventDetailsDialog(
@@ -1036,181 +1216,241 @@ fun EventDetailsDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .padding(16.dp)
-                .then(
-                    if (!isCompactScreen) Modifier.fillMaxWidth(0.9f)
-                    else Modifier.fillMaxWidth()
-                ),
-            shape = RoundedCornerShape(16.dp),
-            elevation = cardElevation(defaultElevation = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            val scrollState = rememberScrollState()
+    val isDark = LocalIsDarkTheme.current
+    val modalBg = wdwModalSurfaceColor(isDark)
+    val scrollState = rememberScrollState()
+    val displayTime = CalendarUtils.formatEventDisplayTime(
+        date = event.date,
+        time = event.time,
+        timezone = event.timezone
+    )
+
+    WdwModalDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = if (isCompactScreen) 520.dp else 580.dp,
+        showCrest = false,
+    ) {
+        Box(modifier = modifier.fillMaxWidth()) {
             SelectionContainer {
-            Column(
-                modifier = Modifier
-                    .padding(16.dp)
-                    .verticalScroll(scrollState)
-            ) {
-                WdwAsyncImage(
-                    url = event.imageUrl,
-                    contentDescription = "${event.name} image",
-                    decodeWidthPx = 900,
-                    decodeHeightPx = 450,
-                    cacheTag = "eventDlg900",
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Crop
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = event.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                val displayTime = CalendarUtils.formatEventDisplayTime(
-                    date = event.date,
-                    time = event.time,
-                    timezone = event.timezone
-                )
-                val dateTimeLabel = if (!displayTime.isNullOrBlank()) {
-                    "Date: ${event.date.toEventDisplayDate()} $displayTime"
-                } else {
-                    "Date: ${event.date.toEventDisplayDate()}"
-                }
-                Text(
-                    text = dateTimeLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Location: ${event.location}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = event.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                event.additionalInfo?.let { info ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = info,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                DisableSelection {
-                    Button(
-                        onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.End),
-                        shape = RoundedCornerShape(8.dp)
+                        .verticalScroll(scrollState)
+                ) {
+                    DisableSelection {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                        ) {
+                            WdwAsyncImage(
+                                url = event.imageUrl,
+                                contentDescription = "${event.name} image",
+                                decodeWidthPx = 900,
+                                decodeHeightPx = 506,
+                                cacheTag = "eventDlg900",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color.Black.copy(alpha = 0.28f),
+                                                0.30f to Color.Transparent,
+                                                0.68f to Color.Transparent,
+                                                1.0f to modalBg.copy(alpha = 0.92f),
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 26.dp)
                     ) {
-                        Text("Close")
+                        Text(
+                            text = event.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Grid(
+                            config = {
+                                column(minmax(0.dp, 1.fr))
+                                column(minmax(0.dp, 1.fr))
+                                gap(row = 10.dp, column = 12.dp)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            HomeModalMetaCell("Date", event.date.toEventDisplayDate())
+                            if (!displayTime.isNullOrBlank()) {
+                                HomeModalMetaCell("Time", displayTime)
+                            }
+                            if (event.location.isNotBlank()) {
+                                HomeModalMetaCell("Location", event.location)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = event.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f)
+                        )
+                        event.additionalInfo?.takeIf { it.isNotBlank() }?.let { info ->
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = info,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
-            }
+
+            WdwModalCloseButton(
+                onClick = onDismiss,
+                overMedia = true,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(14.dp),
+            )
         }
     }
 }
 
 @Composable
 fun WineDetailsDialog(wine: Wine, isCompactScreen: Boolean, onDismiss: () -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .padding(16.dp)
-                .then(
-                    if (!isCompactScreen) Modifier.fillMaxWidth(0.9f)
-                    else Modifier.fillMaxWidth()
-                ),
-            shape = RoundedCornerShape(16.dp),
-            elevation = cardElevation(defaultElevation = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
+    val isDark = LocalIsDarkTheme.current
+    val scrollState = rememberScrollState()
+
+    WdwModalDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = if (isCompactScreen) 500.dp else 540.dp,
+        showCrest = false,
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             SelectionContainer {
-            Column(
-                modifier = Modifier
-                    .padding(16.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                if (!wine.imageUrl.isNullOrBlank()) {
-                    WdwAsyncImage(
-                        url = wine.imageUrl,
-                        contentDescription = "${wine.name} image",
-                        decodeWidthPx = 700,
-                        decodeHeightPx = 700,
-                        scale = Scale.FIT,
-                        cacheTag = "wineDlg700",
-                        placeholderColor = Color.Transparent,
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                ) {
+                    if (!wine.imageUrl.isNullOrBlank()) {
+                        DisableSelection {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(240.dp)
+                                    .background(WdwWineBackdrop)
+                                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WdwAsyncImage(
+                                    url = wine.imageUrl,
+                                    contentDescription = "${wine.name} image",
+                                    decodeWidthPx = 700,
+                                    decodeHeightPx = 700,
+                                    scale = Scale.FIT,
+                                    cacheTag = "wineDlg700",
+                                    placeholderColor = Color.Transparent,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = wdwModalBorderColor(isDark).copy(alpha = 0.65f))
+                    }
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(260.dp)
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Fit
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-                Text(
-                    text = wine.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${wine.type} - ${wine.year}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Country: ${wine.country}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Region: ${wine.region}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = wine.technicalDetails,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                wine.whyWeLovedIt?.takeIf { it.isNotBlank() }?.let { why ->
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = why,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                DisableSelection {
-                    Button(
-                        onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.End),
-                        shape = RoundedCornerShape(8.dp)
+                            .padding(horizontal = 24.dp, vertical = 20.dp)
                     ) {
-                        Text("Close")
+                        Text(
+                            text = wine.name,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.semantics { heading() }
+                        )
+                        val subtitle = listOf(wine.type, wine.year)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                        if (subtitle.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = wdwAccentColor(),
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+
+                        val specs = buildList {
+                            if (wine.country.isNotBlank()) add("Country" to wine.country)
+                            if (wine.region.isNotBlank()) add("Region" to wine.region)
+                        }
+                        if (specs.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Grid(
+                                config = {
+                                    column(minmax(0.dp, 1.fr))
+                                    column(minmax(0.dp, 1.fr))
+                                    gap(row = 10.dp, column = 12.dp)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                specs.forEach { (label, value) ->
+                                    HomeModalMetaCell(label, value)
+                                }
+                            }
+                        }
+
+                        if (wine.technicalDetails.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = wine.technicalDetails,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        wine.whyWeLovedIt?.takeIf { it.isNotBlank() }?.let { why ->
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Why we loved it",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = wdwAccentColor(),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = why,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
-            }
+
+            WdwModalCloseButton(
+                onClick = onDismiss,
+                overMedia = !wine.imageUrl.isNullOrBlank(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(14.dp),
+            )
         }
     }
 }
@@ -1226,6 +1466,7 @@ fun MemberSpotlightCard(
     savedIndex: Int = 0,
     onIndexChange: ((Int) -> Unit)? = null,
     onMemberDetailsClick: ((Member) -> Unit)? = null,
+    showBirthdayDetails: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showDetailsMember by remember { mutableStateOf<Member?>(null) }
@@ -1262,6 +1503,24 @@ fun MemberSpotlightCard(
                 isSpotlightVisible = visible
             }
             .hoverScale()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || members.size <= 1) {
+                    return@onPreviewKeyEvent false
+                }
+                when (keyEvent.key) {
+                    Key.DirectionLeft -> {
+                        spotlightIndex = (spotlightIndex - 1).mod(members.size)
+                        latestOnIndexChange?.invoke(spotlightIndex)
+                        true
+                    }
+                    Key.DirectionRight -> {
+                        spotlightIndex = (spotlightIndex + 1).mod(members.size)
+                        latestOnIndexChange?.invoke(spotlightIndex)
+                        true
+                    }
+                    else -> false
+                }
+            }
             .then(spotlightWidthMod)
             .then(spotlightHeightMod)
             .then(
@@ -1428,7 +1687,7 @@ fun MemberSpotlightCard(
                         )
                         if (isBirthdayMonth) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            val birthdayTint = if (LocalIsDarkTheme.current) Color(0xFFFFD54F) else WdwOrange
+                            val birthdayTint = if (LocalIsDarkTheme.current) Color(0xFFFFD54F) else WdwOrangeLightText
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1440,7 +1699,11 @@ fun MemberSpotlightCard(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "Birthday: ${formatBirthdayDisplay(featuredMember.birthday)}",
+                                    text = if (showBirthdayDetails && featuredMember.birthday.isNotBlank()) {
+                                        "Birthday: ${formatBirthdayDisplay(featuredMember.birthday)}"
+                                    } else {
+                                        "Celebrating this month"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = birthdayTint
                                 )
@@ -1448,9 +1711,10 @@ fun MemberSpotlightCard(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Tap for more details",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                            text = "View profile →",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = wdwAccentColor()
                         )
                     }
                 }
@@ -1474,129 +1738,171 @@ fun MemberSpotlightCard(
         MemberDetailsDialog(
             member = member,
             isCompactScreen = sizeInfo.useCompactNav,
+            showBirthdayDetails = showBirthdayDetails,
             onDismiss = { showDetailsMember = null }
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MemberDetailsDialog(
     member: Member,
     isCompactScreen: Boolean,
+    showBirthdayDetails: Boolean = false,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .padding(16.dp)
-                .then(
-                    if (!isCompactScreen) Modifier.fillMaxWidth(0.9f)
-                    else Modifier.fillMaxWidth()
-                ),
-            shape = RoundedCornerShape(16.dp),
-            elevation = cardElevation(defaultElevation = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
+    val accent = wdwAccentColor()
+    val scrollState = rememberScrollState()
+
+    WdwModalDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = if (isCompactScreen) 480.dp else 520.dp,
+        showCrest = true,
+    ) {
+        Box(modifier = modifier.fillMaxWidth()) {
             SelectionContainer {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
-            ) {
-                WdwAsyncImage(
-                    url = member.profilePictureUrl,
-                    contentDescription = "${member.name}'s profile picture",
-                    decodeWidthPx = 640,
-                    decodeHeightPx = 640,
-                    scale = Scale.FIT,
-                    cacheTag = "spotlight640",
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(280.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Crop,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = member.name,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "\"Wine is about bringing people together, sharing moments, and building community. That's what WDW is all about.\"",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                if (member.role.isNotBlank()) {
-                    Text(
-                        text = member.role,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                if (member.profession.isNotBlank()) {
-                    Text(
-                        text = "💼 ${member.profession}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (!member.company.isNullOrBlank()) {
-                    Text(
-                        text = "🏢 ${member.company}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (member.birthday.isNotBlank()) {
-                    Text(
-                        text = "🎂 ${formatBirthdayDisplay(member.birthday)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (member.interests.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Interests",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    Text(
-                        text = member.interests.joinToString(", "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (member.favoriteWines.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Favorite Wines",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                    Text(
-                        text = member.favoriteWines.joinToString(", "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                DisableSelection {
-                    Button(
-                        onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.End),
-                        shape = RoundedCornerShape(8.dp)
+                        .verticalScroll(scrollState)
+                        .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 26.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 42.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text("Close")
+                        DisableSelection {
+                            WdwAsyncImage(
+                                url = member.profilePictureUrl,
+                                contentDescription = "${member.name}'s profile picture",
+                                decodeWidthPx = 320,
+                                decodeHeightPx = 320,
+                                scale = Scale.FILL,
+                                cacheTag = "spotlight640",
+                                modifier = Modifier
+                                    .size(84.dp)
+                                    .clip(CircleShape),
+                                contentScale = ContentScale.Crop,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = member.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.semantics { heading() }
+                            )
+                            if (member.role.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = member.role,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = accent,
+                                )
+                            }
+                        }
+                    }
+
+                    val profileFields = buildList {
+                        if (member.profession.isNotBlank()) add("Profession" to member.profession)
+                        if (!member.company.isNullOrBlank()) add("Company" to member.company)
+                        if (showBirthdayDetails && member.birthday.isNotBlank()) {
+                            add("Birthday" to formatBirthdayDisplay(member.birthday))
+                        }
+                    }
+                    if (profileFields.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(18.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Grid(
+                            config = {
+                                column(minmax(0.dp, 1.fr))
+                                column(minmax(0.dp, 1.fr))
+                                gap(row = 10.dp, column = 12.dp)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            profileFields.forEach { (label, value) ->
+                                HomeModalMetaCell(label, value)
+                            }
+                        }
+                    }
+
+                    val cleanInterests = member.interests.map { it.trim() }.filter { it.isNotEmpty() }
+                    if (cleanInterests.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "Interests",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            cleanInterests.forEach { tag ->
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val cleanWines = member.favoriteWines.map { it.trim() }.filter { it.isNotEmpty() }
+                    if (cleanWines.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Favorite Wines",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            cleanWines.forEach { wineName ->
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                ) {
+                                    Text(
+                                        text = wineName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
-            }
+
+            WdwModalCloseButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp),
+            )
         }
     }
 }

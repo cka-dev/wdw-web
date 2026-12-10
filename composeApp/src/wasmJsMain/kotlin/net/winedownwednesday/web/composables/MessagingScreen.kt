@@ -177,18 +177,24 @@ private fun Modifier.appendVinoRewriteMenu(
 ): Modifier = appendTextContextMenuComponents {
     if (enabled) {
         separator()
-        item(
-            key = "wdw_vino_improve",
-            label = "✨ Improve with Vino",
+        wdwAction(
+            key = VINO_IMPROVE_KEY,
+            label = "Improve with Vino",
+            icon = WdwIcons.AutoAwesome,
+            badge = "Vino",
+            isAccent = true,
         ) {
             if (getText().length >= 10) {
                 onRewrite("improve")
             }
             close()
         }
-        item(
-            key = "wdw_vino_wine_flair",
-            label = "🍷 Add Wine Flair",
+        wdwAction(
+            key = VINO_WINE_FLAIR_KEY,
+            label = "Add Wine Flair",
+            icon = WdwIcons.WineBar,
+            badge = "Vino",
+            isAccent = true,
         ) {
             if (getText().length >= 10) {
                 onRewrite("wine_flair")

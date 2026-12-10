@@ -76,7 +76,8 @@ private val MARKDOWN_SUMMARY_STRIP_REGEX = Regex("""[*#_~`]""")
 fun BlogPage(
     sizeInfo: WindowSizeInfo,
     isLoggedIn: Boolean = false,
-    viewModel: BlogPageViewModel = koinInject()
+    viewModel: BlogPageViewModel = koinInject(),
+    footerSlot: @Composable () -> Unit = {},
 ) {
     val blogPosts by viewModel.blogPosts.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
@@ -88,6 +89,13 @@ fun BlogPage(
     val selectedPost by viewModel.selectedPost.collectAsStateWithLifecycle()
     val postBodyError by viewModel.postBodyError.collectAsStateWithLifecycle()
     val showTldr by viewModel.showTldr.collectAsStateWithLifecycle()
+
+    // Dismiss article reader on Escape without triggering browser Back
+    WdwOverlayEscapeHandler(
+        enabled = selectedPost != null,
+        priority = 5,
+        onDismiss = { viewModel.selectPost(null) },
+    )
 
     // Deep-link: auto-select a blog post by ID; clear unmatched ID only after network refresh
     // completes (never discard on stale IndexedDB cache hydration).
@@ -251,71 +259,25 @@ fun BlogPage(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         item(key = "post_header_${post.id}", contentType = "post_header") {
+                            val accent = wdwAccentColor()
                             Column(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
-                                    .padding(bottom = 24.dp)
+                                    .padding(bottom = 20.dp)
                                     .clickable { viewModel.selectPost(null) },
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 androidx.compose.material3.Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack, 
                                     contentDescription = "Back",
-                                    tint = WdwOrange,
+                                    tint = accent,
                                     modifier = Modifier.padding(end = 8.dp)
                                 )
                                 Text(
                                     text = "Back to Posts",
-                                    color = WdwOrange,
+                                    color = accent,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                            }
-
-                            // Share actions
-                            Row(
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            ) {
-                                androidx.compose.material3.IconButton(
-                                    onClick = {
-                                        val usedNative = shareOrCopy(
-                                            shareUrl,
-                                            post.title,
-                                            "Check out: " +
-                                                post.title
-                                        )
-                                        shareConfirmation =
-                                            if (usedNative) null
-                                            else "Link copied!"
-                                    }
-                                ) {
-                                    androidx.compose.material3.Icon(
-                                        imageVector =
-                                            if (shareConfirmation != null)
-                                                Icons.Default.Check
-                                            else Icons.Default.Share,
-                                        contentDescription =
-                                            "Share post",
-                                        tint =
-                                            if (shareConfirmation != null)
-                                                Color(0xFF4CAF50)
-                                            else WdwOrange
-                                    )
-                                }
-                                androidx.compose.material3.IconButton(
-                                    onClick = {
-                                        showQrDialog = true
-                                    }
-                                ) {
-                                    androidx.compose.material3.Icon(
-                                        imageVector =
-                                            WdwIcons.QrCode2,
-                                        contentDescription =
-                                            "Show QR code",
-                                        tint = WdwOrange
-                                    )
-                                }
                             }
                             
                             if (post.coverImageUrl.isNotBlank()) {
@@ -531,6 +493,7 @@ fun BlogPage(
                         }
                     }
                     // ── Material 3 Expressive floating reader toolbar ──
+                    val toolbarAccent = wdwAccentColor()
                     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
                     HorizontalFloatingToolbar(
                         expanded = true,
@@ -548,7 +511,7 @@ fun BlogPage(
                             androidx.compose.material3.Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back to Posts",
-                                tint = WdwOrange,
+                                tint = toolbarAccent,
                             )
                         }
                         if (canSummarize) {
@@ -566,7 +529,7 @@ fun BlogPage(
                             ) {
                                 Text(
                                     text = if (isSummarizing) "…" else "✨ TL;DR",
-                                    color = if (showTldr) WdwOrange else MaterialTheme.colorScheme.onSurface,
+                                    color = if (showTldr) toolbarAccent else MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -584,7 +547,7 @@ fun BlogPage(
                             androidx.compose.material3.Icon(
                                 imageVector = if (shareConfirmation != null) Icons.Default.Check else Icons.Default.Share,
                                 contentDescription = "Share post",
-                                tint = if (shareConfirmation != null) Color(0xFF4CAF50) else WdwOrange,
+                                tint = if (shareConfirmation != null) Color(0xFF2E7D32) else toolbarAccent,
                             )
                         }
                         androidx.compose.material3.IconButton(
@@ -593,7 +556,7 @@ fun BlogPage(
                             androidx.compose.material3.Icon(
                                 imageVector = WdwIcons.QrCode2,
                                 contentDescription = "Show QR code",
-                                tint = WdwOrange,
+                                tint = toolbarAccent,
                             )
                         }
                         androidx.compose.material3.IconButton(
@@ -625,15 +588,20 @@ fun BlogPage(
                         state               = blogListState,
                         cacheWindow         = WdwListCacheWindow,
                         contentPadding      = PaddingValues(
-                            start = padding, end = padding,
-                            top = padding, bottom = padding + 100.dp
+                            start = 0.dp, end = 0.dp,
+                            top = padding, bottom = 0.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier            = Modifier.fillMaxSize()
                     ) {
                         item(key = "blog_list_header", contentType = "header") {
-                            Column(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 800.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = padding)
+                            ) {
                                 Text(
                                     text = "Tasting Notes",
                                     style = MaterialTheme.typography.displaySmall,
@@ -646,7 +614,7 @@ fun BlogPage(
                                 Text(
                                     text = "Stories, news, and insights from the club.",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(bottom = 16.dp)
                                 )
                             }
@@ -655,7 +623,12 @@ fun BlogPage(
                         val posts = blogPosts ?: emptyList()
                         if (posts.isEmpty() && lastError != null) {
                             item(key = "blog_list_error", contentType = "error") {
-                                Box(modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 800.dp)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = padding)
+                                ) {
                                     OfflineOrErrorState(
                                         title = "Couldn't load Tasting Notes",
                                         subtitle = lastError ?: "Check your connection and try again.",
@@ -665,11 +638,13 @@ fun BlogPage(
                             }
                         } else if (posts.isEmpty()) {
                             item(key = "blog_list_empty", contentType = "empty") {
-                                ComingSoonPlaceholder(
-                                    title = "Tasting Notes Blog",
-                                    subtitle = "Our blog posts are being crafted. Check back soon for stories, news, and insights from the club.",
-                                    emoji = "📝"
-                                )
+                                Box(modifier = Modifier.padding(horizontal = padding)) {
+                                    ComingSoonPlaceholder(
+                                        title = "Tasting Notes Blog",
+                                        subtitle = "Our blog posts are being crafted. Check back soon for stories, news, and insights from the club.",
+                                        emoji = "📝"
+                                    )
+                                }
                             }
                         } else {
                             items(
@@ -677,7 +652,11 @@ fun BlogPage(
                                 key = { it.id },
                                 contentType = { "blog_card" },
                             ) { post ->
-                                Box(modifier = Modifier.widthIn(max = 800.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .widthIn(max = 800.dp)
+                                        .padding(horizontal = padding)
+                                ) {
                                     ScrollReveal(itemKey = "blog_${post.id}") {
                                         BlogSummaryCard(
                                             post = post,
@@ -686,6 +665,12 @@ fun BlogPage(
                                         )
                                     }
                                 }
+                            }
+                        }
+                        item(key = "blog_list_footer", contentType = "footer") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(modifier = Modifier.height(24.dp))
+                                footerSlot()
                             }
                         }
                     }
@@ -776,9 +761,9 @@ fun BlogSummaryCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Read Article",
+                        text = "Read Article →",
                         style = MaterialTheme.typography.labelLarge,
-                        color = WdwOrange,
+                        color = wdwAccentColor(),
                         fontWeight = FontWeight.Bold
                     )
                     Text(

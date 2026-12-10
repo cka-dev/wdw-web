@@ -1,11 +1,87 @@
 package net.winedownwednesday.web.composables
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+@JsFun(
+    """() => {
+    try {
+        return Boolean(
+            document.fullscreenElement ||
+            document.webkitFullscreenElement ||
+            document.mozFullScreenElement ||
+            document.msFullscreenElement
+        );
+    } catch (_) {
+        return false;
+    }
+}"""
+)
+internal external fun jsIsDocumentFullscreen(): Boolean
+
+@JsFun(
+    """(onChange) => {
+    try {
+        const handler = () => {
+            try {
+                onChange(Boolean(
+                    document.fullscreenElement ||
+                    document.webkitFullscreenElement ||
+                    document.mozFullScreenElement ||
+                    document.msFullscreenElement
+                ));
+            } catch (_) {}
+        };
+        document.addEventListener('fullscreenchange', handler);
+        document.addEventListener('webkitfullscreenchange', handler);
+        return {
+            dispose: () => {
+                try { document.removeEventListener('fullscreenchange', handler); } catch (_) {}
+                try { document.removeEventListener('webkitfullscreenchange', handler); } catch (_) {}
+            }
+        };
+    } catch (_) {
+        return null;
+    }
+}"""
+)
+private external fun jsAttachFullscreenListener(onChange: (Boolean) -> Unit): JsAny?
+
+@JsFun("(h) => { try { if (h && typeof h.dispose === 'function') h.dispose(); } catch (_) {} }")
+private external fun jsDisposeFullscreenListener(handle: JsAny?)
+
+private class WindowSizeHolder(var value: WindowSizeInfo)
+
+/**
+ * Pure decision helper for fullscreen layout locking:
+ * while a DOM element (such as a YouTube iframe) is fullscreen — or during the brief
+ * macOS shrink animation immediately after exiting fullscreen — retain [lastStable]
+ * so expanding the viewport to monitor dimensions never flips `Compact -> Large`
+ * and detaches the fullscreen iframe from the DOM.
+ */
+internal fun resolveFullscreenStableWindowSize(
+    rawSizeInfo: WindowSizeInfo,
+    lastStable: WindowSizeInfo,
+    isFullscreenActive: Boolean,
+    isExitSettling: Boolean,
+): WindowSizeInfo {
+    if (isFullscreenActive) return lastStable
+    if (isExitSettling && rawSizeInfo.widthClass != lastStable.widthClass) {
+        return lastStable
+    }
+    return rawSizeInfo
+}
 
 // ---------------------------------------------------------------------------
 // Width breakpoints (matches Material3 Adaptive + extended large / xlarge)
@@ -109,7 +185,7 @@ fun rememberWindowSizeInfo(): WindowSizeInfo {
     val windowInfo = LocalWindowInfo.current
     val density    = LocalDensity.current
 
-    return remember(windowInfo.containerSize, density) {
+    val rawSizeInfo = remember(windowInfo.containerSize, density) {
         val widthDp  = with(density) { windowInfo.containerSize.width.toDp() }
         val heightDp = with(density) { windowInfo.containerSize.height.toDp() }
 
@@ -129,4 +205,46 @@ fun rememberWindowSizeInfo(): WindowSizeInfo {
 
         WindowSizeInfo(widthClass = widthClass, heightClass = heightClass)
     }
+
+    var listenerFullscreen by remember { mutableStateOf(jsIsDocumentFullscreen()) }
+    var isExitSettling by remember { mutableStateOf(false) }
+    var exitSettleTick by remember { mutableIntStateOf(0) }
+    val stableHolder = remember { WindowSizeHolder(rawSizeInfo) }
+
+    DisposableEffect(Unit) {
+        val handle = jsAttachFullscreenListener { nowFullscreen ->
+            if (nowFullscreen) {
+                listenerFullscreen = true
+                isExitSettling = false
+            } else {
+                if (listenerFullscreen) {
+                    isExitSettling = true
+                    exitSettleTick++
+                }
+                listenerFullscreen = false
+            }
+        }
+        onDispose { jsDisposeFullscreenListener(handle) }
+    }
+
+    LaunchedEffect(exitSettleTick) {
+        if (isExitSettling && exitSettleTick > 0) {
+            delay(400L)
+            isExitSettling = false
+        }
+    }
+
+    // Check document.fullscreenElement synchronously as well because window.resize
+    // often arrives one tick before fullscreenchange while entering fullscreen.
+    val isFullscreenActive = listenerFullscreen || jsIsDocumentFullscreen()
+    val effective = resolveFullscreenStableWindowSize(
+        rawSizeInfo = rawSizeInfo,
+        lastStable = stableHolder.value,
+        isFullscreenActive = isFullscreenActive,
+        isExitSettling = isExitSettling,
+    )
+    if (!isFullscreenActive && (!isExitSettling || rawSizeInfo.widthClass == stableHolder.value.widthClass)) {
+        stableHolder.value = rawSizeInfo
+    }
+    return effective
 }
