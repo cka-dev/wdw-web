@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -179,8 +180,12 @@ fun HomeCardSkeleton(
         horizontalAlignment = if (isSpotlight) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         if (isSpotlight) {
-            Spacer(modifier = Modifier.height(8.dp))
-            SkeletonCircle(size = 120.dp)
+            SkeletonBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp),
+                shape = RectangleShape,
+            )
             SkeletonLine(widthFraction = 0.55f, height = 18.dp)
             SkeletonLine(widthFraction = 0.38f, height = 13.dp)
             Spacer(modifier = Modifier.height(4.dp))
@@ -191,7 +196,7 @@ fun HomeCardSkeleton(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(190.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = RectangleShape,
             )
             SkeletonLine(widthFraction = 0.78f, height = 18.dp)
             SkeletonLine(widthFraction = 0.52f, height = 13.dp)

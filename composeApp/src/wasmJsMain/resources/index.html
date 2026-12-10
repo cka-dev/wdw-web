@@ -225,85 +225,43 @@
     </style>
     <style id="wdw-splash-style">
         #wdw-splash {
-            --wdw-bg: #000000;
-            --wdw-bar: #1E1E1E;
-            --wdw-card: #1A1A1A;
-            --wdw-card-inner: rgba(255, 255, 255, 0.03);
-            --wdw-text: #FFFFFF;
-            --wdw-muted: rgba(255, 255, 255, 0.72);
-            --wdw-subtle: rgba(255, 255, 255, 0.56);
-            --wdw-border: rgba(255, 255, 255, 0.08);
-            --wdw-accent: #FF7F33;
             position: fixed;
             inset: 0;
             z-index: 99990;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 16px;
+            background: #000000;
+            color: #F5EDD8;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            transition: opacity 0.1s ease-out;
+            transition: opacity 0.14s ease-out;
         }
-        #wdw-splash.wdw-light {
-            --wdw-bg: #FEFDF9;
-            --wdw-bar: #F5EDD8;
-            --wdw-card: #EFEFEF;
-            --wdw-card-inner: rgba(0, 0, 0, 0.04);
-            --wdw-text: #1A1A1A;
-            --wdw-muted: rgba(26, 26, 26, 0.72);
-            --wdw-subtle: rgba(26, 26, 26, 0.58);
-            --wdw-border: rgba(26, 26, 26, 0.08);
-        }
-        #wdw-splash.wdw-light .wdw-hs-topbar {
-            background: linear-gradient(90deg, #FFE08A 0%, #D4AF37 100%);
+        html.wdw-light #wdw-splash {
+            background: #FEFDF9;
+            color: #1A1A1A;
         }
         #wdw-splash.wdw-splash-hide {
             opacity: 0;
             pointer-events: none;
         }
-        /* Default non-Home deep-link spinner mode */
-        #wdw-splash .wdw-spinner-shell {
-            width: 100%;
-            height: 100%;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 18px;
-            background:
-                radial-gradient(circle at 50% 38%, rgba(128, 0, 32, 0.34), transparent 62%),
-                linear-gradient(180deg, #11080B 0%, #070506 100%);
-            color: #F5EDD8;
-        }
-        #wdw-splash .wdw-home-shell {
-            display: none;
-            width: 100%;
-            height: 100%;
-            flex-direction: column;
-            background: var(--wdw-bg);
-            color: var(--wdw-text);
-            overflow: hidden;
-        }
-        #wdw-splash.wdw-shell-home .wdw-spinner-shell { display: none; }
-        #wdw-splash.wdw-shell-home .wdw-home-shell { display: flex; }
-        /* Spinner internals */
         #wdw-splash .wdw-splash-ring {
-            position: relative;
-            width: 88px;
-            height: 88px;
+            width: 84px;
+            height: 84px;
+            border-radius: 50%;
+            border: 2px solid rgba(255, 127, 51, 0.45);
+            background: #141414;
             display: flex;
             align-items: center;
             justify-content: center;
         }
-        #wdw-splash .wdw-splash-ring::before {
-            content: "";
-            position: absolute;
-            inset: 0;
-            border-radius: 50%;
-            border: 2.5px solid rgba(212, 175, 55, 0.22);
-            border-top-color: #FF7F33;
-            border-right-color: #D4AF37;
-            animation: wdw-spin 1.05s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+        html.wdw-light #wdw-splash .wdw-splash-ring {
+            background: #F4EFE6;
         }
         #wdw-splash .wdw-splash-logo {
-            width: 60px;
-            height: 60px;
+            width: 58px;
+            height: 58px;
             border-radius: 50%;
             object-fit: contain;
         }
@@ -311,274 +269,17 @@
             margin: 0;
             font-size: 20px;
             font-weight: 600;
-            letter-spacing: 0.06em;
-            color: #F5EDD8;
+            letter-spacing: 0.05em;
+            color: #FFFFFF;
+        }
+        html.wdw-light #wdw-splash .wdw-splash-title {
+            color: #1A1A1A;
         }
         #wdw-splash .wdw-splash-sub {
             margin: 0;
             font-size: 13px;
             letter-spacing: 0.04em;
-            color: rgba(212, 175, 55, 0.82);
-        }
-        /* Home App-Shell exact-match layout (zero CLS, GPU-composited entrance) */
-        .wdw-hs-topbar {
-            flex: 0 0 64px;
-            height: 64px;
-            background: var(--wdw-bar);
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 0 16px;
-            box-sizing: border-box;
-        }
-        .wdw-hs-brand {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            min-width: 0;
-        }
-        .wdw-hs-menu {
-            width: 24px;
-            height: 16px;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            margin-right: 4px;
-            opacity: 0.85;
-        }
-        .wdw-hs-menu span {
-            display: block;
-            height: 2px;
-            background: var(--wdw-text);
-            border-radius: 1px;
-        }
-        .wdw-hs-logo {
-            width: 40px;
-            height: 40px;
-            object-fit: contain;
-            flex-shrink: 0;
-        }
-        .wdw-hs-brand-text {
-            font-size: 20px;
-            font-weight: 700;
-            color: var(--wdw-text);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-        .wdw-hs-nav {
-            display: none;
-            align-items: center;
-            gap: 18px;
-            font-size: 13px;
-            font-weight: 500;
-            color: var(--wdw-muted);
-        }
-        .wdw-hs-nav-active {
-            color: var(--wdw-accent);
-            font-weight: 700;
-            position: relative;
-            padding-bottom: 5px;
-        }
-        .wdw-hs-nav-active::after {
-            content: "";
-            position: absolute;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            height: 3px;
-            border-radius: 2px;
-            background: var(--wdw-accent);
-        }
-        .wdw-hs-acct {
-            width: 26px;
-            height: 26px;
-            border-radius: 50%;
-            border: 2px solid var(--wdw-muted);
-            box-sizing: border-box;
-            flex-shrink: 0;
-        }
-        .wdw-hs-body {
-            flex: 1 1 auto;
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            padding: 16px 16px 0;
-            box-sizing: border-box;
-        }
-        .wdw-hs-hero {
-            width: 100%;
-            max-width: 900px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            text-align: center;
-        }
-        .wdw-hs-h1 {
-            position: relative;
-            display: inline-block;
-            overflow: hidden;
-            margin: 0;
-            font-family: Georgia, "Times New Roman", serif;
-            font-size: 28px;
-            line-height: 1.22;
-            font-weight: 700;
-            color: var(--wdw-text);
-        }
-        .wdw-hs-h1::after {
-            content: "";
-            position: absolute;
-            inset: 0;
-            background: var(--wdw-bg);
-            pointer-events: none;
-            transform: translateX(100%);
-            animation: wdw-hero-curtain 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-        }
-        .wdw-hs-sub {
-            margin: 8px 0 0;
-            font-size: 16px;
-            line-height: 1.4;
-            color: var(--wdw-muted);
-        }
-        .wdw-hs-cta {
-            margin-top: 16px;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 8px;
-        }
-        #wdw-splash.wdw-has-session .wdw-hs-cta { display: none; }
-        .wdw-hs-pill {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            padding: 10px 22px;
-            border-radius: 999px;
-            background: var(--wdw-accent);
-            color: #FFFFFF;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        .wdw-hs-signin {
-            font-size: 13px;
-            color: var(--wdw-subtle);
-        }
-        .wdw-hs-grid {
-            width: 100%;
-            max-width: 560px;
-            margin-top: 36px;
-            display: grid;
-            grid-template-columns: minmax(0, 1fr);
-            gap: 16px;
-            padding: 0 16px;
-            box-sizing: border-box;
-        }
-        .wdw-hs-card {
-            background: var(--wdw-card);
-            border: 1px solid var(--wdw-border);
-            border-radius: 16px;
-            padding: 16px;
-            height: 350px;
-            box-sizing: border-box;
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-            animation: wdw-card-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
-        }
-        .wdw-hs-card-2 { animation-delay: 50ms; }
-        .wdw-hs-card-3 {
-            animation-delay: 100ms;
-            border: 1.5px solid rgba(255, 127, 51, 0.55);
-        }
-        .wdw-hs-card-title {
-            font-size: 16px;
-            font-weight: 700;
-            color: var(--wdw-text);
-        }
-        .wdw-hs-card-media {
-            flex: 1 1 auto;
-            border-radius: 12px;
-            background: var(--wdw-card-inner);
-        }
-        .wdw-hs-card-line {
-            height: 14px;
-            width: 68%;
-            border-radius: 6px;
-            background: var(--wdw-card-inner);
-        }
-        .wdw-hs-card-line-sm {
-            height: 11px;
-            width: 44%;
-            border-radius: 6px;
-            background: var(--wdw-card-inner);
-        }
-        .wdw-hs-footer {
-            flex: 0 0 auto;
-            width: 100%;
-            background: var(--wdw-bar);
-            border-top: 2px solid var(--wdw-accent);
-            box-sizing: border-box;
-        }
-        .wdw-hs-footer-desktop {
-            display: none;
-            padding: 14px 48px;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 24px;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 0.08em;
-            color: var(--wdw-accent);
-            text-transform: uppercase;
-        }
-        .wdw-hs-footer-mobile {
-            display: flex;
-            height: 92px;
-            align-items: center;
-            justify-content: space-around;
-            padding: 0 12px;
-            font-size: 10px;
-            color: var(--wdw-subtle);
-        }
-        .wdw-hs-footer-mobile .wdw-hs-tab-active {
-            color: var(--wdw-accent);
-            font-weight: 600;
-        }
-        @media (min-width: 600px) {
-            .wdw-hs-card { height: 420px; }
-            .wdw-hs-footer-mobile { display: none; }
-            .wdw-hs-footer-desktop { display: grid; }
-        }
-        @media (min-width: 840px) {
-            .wdw-hs-menu, .wdw-hs-acct { display: none; }
-            .wdw-hs-nav { display: flex; }
-            .wdw-hs-h1 { font-size: 34px; }
-            .wdw-hs-grid {
-                max-width: 1280px;
-                margin-top: 66px;
-                grid-template-columns: repeat(3, minmax(0, 1fr));
-            }
-            .wdw-hs-card { height: 500px; }
-        }
-        @keyframes wdw-spin {
-            to { transform: rotate(360deg); }
-        }
-        @keyframes wdw-hero-curtain {
-            from { transform: translateX(24%); }
-            to { transform: translateX(100%); }
-        }
-        @keyframes wdw-card-in {
-            from { transform: translateX(18px); }
-            to { transform: translateX(0); }
-        }
-        @media (prefers-reduced-motion: reduce) {
-            #wdw-splash .wdw-splash-ring::before,
-            .wdw-hs-h1::after,
-            .wdw-hs-card {
-                animation: none;
-                transform: none;
-            }
-            .wdw-hs-h1::after { display: none; }
+            color: #FF7F33;
         }
     </style>
 
@@ -631,109 +332,28 @@
 </head>
 <body>
 <main id="wdw-app"></main>
-<!-- Route-aware inline shell kept as a sibling of #wdw-app so ComposeViewport's
-     clearNodeChildren(#wdw-app) cannot destroy it before Frame 0 paints (preserving
-     instant FCP/LCP and eliminating the blank-canvas flash before Frame 1). -->
+<!-- Clean branded splash kept as a sibling outside #wdw-app so ComposeViewport's
+     clearNodeChildren(#wdw-app) cannot destroy it before Frame 1 finishes with
+     the preloaded display font and top-bar logo ready (zero snap/blank flash). -->
 <div id="wdw-splash" role="status" aria-live="polite" aria-label="Loading Wine Down Wednesday">
-    <div class="wdw-home-shell" aria-hidden="true">
-        <div class="wdw-hs-topbar">
-            <div class="wdw-hs-brand">
-                <div class="wdw-hs-menu"><span></span><span></span><span></span></div>
-                <img class="wdw-hs-logo" src="/wdw_splash_logo.webp" alt="" width="40" height="40">
-                <span class="wdw-hs-brand-text">Wine Down Wednesday</span>
-            </div>
-            <div class="wdw-hs-nav">
-                <span class="wdw-hs-nav-active">Home</span>
-                <span>Our Story</span>
-                <span>Tasting Notes</span>
-                <span>Members</span>
-                <span>Uncorked Conversations</span>
-                <span>Gatherings</span>
-                <span>The Cellar</span>
-                <span>Member Login</span>
-            </div>
-            <div class="wdw-hs-acct"></div>
-        </div>
-        <div class="wdw-hs-body">
-            <div class="wdw-hs-hero">
-                <p class="wdw-hs-h1">Welcome to the Wine Down Wednesday Social Club</p>
-                <p class="wdw-hs-sub">Connecting wine enthusiasts from around Atlanta and the world.</p>
-                <div class="wdw-hs-cta">
-                    <span class="wdw-hs-pill">Become a Member &nbsp;&gt;&gt;</span>
-                    <span class="wdw-hs-signin">Already a member? Sign in</span>
-                </div>
-            </div>
-            <div class="wdw-hs-grid">
-                <div class="wdw-hs-card wdw-hs-card-1">
-                    <div class="wdw-hs-card-title">Upcoming Gatherings</div>
-                    <div class="wdw-hs-card-media"></div>
-                    <div class="wdw-hs-card-line"></div>
-                    <div class="wdw-hs-card-line-sm"></div>
-                </div>
-                <div class="wdw-hs-card wdw-hs-card-2">
-                    <div class="wdw-hs-card-title">Featured Wines</div>
-                    <div class="wdw-hs-card-media"></div>
-                    <div class="wdw-hs-card-line"></div>
-                    <div class="wdw-hs-card-line-sm"></div>
-                </div>
-                <div class="wdw-hs-card wdw-hs-card-3">
-                    <div class="wdw-hs-card-title">Member Spotlight</div>
-                    <div class="wdw-hs-card-media"></div>
-                    <div class="wdw-hs-card-line"></div>
-                    <div class="wdw-hs-card-line-sm"></div>
-                </div>
-            </div>
-        </div>
-        <div class="wdw-hs-footer">
-            <div class="wdw-hs-footer-desktop">
-                <span>Connect</span>
-                <span>Contact</span>
-                <span>Get our Apps</span>
-                <span>Legal</span>
-            </div>
-            <div class="wdw-hs-footer-mobile">
-                <span class="wdw-hs-tab-active">Home</span>
-                <span>Podcast</span>
-                <span>Gatherings</span>
-                <span>The Cellar</span>
-                <span>Bubbly Chat</span>
-            </div>
-        </div>
+    <div class="wdw-splash-ring">
+        <img class="wdw-splash-logo" src="/wdw_splash_logo.webp" alt="Wine Down Wednesday" width="58" height="58" decoding="async">
     </div>
-    <div class="wdw-spinner-shell" aria-hidden="true">
-        <div class="wdw-splash-ring">
-            <img class="wdw-splash-logo" src="/wdw_splash_logo.webp" alt="" width="60" height="60" loading="lazy">
-        </div>
-        <p class="wdw-splash-title">Wine Down Wednesday</p>
-        <p class="wdw-splash-sub">Uncorking your community…</p>
-    </div>
+    <p class="wdw-splash-title">Wine Down Wednesday</p>
+    <p class="wdw-splash-sub">Uncorking your community…</p>
 </div>
 <script>
 (function() {
     try {
-        var el = document.getElementById('wdw-splash');
-        if (!el) return;
-        var isLight = false;
-        var hasSession = false;
-        try {
-            isLight = localStorage.getItem('wdw_dark_mode') === 'false';
-            hasSession = localStorage.getItem('wdw_has_session') === 'true';
-        } catch (_) {}
-        if (isLight) {
+        if (localStorage.getItem('wdw_dark_mode') === 'false') {
             document.documentElement.classList.add('wdw-light');
-            el.classList.add('wdw-light');
-        }
-        if (hasSession) {
-            el.classList.add('wdw-has-session');
         }
         var h = location.hash || '';
         var isHome = !h || h === '#' || h === '#/' || /^#\/?home(?:[/?#]|$)/i.test(h);
-        if (isHome) {
-            el.classList.add('wdw-shell-home');
-            window.__wdwHtmlHeroPlayed = true;
-        } else {
-            window.__wdwHtmlHeroPlayed = false;
-        }
+        // Skip multi-frame Compose entrance animations on cold Home boot so SwiftShader
+        // renders Frame 1 cleanly right as the splash crossfades out (zero TBT redraws);
+        // navigating to Home in-app from deep links still plays the draw-phase reveal.
+        window.__wdwSkipColdHomeAnim = isHome;
     } catch (_) {}
 })();
 </script>
@@ -751,7 +371,7 @@
                 if (el.parentNode) el.parentNode.removeChild(el);
                 var st = document.getElementById('wdw-splash-style');
                 if (st && st.parentNode) st.parentNode.removeChild(st);
-            }, 120);
+            }, 160);
         }
         if (typeof window.__wdwOnSplashDismissed === 'function') {
             try { window.__wdwOnSplashDismissed(); } catch (_) {}

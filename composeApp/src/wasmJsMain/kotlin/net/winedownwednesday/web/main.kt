@@ -1,7 +1,5 @@
 package net.winedownwednesday.web
 
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.window.ComposeViewport
 import kotlinx.browser.document
 import net.winedownwednesday.web.di.appModule
@@ -34,13 +32,7 @@ fun main() {
                     enableBrowserWindowInsets = true
                 }
             ) {
-                LaunchedEffect(Unit) {
-                    // Wait for Compose Frame 1 to finish layout & draw before
-                    // dismissing the HTML app-shell splash (zero blank flash).
-                    withFrameNanos { }
-                    jsDismissSplash()
-                }
-                App()
+                App(onFirstFrameReady = ::jsDismissSplash)
             }
         }
     }

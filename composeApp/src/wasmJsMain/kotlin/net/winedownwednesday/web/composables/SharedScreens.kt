@@ -251,7 +251,7 @@ fun TopNavBar(
                     Image(
                         painter = painterResource(Res.drawable.wdw_new_logo),
                         contentDescription = "Wine Down Wednesday Logo",
-                        modifier = Modifier.height(40.dp)
+                        modifier = Modifier.size(40.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(

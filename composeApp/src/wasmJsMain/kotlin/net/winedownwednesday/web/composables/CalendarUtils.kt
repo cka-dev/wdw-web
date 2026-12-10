@@ -142,22 +142,30 @@ object CalendarUtils {
         RegexOption.IGNORE_CASE
     )
 
+    private val validTimezoneCache = HashMap<String, Boolean>()
+
     /**
      * Returns the trimmed IANA timezone identifier if non-blank and recognized by
      * `Intl.DateTimeFormat`, falling back to [DEFAULT_TIMEZONE] (`America/New_York`).
+     * Validated strings are memoized to avoid repeated `Intl.DateTimeFormat` allocations
+     * when classifying event lists on cold boot.
      */
     fun resolveTimezone(timezone: String?): String {
         val trimmed = timezone?.trim()
-        if (trimmed.isNullOrEmpty()) return DEFAULT_TIMEZONE
-        return try {
-            if (jsIsValidIanaTimezone(trimmed.toJsString())) {
-                trimmed
-            } else {
-                DEFAULT_TIMEZONE
-            }
-        } catch (_: Throwable) {
-            DEFAULT_TIMEZONE
+        if (trimmed.isNullOrEmpty() || trimmed == DEFAULT_TIMEZONE) return DEFAULT_TIMEZONE
+        val cached = validTimezoneCache[trimmed]
+        if (cached != null) {
+            return if (cached) trimmed else DEFAULT_TIMEZONE
         }
+        val isValid = try {
+            jsIsValidIanaTimezone(trimmed.toJsString())
+        } catch (_: Throwable) {
+            false
+        }
+        if (validTimezoneCache.size < 128) {
+            validTimezoneCache[trimmed] = isValid
+        }
+        return if (isValid) trimmed else DEFAULT_TIMEZONE
     }
 
     /**

@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import java.util.Base64
 import org.gradle.language.jvm.tasks.ProcessResources
 import org.jetbrains.kotlin.gradle.ExperimentalJsTestDsl
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
@@ -231,7 +232,7 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         val wasmFiles = dir.listFiles { f -> f.isFile && f.extension == "wasm" }
             ?.map { it.name }
             ?.filter { name -> composeJsText.contains(name) }
-            ?.sorted()
+            ?.sortedBy { name -> composeJsText.indexOf(name) }
             .orEmpty()
 
         val startMarker = "<!-- __WASM_PRELOADS_START__ -->"
@@ -245,7 +246,9 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
             "$startMarker$endMarker"
         }
 
-        // 2b. Preload CormorantGaramond_Bold.woff2 if present at a deterministic path under composeResources
+        // 2b. Preload CormorantGaramond_Bold.woff2 and TopNavBar wdw_new_logo.png
+        // (11 KB) if present at deterministic paths under composeResources so Compose
+        // renders Frame 1 with zero font swap and zero logo pop-in shift.
         val composeResourcesDir = dir.resolve("composeResources")
         val boldFontRelPath = if (composeResourcesDir.isDirectory) {
             composeResourcesDir.walkTopDown()
@@ -260,13 +263,23 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         } else {
             null
         }
+        val topBarLogoRelPath = if (composeResourcesDir.isDirectory) {
+            composeResourcesDir.walkTopDown()
+                .firstOrNull { it.isFile && it.name == "wdw_new_logo.png" }
+                ?.relativeTo(dir)
+                ?.invariantSeparatorsPath
+        } else {
+            null
+        }
         val fontStartMarker = "<!-- __FONT_PRELOADS_START__ -->"
         val fontEndMarker = "<!-- __FONT_PRELOADS_END__ -->"
-        val fontPreloadBlock = if (boldFontRelPath != null) {
-            // CMP Wasm fetches Compose font resources via window.fetch() (destination ""),
+        val resourcePreloadTags = listOfNotNull(boldFontRelPath, topBarLogoRelPath).map { rel ->
+            // CMP Wasm fetches Compose font/drawable resources via window.fetch() (destination ""),
             // so as="fetch" crossorigin matches the preload cache key without double-fetching.
-            val tag = """<link rel="preload" href="/$boldFontRelPath" as="fetch" crossorigin>"""
-            "$fontStartMarker\n    $tag\n    $fontEndMarker"
+            """<link rel="preload" href="/$rel" as="fetch" crossorigin>"""
+        }
+        val fontPreloadBlock = if (resourcePreloadTags.isNotEmpty()) {
+            "$fontStartMarker\n    ${resourcePreloadTags.joinToString("\n    ")}\n    $fontEndMarker"
         } else {
             "$fontStartMarker$fontEndMarker"
         }
@@ -293,6 +306,18 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         }
         if (fontMarkerBlockRegex.containsMatchIn(html)) {
             html = fontMarkerBlockRegex.replace(html) { fontPreloadBlock }
+        }
+        // 2c. Inline the 2.7 KB splash logo WebP into #wdw-splash so Frame 0 renders
+        // the branded mark immediately (zero empty-circle pop-in, zero post-FCP image
+        // decode/repaint, and 1 fewer boot HTTP request while keeping HTML < 11 KiB Br).
+        val splashLogoFile = dir.resolve("wdw_splash_logo.webp")
+        if (splashLogoFile.isFile) {
+            val splashLogoBase64 = Base64.getEncoder()
+                .encodeToString(splashLogoFile.readBytes())
+            html = html.replace(
+                """class="wdw-splash-logo" src="/wdw_splash_logo.webp"""",
+                """class="wdw-splash-logo" src="data:image/webp;base64,$splashLogoBase64""""
+            )
         }
         html = queryVersionRegex.replace(html) { "?v=$assetVersion" }
         if (html != originalHtml) {

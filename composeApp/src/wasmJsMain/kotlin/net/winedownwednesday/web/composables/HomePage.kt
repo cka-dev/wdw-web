@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,10 +50,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CardDefaults.cardElevation
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -96,26 +100,46 @@ import kotlin.math.abs
 
 @JsFun(
     """() => {
-    try { return Boolean(window.__wdwHtmlHeroPlayed); } catch (_) { return false; }
+    try {
+        return Boolean(window.__wdwHtmlHeroPlayed || window.__wdwSkipColdHomeAnim);
+    } catch (_) { return false; }
 }"""
 )
 private external fun jsHtmlHeroAlreadyPlayed(): Boolean
 
-@Composable
-private fun homeCardElevation() = cardElevation(
-    defaultElevation = if (LocalIsDarkTheme.current) 0.dp else 2.dp
-)
+private val HOME_CARD_SHAPE = RoundedCornerShape(16.dp)
 
+/**
+ * Unclipped rounded card container for HomePage's 3 above-the-fold cards.
+ * Draws rounded surface fill + crisp border without imposing a child
+ * `RoundedCornerShape` clip (using cheap rectangular `clipToBounds` scissor
+ * instead), so child images/badges reuse Frame-1 Skia shaders and compile
+ * zero new `RRECT_CLIP` GLSL programs on Frame 3 when initial data arrives.
+ */
 @Composable
-private fun homeCardBorder(isAccent: Boolean = false): BorderStroke {
+private fun HomeCardContainer(
+    modifier: Modifier = Modifier,
+    isAccent: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val isDark = LocalIsDarkTheme.current
-    return if (isAccent) {
+    val border = if (isAccent) {
         BorderStroke(1.5.dp, WdwOrange.copy(alpha = if (isDark) 0.55f else 0.65f))
     } else {
         BorderStroke(
             1.dp,
-            MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.12f else 0.08f)
+            MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.12f else 0.10f)
         )
+    }
+    Box(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surface, HOME_CARD_SHAPE)
+            .border(border, HOME_CARD_SHAPE)
+            .clipToBounds()
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            content()
+        }
     }
 }
 
@@ -534,8 +558,7 @@ fun AutoScrollingEventDisplay(
         WidthClass.Medium  -> Modifier.height(420.dp)
         else               -> Modifier.height(500.dp)
     }
-    Card(
-        shape = RoundedCornerShape(16.dp),
+    HomeCardContainer(
         modifier = modifier
             .then(cardWidthMod)
             .then(cardHeightMod)
@@ -545,10 +568,7 @@ fun AutoScrollingEventDisplay(
             .hoverScale()
             .clickable {
                 onEventDetailsClick(events[effectiveIndex])
-            },
-        elevation = homeCardElevation(),
-        border = homeCardBorder(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            }
     ) {
         Column(
             modifier = Modifier
@@ -641,8 +661,7 @@ fun AutoScrollingWineListHorizontal(
         WidthClass.Medium  -> Modifier.height(420.dp)
         else               -> Modifier.height(500.dp)
     }
-    Card(
-        shape = RoundedCornerShape(16.dp),
+    HomeCardContainer(
         modifier = modifier
             .then(wineCardWidthMod)
             .then(wineCardHeightMod)
@@ -652,10 +671,7 @@ fun AutoScrollingWineListHorizontal(
             .hoverScale()
             .clickable {
                 onWineDetailsClick(wines[effectiveIndex])
-            },
-        elevation = homeCardElevation(),
-        border = homeCardBorder(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            }
     ) {
         Column(
             modifier = Modifier
@@ -725,8 +741,7 @@ private fun SingleEventOrEmptyHorizontal(
         WidthClass.Medium  -> Modifier.height(420.dp)
         else               -> Modifier.height(500.dp)
     }
-    Card(
-        shape = RoundedCornerShape(16.dp),
+    HomeCardContainer(
         modifier = modifier
             .then(seWidthMod)
             .then(seHeightMod)
@@ -737,10 +752,7 @@ private fun SingleEventOrEmptyHorizontal(
                         onEventDetailsClick(events.first())
                     }
                 } else Modifier
-            ),
-        elevation = homeCardElevation(),
-        border = homeCardBorder(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -819,8 +831,7 @@ private fun SingleWineOrEmptyHorizontal(
         WidthClass.Medium  -> Modifier.height(420.dp)
         else               -> Modifier.height(500.dp)
     }
-    Card(
-        shape = RoundedCornerShape(16.dp),
+    HomeCardContainer(
         modifier = modifier
             .then(swWidthMod)
             .then(swHeightMod)
@@ -831,10 +842,7 @@ private fun SingleWineOrEmptyHorizontal(
                         onWineDetailsClick(wines.first())
                     }
                 } else Modifier
-            ),
-        elevation = homeCardElevation(),
-        border = homeCardBorder(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -909,62 +917,57 @@ fun HomePageEventCard(
     marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 250.dp)
-            .clip(RoundedCornerShape(12.dp)),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = cardElevation(defaultElevation = 0.dp)
+            .padding(16.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            MarqueeText(
-                text = event.name,
-                style = MaterialTheme.typography.titleLarge,
+        MarqueeText(
+            text = event.name,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            autoStartDelayMs = 5500,
+            enabled = marqueeEnabled,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+        ) {
+            WdwAsyncImage(
+                url = event.imageUrl,
+                contentDescription = null,
+                decodeWidthPx = 800,
+                decodeHeightPx = 450,
+                cacheTag = "card800x450",
+                contentScale = ContentScale.Crop,
+                showShimmerWhileLoading = false,
+                crossfade = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Column {
+            Text(
+                text = event.description,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
-                enabled = marqueeEnabled,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(200.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            ) {
-                WdwAsyncImage(
-                    url = event.imageUrl,
-                    contentDescription = null,
-                    decodeWidthPx = 800,
-                    decodeHeightPx = 450,
-                    cacheTag = "card800x450",
-                    contentScale = ContentScale.Crop,
-                    showShimmerWhileLoading = false,
-                    crossfade = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Column {
-                Text(
-                    text = event.description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Location: ${event.location}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                )
-                Text(
-                    text = "Date: ${event.date.toEventDisplayDate()}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                )
-            }
-
+            Text(
+                text = "Location: ${event.location}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+            )
+            Text(
+                text = "Date: ${event.date.toEventDisplayDate()}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+            )
         }
     }
 }
@@ -976,58 +979,52 @@ fun WineCard(
     marqueeEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 350.dp)
-            .clip(RoundedCornerShape(12.dp)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = cardElevation(defaultElevation = 0.dp)
+            .padding(16.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            MarqueeText(
-                text = wine.name,
-                style = MaterialTheme.typography.titleLarge,
+        MarqueeText(
+            text = wine.name,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            autoStartDelayMs = 5500,
+            enabled = marqueeEnabled,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+        ) {
+            WdwAsyncImage(
+                url = wine.imageUrl,
+                contentDescription = null,
+                decodeWidthPx = 800,
+                decodeHeightPx = 450,
+                cacheTag = "wine800x450",
+                contentScale = ContentScale.Crop,
+                showShimmerWhileLoading = false,
+                crossfade = false,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Column {
+            Text(
+                text = wine.technicalDetails,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
-                autoStartDelayMs = 5500,
-                enabled = marqueeEnabled,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(200.dp)
-                    .clip(RoundedCornerShape(8.dp))
-            ) {
-                WdwAsyncImage(
-                    url = wine.imageUrl,
-                    contentDescription = null,
-                    decodeWidthPx = 800,
-                    decodeHeightPx = 450,
-                    cacheTag = "wine800x450",
-                    contentScale = ContentScale.Crop,
-                    showShimmerWhileLoading = false,
-                    crossfade = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Column {
-                Text(
-                    text = wine.technicalDetails,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "${wine.type} - ${wine.year} - ${wine.country}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
-                )
-            }
-
+            Text(
+                text = "${wine.type} - ${wine.year} - ${wine.country}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f)
+            )
         }
     }
 }
@@ -1259,8 +1256,8 @@ fun MemberSpotlightCard(
         WidthClass.Medium  -> Modifier.height(420.dp)
         else               -> Modifier.height(500.dp)
     }
-    Card(
-        shape = RoundedCornerShape(16.dp),
+    HomeCardContainer(
+        isAccent = true,
         modifier = modifier
             .onVisibilityChanged(minFractionVisible = 0.2f) { visible ->
                 isSpotlightVisible = visible
@@ -1280,10 +1277,7 @@ fun MemberSpotlightCard(
                         }
                     }
                 } else Modifier
-            ),
-        elevation = homeCardElevation(),
-        border = homeCardBorder(isAccent = true),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            )
     ) {
         Column(
             modifier = Modifier
@@ -1363,29 +1357,29 @@ fun MemberSpotlightCard(
                         } else {
                             featuredMember.birthday.isNotBlank() && isBirthdayInCurrentMonth(featuredMember.birthday)
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isBirthdayMonth) Color(0xFF4A3000) else Color(0xFF1A3A1A),
-                            modifier = Modifier.padding(bottom = 8.dp)
+                        val badgeTint = if (isBirthdayMonth) Color(0xFFFFD54F) else Color(0xFF81C784)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .background(
+                                    color = if (isBirthdayMonth) Color(0xFF4A3000) else Color(0xFF1A3A1A),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            val badgeTint = if (isBirthdayMonth) Color(0xFFFFD54F) else Color(0xFF81C784)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isBirthdayMonth) WdwIcons.Cake else Icons.Default.Star,
-                                    contentDescription = null,
-                                    tint = badgeTint,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = if (isBirthdayMonth) "Birthday Spotlight" else "Featured Member",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = badgeTint
-                                )
-                            }
+                            Icon(
+                                imageVector = if (isBirthdayMonth) WdwIcons.Cake else Icons.Default.Star,
+                                contentDescription = null,
+                                tint = badgeTint,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isBirthdayMonth) "Birthday Spotlight" else "Featured Member",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeTint
+                            )
                         }
 
                         val photoCardMod = if (sizeInfo.widthClass == WidthClass.Compact) {
@@ -1398,9 +1392,7 @@ fun MemberSpotlightCard(
                                 .weight(1f)
                                 .padding(bottom = 12.dp)
                         }
-                        Box(
-                            modifier = photoCardMod.clip(RoundedCornerShape(12.dp))
-                        ) {
+                        Box(modifier = photoCardMod) {
                             WdwAsyncImage(
                                 url = featuredMember.profilePictureUrl,
                                 contentDescription = "${featuredMember.name}'s profile picture",
