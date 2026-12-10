@@ -143,50 +143,6 @@
                         };
                     }
                     return r.text().then(function(text) {
-                        // Warm 1-3 above-the-fold Home images into HTTP cache while Wasm finishes
-                        // downloading (low priority so Wasm binaries always keep full bandwidth).
-                        try {
-                            var hash = location.hash || '';
-                            var isHome = !hash || hash === '#' || hash === '#/' || /^#\/?home(?:[/?#]|$)/i.test(hash);
-                            if (isHome && text && text.charCodeAt(0) === 123) {
-                                var data = JSON.parse(text);
-                                var warmUrls = [];
-                                var addUrl = function(u) {
-                                    if (typeof u === 'string' && u.indexOf('https://') === 0 && warmUrls.indexOf(u) === -1) {
-                                        warmUrls.push(u);
-                                    }
-                                };
-                                var events = Array.isArray(data.events) ? data.events : [];
-                                if (events.length) {
-                                    var now = new Date();
-                                    var pad = function(n) { return n < 10 ? '0' + n : '' + n; };
-                                    var todayIso = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-                                    for (var ei = 0; ei < events.length; ei++) {
-                                        var ev = events[ei];
-                                        if (ev && typeof ev.date === 'string' && ev.date.slice(0, 10) >= todayIso && ev.imageUrl) {
-                                            addUrl(ev.imageUrl);
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (window.innerWidth >= 840) {
-                                    var fw = data.featuredWines && Array.isArray(data.featuredWines.wines) ? data.featuredWines.wines : [];
-                                    if (fw.length && fw[0] && fw[0].imageUrl) addUrl(fw[0].imageUrl);
-                                    var sp = Array.isArray(data.memberSpotlight)
-                                        ? data.memberSpotlight[0]
-                                        : data.memberSpotlight;
-                                    if (sp && sp.profilePictureUrl) addUrl(sp.profilePictureUrl);
-                                }
-                                var warmOpts = window.innerWidth >= 840
-                                    ? { mode: 'cors', credentials: 'same-origin' }
-                                    : { mode: 'cors', credentials: 'same-origin', priority: 'low' };
-                                for (var wi = 0; wi < warmUrls.length; wi++) {
-                                    fetch(warmUrls[wi], warmOpts)
-                                        .then(function(res) { return res.ok ? res.blob() : null; })
-                                        .catch(function() {});
-                                }
-                            }
-                        } catch (_) {}
                         return {
                             status: r.status,
                             text: text,
