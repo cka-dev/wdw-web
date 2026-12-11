@@ -811,4 +811,11 @@ Cross-breakpoint (`Compact` ↔ `Medium` ↔ `Expanded`), tab-switch, and sessio
   - Features WDW surface/border theming (Dark `#1A1617` / Light `#FFFFFF`), burgundy-to-orange gradient crest strip, custom icons (`ContentCut`, `ContentCopy`, `ContentPaste`, `SelectAll`, `AutoAwesome`, `WineBar`), OS-aware shortcut hints (`⌘X`/`⌘C`/`⌘V`/`⌘A` on Apple platforms, `Ctrl+...` elsewhere), hover highlights, and full capture-phase keyboard traversal (`↑`/`↓`/`Enter`/`Esc`).
   - Custom app actions (such as Chat composer's `"Improve with Vino"` and `"Add Wine Flair"` in `MessagingScreen.kt`) attach typed metadata via `WdwContextMenuActionKey` passed to public `TextContextMenuBuilderScope.item(...)` (`wdwAction(...)`), avoiding all internal CMP 1.13 `TextContextMenuComponent` APIs.
 
+---
+
+## CI, Accessibility, Agentic Browsing & Performance Guardrails (`AGENTS.md`, `SKILLS.md`, `.github/workflows/ci.yml`)
+- **CI Parity & Past Failure Prevention**: Every branch mirrors `.github/workflows/ci.yml` locally in `TZ=UTC` (`0` `!!`, `0` `GlobalScope`, `0` hardcoded Google API keys — note `git grep` scans all tracked files including `.md` docs, `0` Kotlin warnings, 100% Playwright Chromium + WebKit pass, `JSJoda` `doFirst` guard, Temurin JDK 17 compatibility, `on: push: branches: ["**"]`, and 3-attempt Playwright Linux `install-deps` retries).
+- **Lighthouse 13.8 Regression Gate (Desktop & Mobile)**: UI, navigation, HTML, and boot changes are audited via local `npx --yes lighthouse` requiring **Accessibility `100`**, **Agentic Browsing `100` (`4/4`: `agent-accessibility-tree`, `CLS = 0`, `llms-txt`, `ard-schema`)**, **Best Practices `100`** (`0` console errors / CSP issues), and Performance within baseline budgets (Desktop `>= 90` / TBT `<= 100 ms`, Mobile `>= 75` / TBT `<= 650 ms`), while preserving WebKit single-fetch `.wasm` loading, lazy bridges/App Check/SW, flat GPU-free `#wdw-splash`, and Frame 1–3 SwiftShader-safe Home rendering.
+
+
 
