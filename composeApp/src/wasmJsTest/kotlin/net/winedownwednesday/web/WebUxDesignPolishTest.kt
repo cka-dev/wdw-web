@@ -15,11 +15,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -29,6 +33,7 @@ import net.winedownwednesday.web.composables.KeyboardShortcutController
 import net.winedownwednesday.web.composables.MenuEntry
 import net.winedownwednesday.web.composables.MobileBottomNavBar
 import net.winedownwednesday.web.composables.Route
+import net.winedownwednesday.web.composables.SkipToMainContentButton
 import net.winedownwednesday.web.composables.TopNavBar
 import net.winedownwednesday.web.composables.WdwBurgundy
 import net.winedownwednesday.web.composables.WdwBurgundyLight
@@ -522,5 +527,26 @@ class WebUxDesignPolishTest {
         onNodeWithText("Sticky Footer").assertIsDisplayed()
         assertTrue(containerHeightPx > 0)
         assertEquals(containerHeightPx, footerBottomPx)
+    }
+
+    @Test
+    fun skipToMainContentButtonExposesAccessibleNameWhenUnfocused() = runComposeUiTest {
+        var skippedCount = 0
+
+        setContent {
+            WdwTheme(isDark = true) {
+                SkipToMainContentButton(onSkip = { skippedCount++ })
+            }
+        }
+
+        waitForIdle()
+        val node = onNodeWithContentDescription("Skip to main content")
+        node.assertExists()
+        val config = node.fetchSemanticsNode().config
+        assertEquals(Role.Button, config[SemanticsProperties.Role])
+        assertEquals(listOf("Skip to main content"), config[SemanticsProperties.ContentDescription])
+        node.performSemanticsAction(SemanticsActions.OnClick)
+        waitForIdle()
+        assertEquals(1, skippedCount)
     }
 }

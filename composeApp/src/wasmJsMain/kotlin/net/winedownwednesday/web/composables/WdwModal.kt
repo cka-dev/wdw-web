@@ -222,12 +222,14 @@ fun WdwModalOverlay(
 ) {
     val isDark = LocalIsDarkTheme.current
     val maxModalHeight = rememberWdwModalMaxHeight(heightFraction = maxHeightFraction)
+    RegisterTabScrollModalBlock(enabled = true)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxSize()
             .background(wdwModalScrimColor(isDark))
+            .blockTabScrollPropagation()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,

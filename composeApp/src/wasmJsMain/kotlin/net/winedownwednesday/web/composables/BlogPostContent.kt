@@ -231,7 +231,9 @@ fun BlogBlockItem(block: ContentBlock) {
                                 fontFamily = FontFamily.Monospace
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.horizontalScroll(codeScrollState)
+                            modifier = Modifier
+                                .wdwHorizontalScrollRegion()
+                                .horizontalScroll(codeScrollState)
                         )
                     }
                 }

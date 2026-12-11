@@ -56,6 +56,7 @@ import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -400,7 +401,14 @@ fun SkipToMainContentButton(
                 }
             )
             .onFocusChanged { isFocused = it.hasFocus }
-            .clickable(role = Role.Button, onClick = onSkip),
+            .semantics {
+                contentDescription = "Skip to main content"
+            }
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "Skip to main content",
+                onClick = onSkip,
+            ),
     ) {
         if (isFocused) {
             Surface(
@@ -482,6 +490,7 @@ fun KeyboardShortcutsDialog(
                 "Esc" to "Close open modal, drawer, detail pane, or clear search",
                 "/" to "Focus search bar on Members, Cellar, or Podcasts",
                 "← / →" to "Step through photo galleries, lightboxes & tabs",
+                "Swipe / Shift+Scroll" to "Switch main tabs (or scroll over nav bar)",
                 "?" to "Toggle this keyboard shortcuts guide",
             )
 

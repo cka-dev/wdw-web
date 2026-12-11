@@ -2,9 +2,12 @@ package net.winedownwednesday.web.composables
 
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
@@ -72,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -220,6 +227,10 @@ private enum class HistorySyncMode {
     REPLACE,
 }
 
+private class TabTransitionDirectionHolder {
+    var direction: Int = 0
+}
+
 /**
  * Extract a URL-decoded query parameter from a hash fragment.
  * e.g. extractHashParam("#events?eventId=123", "eventId") → "123"
@@ -253,6 +264,7 @@ fun AppNavigation(
     var showShortcutsDialog by rememberSaveable { mutableStateOf(false) }
     var loginStartInSignUp by rememberSaveable { mutableStateOf(false) }
     val shortcutController = remember { KeyboardShortcutController() }
+    val tabScrollBlocker = remember { TabScrollBlocker() }
     val mainContentFocusRequester = remember { FocusRequester() }
     // --- Nav 3 back stack ------------------------------------------------
     // SavedStateConfiguration is required by the API. An empty config is safe
@@ -290,19 +302,27 @@ fun AppNavigation(
     var isLoggingOut by remember { mutableStateOf(false) }
     var postLoginRoute by remember { mutableStateOf<Route?>(null) }
     var pendingPostLoginChannelId by remember { mutableStateOf<String?>(null) }
+    val tabTransitionDirection = remember { TabTransitionDirectionHolder() }
 
     fun isAuthGatedRoute(route: Route): Boolean =
         route == Route.Profile || route == Route.Settings || route == Route.Messaging
 
     // Convenience navigate helpers — dedupe top-level route pushes so the
     // Nav3 back stack never grows unboundedly on repeated tab clicks.
-    fun navigateTo(route: Route, syncHistory: Boolean = true) {
+    fun navigateTo(
+        route: Route,
+        syncHistory: Boolean = true,
+        preserveSlideDirection: Boolean = false,
+    ) {
         if (isLoggingOut && isAuthGatedRoute(route)) return
         if (route != Route.Login && (!isAuthGatedRoute(route) || syncHistory)) {
             postLoginRoute = null
             pendingPostLoginChannelId = null
         }
         if (backStack.lastOrNull() == route) return
+        if (!preserveSlideDirection) {
+            tabTransitionDirection.direction = 0
+        }
         pendingHistorySync = if (syncHistory) HistorySyncMode.PUSH else HistorySyncMode.NONE
         val existingIdx = backStack.indexOf(route)
         if (existingIdx >= 0) {
@@ -311,6 +331,7 @@ fun AppNavigation(
         backStack.add(route)
     }
     fun replaceTop(route: Route, syncHistoryAsReplace: Boolean = true) {
+        tabTransitionDirection.direction = 0
         val syncMode = if (syncHistoryAsReplace) HistorySyncMode.REPLACE else HistorySyncMode.PUSH
         if (backStack.isEmpty()) {
             pendingHistorySync = syncMode
@@ -331,6 +352,7 @@ fun AppNavigation(
         }
     }
     fun resetToHome(syncHistoryAsReplace: Boolean = true) {
+        tabTransitionDirection.direction = 0
         val syncMode = if (syncHistoryAsReplace) HistorySyncMode.REPLACE else HistorySyncMode.PUSH
         if (backStack.isEmpty()) {
             pendingHistorySync = syncMode
@@ -350,6 +372,7 @@ fun AppNavigation(
         }
     }
     fun navigateBackInApp(fallbackRoute: Route? = null) {
+        tabTransitionDirection.direction = 0
         if (backStack.size > 1) {
             if (historyIndex > 0) {
                 window.history.back()
@@ -635,6 +658,7 @@ fun AppNavigation(
                 null
             }
             if (isBrowserBack) {
+                tabTransitionDirection.direction = 0
                 if (targetRoute != Route.Login && !isAuthGatedRoute(targetRoute)) {
                     postLoginRoute = null
                     pendingPostLoginChannelId = null
@@ -699,6 +723,7 @@ fun AppNavigation(
     CompositionLocalProvider(
         LocalFeatureFlags provides featureFlags,
         LocalKeyboardShortcuts provides shortcutController,
+        LocalTabScrollBlocker provides tabScrollBlocker,
     ) {
     WdwTheme(isDark = isDarkTheme) {
         val activeUserKey = userEmail.trim().lowercase().takeIf { isLoggedIn && it.isNotBlank() }
@@ -929,6 +954,86 @@ fun AppNavigation(
             onDismiss = { scope.launch { drawerState.close() } },
         )
 
+        val activeTopTabs = remember(sizeInfo.widthClass, isLoggedIn, showBlogNav) {
+            orderedTopLevelTabs(
+                sizeInfo = sizeInfo,
+                isLoggedIn = isLoggedIn,
+                showBlogNav = showBlogNav,
+            )
+        }
+        val tabScrollEnabled = !isOverlayBlockingPlayer &&
+            !isNewUser &&
+            !isLoggingOut &&
+            currentRoute in activeTopTabs
+        val isDesktopPointer = remember { !jsIsCoarseTouchOnlyDevice() }
+        var tabScrollTipSeenInSession by remember { mutableStateOf(hasSeenTabScrollTip()) }
+        var showTabScrollDiscoveryTip by remember { mutableStateOf(false) }
+        var peekDirection by remember { mutableIntStateOf(0) }
+        var peekProgress by remember { mutableFloatStateOf(0f) }
+        var peekUpdateTick by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(peekUpdateTick, peekDirection) {
+            if (peekDirection != 0) {
+                delay(300L)
+                peekDirection = 0
+                peekProgress = 0f
+            }
+        }
+
+        LaunchedEffect(tabScrollEnabled) {
+            if (!tabScrollEnabled) {
+                peekDirection = 0
+                peekProgress = 0f
+            }
+        }
+
+        LaunchedEffect(
+            isDesktopPointer,
+            authAndProfileSettled,
+            tabScrollEnabled,
+            tabScrollTipSeenInSession,
+        ) {
+            if (!isDesktopPointer ||
+                tabScrollTipSeenInSession ||
+                !authAndProfileSettled ||
+                !tabScrollEnabled
+            ) {
+                showTabScrollDiscoveryTip = false
+                return@LaunchedEffect
+            }
+            delay(3_000L)
+            if (tabScrollTipSeenInSession ||
+                hasSeenTabScrollTip() ||
+                tabScrollBlocker.isModalBlocked
+            ) {
+                return@LaunchedEffect
+            }
+            showTabScrollDiscoveryTip = true
+            delay(8_000L)
+            showTabScrollDiscoveryTip = false
+            tabScrollTipSeenInSession = true
+            markTabScrollTipSeen()
+        }
+
+        val navigateByTabScroll: (Int) -> Unit = { step ->
+            val target = resolveAdjacentTab(
+                currentRoute = currentRoute,
+                orderedTabs = activeTopTabs,
+                step = step,
+            )
+            if (target != null) {
+                peekDirection = 0
+                peekProgress = 0f
+                if (!tabScrollTipSeenInSession) {
+                    tabScrollTipSeenInSession = true
+                    showTabScrollDiscoveryTip = false
+                    markTabScrollTipSeen()
+                }
+                tabTransitionDirection.direction = if (step > 0) 1 else -1
+                navigateTo(target, preserveSlideDirection = true)
+            }
+        }
+
         val pageFooter: @Composable () -> Unit = {
             if (sizeInfo.useCompactNav) {
                 CompactFooter(
@@ -1036,7 +1141,9 @@ fun AppNavigation(
                                 HapticCategory.NAVIGATION
                             )
                             scope.launch { drawerState.open() }
-                        }
+                        },
+                        onTabScrollStep     = navigateByTabScroll,
+                        tabScrollEnabled    = tabScrollEnabled,
                     )
 
                      // ── Expressive wavy background revalidation indicator ──
@@ -1138,12 +1245,28 @@ fun AppNavigation(
                                 onThemeToggle = ::toggleTheme,
                                 onNavigate = { navigateTo(it) },
                                 railState = railState,
+                                onTabScrollStep = navigateByTabScroll,
+                                tabScrollEnabled = tabScrollEnabled,
                             )
                         }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .clipToBounds()
+                            .wdwTabScrollNavigation(
+                                enabled = tabScrollEnabled,
+                                mode = TabScrollMode.HorizontalOnly,
+                                onStep = navigateByTabScroll,
+                                blocker = tabScrollBlocker,
+                                onPeekChange = { dir, progress ->
+                                    peekDirection = dir
+                                    peekProgress = progress
+                                    if (dir != 0) {
+                                        peekUpdateTick++
+                                    }
+                                },
+                            )
                             .focusRequester(mainContentFocusRequester)
                             .focusTarget()
                     ) {
@@ -1156,7 +1279,32 @@ fun AppNavigation(
                                 rememberSaveableStateHolderNavEntryDecorator()
                             ),
                             transitionSpec = {
-                                fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                                val dir = tabTransitionDirection.direction
+                                if (dir != 0 && !isReducedMotionPreferred()) {
+                                    val enterOffset: (Int) -> Int = { fullWidth ->
+                                        val distance = (fullWidth * 0.28f).toInt()
+                                        if (dir > 0) distance else -distance
+                                    }
+                                    val exitOffset: (Int) -> Int = { fullWidth ->
+                                        val distance = (fullWidth * 0.28f).toInt()
+                                        if (dir > 0) -distance else distance
+                                    }
+                                    (slideInHorizontally(
+                                        animationSpec = tween(
+                                            durationMillis = 260,
+                                            easing = FastOutSlowInEasing,
+                                        ),
+                                        initialOffsetX = enterOffset,
+                                    ) + fadeIn(tween(220))) togetherWith (slideOutHorizontally(
+                                        animationSpec = tween(
+                                            durationMillis = 220,
+                                            easing = FastOutSlowInEasing,
+                                        ),
+                                        targetOffsetX = exitOffset,
+                                    ) + fadeOut(tween(160)))
+                                } else {
+                                    fadeIn(tween(220)) togetherWith fadeOut(tween(160))
+                                }
                             },
                             popTransitionSpec = {
                                 fadeIn(tween(200)) togetherWith fadeOut(tween(140))
@@ -1336,14 +1484,56 @@ fun AppNavigation(
                         )
                         } // CompositionLocalProvider(LocalSharedTransitionScope)
                         } // SharedTransitionLayout
+
+                        val peekTargetLabel = if (
+                            peekDirection != 0 &&
+                            tabScrollEnabled &&
+                            !tabScrollBlocker.isModalBlocked
+                        ) {
+                            resolveAdjacentTab(currentRoute, activeTopTabs, peekDirection)
+                                ?.toTabLabel(compact = sizeInfo.useCompactNav)
+                        } else {
+                            null
+                        }
+                        var lastEdgePeekDir by remember { mutableIntStateOf(1) }
+                        if (peekDirection != 0 && peekTargetLabel != null) {
+                            lastEdgePeekDir = peekDirection
+                        }
+                        TabScrollEdgePeekIndicator(
+                            direction = if (peekTargetLabel != null) peekDirection else 0,
+                            progress = peekProgress,
+                            targetLabel = peekTargetLabel,
+                            modifier = Modifier
+                                .align(
+                                    if (lastEdgePeekDir > 0) Alignment.CenterEnd
+                                    else Alignment.CenterStart
+                                )
+                                .padding(horizontal = 16.dp)
+                                .zIndex(20f),
+                        )
+
+                        TabScrollDiscoveryPill(
+                            visible = showTabScrollDiscoveryTip,
+                            onDismiss = {
+                                showTabScrollDiscoveryTip = false
+                                tabScrollTipSeenInSession = true
+                                markTabScrollTipSeen()
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(start = 16.dp, end = 16.dp, bottom = 22.dp)
+                                .zIndex(25f),
+                        )
                     } // content Box
                     } // tablet rail + content Row
 
                     if (sizeInfo.usePhoneBottomNav) {
                         MobileBottomNavBar(
-                            currentRoute = currentRoute,
-                            uiState      = uiState,
-                            onNavigate   = { navigateTo(it) }
+                            currentRoute     = currentRoute,
+                            uiState          = uiState,
+                            onNavigate       = { navigateTo(it) },
+                            onTabScrollStep  = navigateByTabScroll,
+                            tabScrollEnabled = tabScrollEnabled,
                         )
                     }
                 }

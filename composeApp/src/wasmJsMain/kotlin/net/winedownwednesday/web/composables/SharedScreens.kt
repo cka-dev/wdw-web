@@ -94,6 +94,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -116,7 +119,8 @@ fun TopNavItem(
     label: String,
     target: Route,
     currentRoute: Route,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val isSelected = currentRoute == target
     var isHovered by remember { mutableStateOf(false) }
@@ -154,7 +158,7 @@ fun TopNavItem(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .padding(horizontal = 8.dp)
             .hoverScale(scale = 1.12f)
             .pointerInput(Unit) {
@@ -219,7 +223,9 @@ fun TopNavBar(
     isDarkTheme: Boolean = true,
     showBlogNav: Boolean = true,
     onThemeToggle: () -> Unit = {},
-    onHamburgerClick: () -> Unit = {}
+    onHamburgerClick: () -> Unit = {},
+    onTabScrollStep: ((Int) -> Unit)? = null,
+    tabScrollEnabled: Boolean = false,
 ) {
     val accent = wdwAccentColor(isDarkTheme)
     val medallionRing = if (isDarkTheme) {
@@ -232,6 +238,12 @@ fun TopNavBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.primary)
+            .wdwTabScrollNavigation(
+                enabled = tabScrollEnabled && onTabScrollStep != null,
+                mode = TabScrollMode.AnyAxis,
+                onStep = { step -> onTabScrollStep?.invoke(step) },
+                interceptVerticalInInitial = true,
+            )
     ) {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(
@@ -354,18 +366,44 @@ fun TopNavBar(
                         }
                     }
 
+                    val navRowScrollState = rememberScrollState()
+                    val navItemBounds = remember { mutableMapOf<Route, Pair<Int, Int>>() }
+                    var navRowViewportWidth by remember { mutableStateOf(0) }
+
+                    LaunchedEffect(
+                        currentRoute,
+                        navRowScrollState.maxValue,
+                        navRowViewportWidth,
+                    ) {
+                        if (navRowScrollState.maxValue <= 0 || navRowViewportWidth <= 0) {
+                            return@LaunchedEffect
+                        }
+                        val (itemLeft, itemWidth) = navItemBounds[currentRoute]
+                            ?: return@LaunchedEffect
+                        val targetScroll = (itemLeft + itemWidth / 2 - navRowViewportWidth / 2)
+                            .coerceIn(0, navRowScrollState.maxValue)
+                        if (targetScroll != navRowScrollState.value) {
+                            navRowScrollState.animateScrollTo(targetScroll)
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .focusGroup()
-                            .horizontalScroll(rememberScrollState())
+                            .onSizeChanged { navRowViewportWidth = it.width }
+                            .horizontalScroll(navRowScrollState)
                     ) {
                         navItems.forEach { (label, route) ->
                             TopNavItem(
                                 label        = label,
                                 target       = route,
                                 currentRoute = currentRoute,
-                                onClick      = { onNavigate(route) }
+                                onClick      = { onNavigate(route) },
+                                modifier     = Modifier.onGloballyPositioned { coords ->
+                                    navItemBounds[route] =
+                                        coords.positionInParent().x.toInt() to coords.size.width
+                                },
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -485,6 +523,8 @@ fun WdwTabletNavigationRail(
     railState: WideNavigationRailState = rememberWideNavigationRailState(
         initialValue = WideNavigationRailValue.Collapsed,
     ),
+    onTabScrollStep: ((Int) -> Unit)? = null,
+    tabScrollEnabled: Boolean = false,
 ) {
     val railExpanded = railState.targetValue == WideNavigationRailValue.Expanded
     val scope = rememberCoroutineScope()
@@ -534,7 +574,13 @@ fun WdwTabletNavigationRail(
                 )
             }
         },
-        modifier = modifier.focusGroup(),
+        modifier = modifier
+            .focusGroup()
+            .wdwTabScrollNavigation(
+                enabled = tabScrollEnabled && onTabScrollStep != null,
+                mode = TabScrollMode.AnyAxis,
+                onStep = { step -> onTabScrollStep?.invoke(step) },
+            ),
     ) {
         destinations.forEach { (label, icon, route) ->
             val selected = currentRoute == route
@@ -590,7 +636,9 @@ fun WdwTabletNavigationRail(
 fun MobileBottomNavBar(
     currentRoute: Route,
     uiState: LoginUIState,
-    onNavigate: (Route) -> Unit
+    onNavigate: (Route) -> Unit,
+    onTabScrollStep: ((Int) -> Unit)? = null,
+    tabScrollEnabled: Boolean = false,
 ) {
     val bottomTabs = remember(uiState) {
         buildList {
@@ -612,6 +660,12 @@ fun MobileBottomNavBar(
             .focusGroup()
             .background(MaterialTheme.colorScheme.primary)
             .navigationBarsPadding()
+            .wdwTabScrollNavigation(
+                enabled = tabScrollEnabled && onTabScrollStep != null,
+                mode = TabScrollMode.AnyAxis,
+                onStep = { step -> onTabScrollStep?.invoke(step) },
+                interceptVerticalInInitial = true,
+            )
     ) {
         HorizontalDivider(
             thickness = 1.dp,

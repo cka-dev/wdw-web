@@ -5538,7 +5538,8 @@ private fun VinoBotCardsHost(messageId: String) {
         LazyRow(
             modifier = Modifier
                 .padding(top = 8.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .wdwHorizontalScrollRegion(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(start = 4.dp, end = 4.dp)
         ) {
@@ -5598,6 +5599,7 @@ private fun SmartRepliesBarHost(isEditing: Boolean) {
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp)
+                .wdwHorizontalScrollRegion()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
