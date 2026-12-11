@@ -44,7 +44,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,6 +68,21 @@ import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.channels.Channel
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import kotlin.math.roundToInt
+
+@JsFun(
+    """() => {
+    try {
+        const hasCoarse = typeof window.matchMedia === 'function'
+            && window.matchMedia('(pointer: coarse)').matches;
+        const hasFine = typeof window.matchMedia === 'function'
+            && window.matchMedia('(any-pointer: fine)').matches;
+        return Boolean(hasCoarse && !hasFine);
+    } catch (_) {
+        return false;
+    }
+}"""
+)
+internal external fun jsIsCoarseTouchOnlyDevice(): Boolean
 
 @JsFun(
     """() => {
@@ -292,12 +306,15 @@ private class WdwSessionHost : TextContextMenuProvider {
     }
 }
 
+private class AnchorCoordinatesRef(var value: LayoutCoordinates? = null)
+
 /**
  * Provides WDW-branded right-click and text-selection context menus across the
  * entire application using Compose Multiplatform 1.13's public
  * [LocalTextContextMenuDropdownProvider] and [LocalTextContextMenuToolbarProvider].
- * Zero cold-boot cost — the popup only composes when the user right-clicks or
- * triggers text selection actions.
+ * Zero cold-boot cost — uses a non-invalidating ref for layout coordinates and
+ * only composes popup nodes when the user opens a context menu on fine-pointer
+ * (desktop/laptop) devices.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -305,17 +322,15 @@ fun WdwTextContextMenuProvider(
     content: @Composable () -> Unit,
 ) {
     remember {
-        ComposeFoundationFlags.isNewContextMenuEnabled = true
+        ComposeFoundationFlags.isNewContextMenuEnabled = !jsIsCoarseTouchOnlyDevice()
         true
     }
     val dropdownHost = remember { WdwSessionHost() }
     val toolbarHost = remember { WdwSessionHost() }
-    var anchorCoordinates: LayoutCoordinates? by remember {
-        mutableStateOf(null, neverEqualPolicy())
-    }
+    val anchorCoordinatesRef = remember { AnchorCoordinatesRef() }
 
     Box(
-        modifier = Modifier.onGloballyPositioned { anchorCoordinates = it },
+        modifier = Modifier.onGloballyPositioned { anchorCoordinatesRef.value = it },
         propagateMinConstraints = true,
     ) {
         CompositionLocalProvider(
@@ -327,21 +342,26 @@ fun WdwTextContextMenuProvider(
 
         val activeDropdown = dropdownHost.activeSession
         val activeToolbar = toolbarHost.activeSession
-        val coords = anchorCoordinates
-        if (activeDropdown != null && coords != null && coords.isAttached) {
-            WdwContextMenuPopup(
-                session = activeDropdown,
-                dataProvider = activeDropdown.dataProvider,
-                anchorLayoutCoordinates = { coords },
-                isToolbar = false,
-            )
-        } else if (activeToolbar != null && coords != null && coords.isAttached) {
-            WdwContextMenuPopup(
-                session = activeToolbar,
-                dataProvider = activeToolbar.dataProvider,
-                anchorLayoutCoordinates = { coords },
-                isToolbar = true,
-            )
+        if (activeDropdown != null) {
+            val coords = anchorCoordinatesRef.value
+            if (coords != null && coords.isAttached) {
+                WdwContextMenuPopup(
+                    session = activeDropdown,
+                    dataProvider = activeDropdown.dataProvider,
+                    anchorLayoutCoordinates = { anchorCoordinatesRef.value ?: coords },
+                    isToolbar = false,
+                )
+            }
+        } else if (activeToolbar != null) {
+            val coords = anchorCoordinatesRef.value
+            if (coords != null && coords.isAttached) {
+                WdwContextMenuPopup(
+                    session = activeToolbar,
+                    dataProvider = activeToolbar.dataProvider,
+                    anchorLayoutCoordinates = { anchorCoordinatesRef.value ?: coords },
+                    isToolbar = true,
+                )
+            }
         }
     }
 }

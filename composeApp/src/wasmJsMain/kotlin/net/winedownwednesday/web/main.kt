@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.window.ComposeViewport
 import kotlinx.browser.document
 import net.winedownwednesday.web.composables.jsInstallGlobalShortcutCaptureListener
+import net.winedownwednesday.web.composables.jsIsCoarseTouchOnlyDevice
 import net.winedownwednesday.web.di.appModule
 import org.koin.core.context.GlobalContext.startKoin
 
@@ -25,9 +26,9 @@ private external fun jsYieldBeforeMount(cb: () -> Unit)
 @OptIn(ExperimentalFoundationApi::class)
 fun main() {
     // Activate Compose Multiplatform 1.13's unified text context menu pipeline
-    // so LocalTextContextMenuDropdownProvider / ToolbarProvider render WDW's
-    // branded right-click menu across all TextFields and SelectionContainers.
-    ComposeFoundationFlags.isNewContextMenuEnabled = true
+    // on fine-pointer/desktop devices so right-click menus use WDW branding
+    // while keeping mobile touch-only text selection on the stable default path.
+    ComposeFoundationFlags.isNewContextMenuEnabled = !jsIsCoarseTouchOnlyDevice()
     // Register global `/` and `?` capture listener BEFORE ComposeViewport mounts
     // so stopImmediatePropagation() fires ahead of Compose's window keydown listener.
     jsInstallGlobalShortcutCaptureListener()

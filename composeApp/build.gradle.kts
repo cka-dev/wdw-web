@@ -237,52 +237,16 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
 
         val startMarker = "<!-- __WASM_PRELOADS_START__ -->"
         val endMarker = "<!-- __WASM_PRELOADS_END__ -->"
-        val preloadBlock = if (wasmFiles.isNotEmpty()) {
-            val tags = wasmFiles.joinToString("\n    ") { name ->
-                """<link rel="preload" href="/$name" as="fetch" type="application/wasm" crossorigin fetchpriority="high">"""
-            }
-            "$startMarker\n    $tags\n    $endMarker"
-        } else {
-            "$startMarker$endMarker"
-        }
+        // Do NOT emit <link rel="preload" as="fetch" crossorigin> for .wasm bundles:
+        // Webpack & Skiko fetch .wasm with credentials="same-origin", which mismatches
+        // crossorigin="anonymous" (credentials="omit") in WebKit/iOS Safari and forces
+        // Safari to download both .wasm files twice (32+ MiB total) and discard the first pair.
+        val preloadBlock = "$startMarker$endMarker"
 
-        // 2b. Preload CormorantGaramond_Bold.woff2 and TopNavBar wdw_new_logo.png
-        // (11 KB) if present at deterministic paths under composeResources so Compose
-        // renders Frame 1 with zero font swap and zero logo pop-in shift.
-        val composeResourcesDir = dir.resolve("composeResources")
-        val boldFontRelPath = if (composeResourcesDir.isDirectory) {
-            composeResourcesDir.walkTopDown()
-                .firstOrNull {
-                    it.isFile && (
-                        it.name == "CormorantGaramond_Bold.woff2" ||
-                            it.name == "CormorantGaramond_Bold.ttf"
-                        )
-                }
-                ?.relativeTo(dir)
-                ?.invariantSeparatorsPath
-        } else {
-            null
-        }
-        val topBarLogoRelPath = if (composeResourcesDir.isDirectory) {
-            composeResourcesDir.walkTopDown()
-                .firstOrNull { it.isFile && it.name == "wdw_new_logo.png" }
-                ?.relativeTo(dir)
-                ?.invariantSeparatorsPath
-        } else {
-            null
-        }
         val fontStartMarker = "<!-- __FONT_PRELOADS_START__ -->"
         val fontEndMarker = "<!-- __FONT_PRELOADS_END__ -->"
-        val resourcePreloadTags = listOfNotNull(boldFontRelPath, topBarLogoRelPath).map { rel ->
-            // CMP Wasm fetches Compose font/drawable resources via window.fetch() (destination ""),
-            // so as="fetch" crossorigin matches the preload cache key without double-fetching.
-            """<link rel="preload" href="/$rel" as="fetch" crossorigin>"""
-        }
-        val fontPreloadBlock = if (resourcePreloadTags.isNotEmpty()) {
-            "$fontStartMarker\n    ${resourcePreloadTags.joinToString("\n    ")}\n    $fontEndMarker"
-        } else {
-            "$fontStartMarker$fontEndMarker"
-        }
+        // Same credentials-mode mismatch applies to Compose resource fetches via window.fetch().
+        val fontPreloadBlock = "$fontStartMarker$fontEndMarker"
 
         val markerBlockRegex = Regex(
             "${Regex.escape(startMarker)}[\\s\\S]*?${Regex.escape(endMarker)}"

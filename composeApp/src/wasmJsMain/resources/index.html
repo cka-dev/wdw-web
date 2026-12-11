@@ -243,6 +243,48 @@
         html.wdw-light #wdw-splash .wdw-splash-sub {
             color: #C24E00;
         }
+        #wdw-splash .wdw-splash-hint {
+            margin: 8px 24px 0;
+            max-width: 320px;
+            text-align: center;
+            font-size: 13px;
+            line-height: 1.45;
+            color: rgba(245, 237, 216, 0.78);
+        }
+        html.wdw-light #wdw-splash .wdw-splash-hint {
+            color: #5C5048;
+        }
+        #wdw-splash .wdw-splash-actions {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 10px;
+            margin-top: 10px;
+        }
+        #wdw-splash .wdw-splash-actions[hidden],
+        #wdw-splash .wdw-splash-hint[hidden],
+        #wdw-splash .wdw-splash-btn[hidden] {
+            display: none;
+        }
+        #wdw-splash .wdw-splash-btn {
+            background: #C84F00;
+            color: #FFFFFF;
+            border: none;
+            border-radius: 10px;
+            padding: 10px 18px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        #wdw-splash .wdw-splash-btn-sec {
+            background: transparent;
+            color: #F5EDD8;
+            border: 1px solid rgba(255, 127, 51, 0.45);
+        }
+        html.wdw-light #wdw-splash .wdw-splash-btn-sec {
+            color: #1C1714;
+            border-color: #C24E00;
+        }
     </style>
 
     <!-- ===== Scripts ===== -->
@@ -303,6 +345,11 @@
     </div>
     <p class="wdw-splash-title">Wine Down Wednesday</p>
     <p class="wdw-splash-sub">Uncorking your community…</p>
+    <p id="wdw-splash-hint" class="wdw-splash-hint" hidden></p>
+    <div id="wdw-splash-actions" class="wdw-splash-actions" hidden>
+        <button id="wdw-splash-reload" type="button" class="wdw-splash-btn">Reload</button>
+        <button id="wdw-splash-reset" type="button" class="wdw-splash-btn wdw-splash-btn-sec" hidden>Reset Cache</button>
+    </div>
 </div>
 <script>
 (function() {
@@ -322,10 +369,169 @@
 <script>
 (function() {
     var removed = false;
+    var slowTimer1 = null;
+    var slowTimer2 = null;
+    var boundCanvases = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+
+    function resetCacheAndReload() {
+        var tasks = [];
+        try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+                tasks.push(
+                    navigator.serviceWorker.getRegistrations().then(function(regs) {
+                        return Promise.all(regs.map(function(r) { return r.unregister(); }));
+                    }).catch(function() {})
+                );
+            }
+            if (typeof caches !== 'undefined' && caches.keys) {
+                tasks.push(
+                    caches.keys().then(function(keys) {
+                        return Promise.all(keys.map(function(k) {
+                            return k.indexOf('wdw-static-') === 0 ? caches.delete(k) : Promise.resolve();
+                        }));
+                    }).catch(function() {})
+                );
+            }
+        } catch (_) {}
+        Promise.all(tasks).finally(function() {
+            location.reload();
+        });
+    }
+
+    function showSplashHint(msg, showReset) {
+        var hint = document.getElementById('wdw-splash-hint');
+        var actions = document.getElementById('wdw-splash-actions');
+        var resetBtn = document.getElementById('wdw-splash-reset');
+        if (hint) {
+            hint.textContent = msg;
+            hint.hidden = false;
+        }
+        if (actions) actions.hidden = false;
+        if (resetBtn && showReset) resetBtn.hidden = false;
+    }
+
+    function showRecoveryOverlay(title, detail) {
+        if (!removed) {
+            showSplashHint(title + (detail ? ' ' + detail : ''), true);
+            return;
+        }
+        if (document.getElementById('wdw-recovery-overlay')) return;
+        var isLight = document.documentElement.classList.contains('wdw-light');
+        var overlay = document.createElement('div');
+        overlay.id = 'wdw-recovery-overlay';
+        overlay.setAttribute('role', 'alert');
+        overlay.style.cssText =
+            'position:fixed;inset:0;z-index:99995;display:flex;flex-direction:column;' +
+            'align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;' +
+            'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;' +
+            'background:' + (isLight ? '#FAF6EE' : '#0A0607') + ';' +
+            'color:' + (isLight ? '#1C1714' : '#F5EDD8') + ';';
+        var h = document.createElement('p');
+        h.textContent = title;
+        h.style.cssText = 'margin:0;font-size:18px;font-weight:600;max-width:340px;';
+        var p = document.createElement('p');
+        p.textContent = detail || 'Tap Reload to restore your view.';
+        p.style.cssText = 'margin:0;font-size:13px;line-height:1.45;max-width:320px;opacity:0.8;';
+        var row = document.createElement('div');
+        row.style.cssText = 'display:flex;gap:10px;margin-top:6px;flex-wrap:wrap;justify-content:center;';
+        var b1 = document.createElement('button');
+        b1.type = 'button';
+        b1.textContent = 'Reload';
+        b1.style.cssText = 'background:#C84F00;color:#fff;border:none;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;';
+        b1.addEventListener('click', function() { location.reload(); });
+        var b2 = document.createElement('button');
+        b2.type = 'button';
+        b2.textContent = 'Reset Cache';
+        b2.style.cssText = 'background:transparent;color:inherit;border:1px solid #C84F00;border-radius:10px;padding:10px 18px;font-size:13px;font-weight:600;cursor:pointer;';
+        b2.addEventListener('click', resetCacheAndReload);
+        row.appendChild(b1);
+        row.appendChild(b2);
+        overlay.appendChild(h);
+        overlay.appendChild(p);
+        overlay.appendChild(row);
+        document.body.appendChild(overlay);
+    }
+
+    var reloadBtn = document.getElementById('wdw-splash-reload');
+    if (reloadBtn) reloadBtn.addEventListener('click', function() { location.reload(); });
+    var resetBtnEl = document.getElementById('wdw-splash-reset');
+    if (resetBtnEl) resetBtnEl.addEventListener('click', resetCacheAndReload);
+
+    slowTimer1 = setTimeout(function() {
+        if (!removed) {
+            showSplashHint('Still loading on this connection…', false);
+        }
+    }, 10000);
+    slowTimer2 = setTimeout(function() {
+        if (!removed) {
+            showSplashHint('Taking longer than expected. You can reload or reset cached files.', true);
+        }
+    }, 22000);
+
+    function handleBootFailure(errObj) {
+        if (removed) return;
+        var msg = '';
+        try {
+            msg = errObj && (errObj.message || String(errObj)) || '';
+        } catch (_) {}
+        if (/CompileError|WebAssembly|Wasm/i.test(msg)) {
+            showSplashHint('Your browser had trouble starting WebAssembly. Update your browser or tap Reset Cache.', true);
+        } else if (/fetch|network|Failed to load|Load failed/i.test(msg)) {
+            showSplashHint('Connection interrupted while downloading the app. Tap Reload when ready.', true);
+        } else {
+            showSplashHint('We hit a snag starting up. Tap Reload or Reset Cache to try again.', true);
+        }
+    }
+
+    window.addEventListener('error', function(e) {
+        if (!removed && e && (e.error || (e.message && /wasm|script|module/i.test(e.message)))) {
+            handleBootFailure(e.error || e.message);
+        }
+    });
+    window.addEventListener('unhandledrejection', function(e) {
+        if (!removed && e && e.reason) {
+            handleBootFailure(e.reason);
+        }
+    });
+
+    function watchCanvasWebGl(root) {
+        if (!root || !root.querySelectorAll) return;
+        var canvases = root.querySelectorAll('canvas');
+        for (var i = 0; i < canvases.length; i++) {
+            var c = canvases[i];
+            if (boundCanvases) {
+                if (boundCanvases.has(c)) continue;
+                boundCanvases.add(c);
+            }
+            (function(canvasEl) {
+                var lostTimer = null;
+                canvasEl.addEventListener('webglcontextlost', function() {
+                    if (lostTimer !== null) clearTimeout(lostTimer);
+                    lostTimer = setTimeout(function() {
+                        showRecoveryOverlay(
+                            'Display paused by browser',
+                            'Your device reset the graphics view. Tap Reload to continue.'
+                        );
+                    }, 1800);
+                });
+                canvasEl.addEventListener('webglcontextrestored', function() {
+                    if (lostTimer !== null) {
+                        clearTimeout(lostTimer);
+                        lostTimer = null;
+                    }
+                    var ov = document.getElementById('wdw-recovery-overlay');
+                    if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
+                });
+            })(c);
+        }
+    }
+
     window.__wdwDismissSplash = function() {
         scanForComposeShadow(document.body);
         if (removed) return;
         removed = true;
+        if (slowTimer1 !== null) { clearTimeout(slowTimer1); slowTimer1 = null; }
+        if (slowTimer2 !== null) { clearTimeout(slowTimer2); slowTimer2 = null; }
         var el = document.getElementById('wdw-splash');
         if (el) {
             el.classList.add('wdw-splash-hide');
@@ -434,13 +640,16 @@
     function scanForComposeShadow(node) {
         if (!node) return false;
         var found = false;
+        watchCanvasWebGl(node);
         if (node.shadowRoot) {
             attachShadowSanitizer(node.shadowRoot);
+            watchCanvasWebGl(node.shadowRoot);
             found = true;
         }
         var appRoot = document.getElementById('wdw-app');
         if (appRoot && appRoot.shadowRoot) {
             attachShadowSanitizer(appRoot.shadowRoot);
+            watchCanvasWebGl(appRoot.shadowRoot);
             found = true;
         }
         if (node.querySelectorAll) {
@@ -448,6 +657,7 @@
             for (var i = 0; i < els.length; i++) {
                 if (els[i].shadowRoot) {
                     attachShadowSanitizer(els[i].shadowRoot);
+                    watchCanvasWebGl(els[i].shadowRoot);
                     found = true;
                 }
             }
@@ -460,14 +670,11 @@
             scanForComposeShadow(document.body);
         });
         obs.observe(document.documentElement, { childList: true, subtree: true });
-        // Safety bound: disconnect boot observer after initial shadow roots mount and
-        // clear splash if Compose renders without calling __wdwDismissSplash.
+        // Disconnect boot shadow observer once initial tree has mounted; never
+        // force-dismiss #wdw-splash blindly before Compose commits Frame 1.
         setTimeout(function() {
             scanForComposeShadow(document.body);
             obs.disconnect();
-            if (!removed && document.querySelector('canvas')) {
-                window.__wdwDismissSplash();
-            }
         }, 12000);
     }
 })();
@@ -772,20 +979,17 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
             }
         }, delayMs);
     };
-    // Cold visits wait until Compose paints Frame 1 and dismisses the splash, then wait 5 s
-    // so SW install + importScripts + precaching never overlap Wasm startup or Lighthouse TBT.
+    // Always wait until Compose paints Frame 1 and dismisses the splash before registering
+    // or updating the Service Worker so SW install precaching never steals mobile cellular
+    // bandwidth while Wasm is still downloading (both cold AND repeat visits).
     window.__wdwOnSplashDismissed = function() {
-        if (!navigator.serviceWorker.controller && !swPostSplashScheduled) {
+        if (!swPostSplashScheduled) {
             swPostSplashScheduled = true;
-            scheduleColdSwRegister(5000, true);
+            var delayMs = navigator.serviceWorker.controller ? 3000 : 5000;
+            scheduleColdSwRegister(delayMs, true);
         }
     };
     window.addEventListener('load', function() {
-        // Already controlled on repeat visits: attach update listeners without waiting.
-        if (navigator.serviceWorker.controller) {
-            registerWdwSw();
-            return;
-        }
         // Fallback if splash dismissal is delayed on very slow networks.
         if (!swPostSplashScheduled) {
             scheduleColdSwRegister(25000, false);

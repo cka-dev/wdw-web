@@ -168,6 +168,8 @@ function trimCache(cacheName, maxEntries) {
 
 async function precacheUrl(cache, urlStr, isCorsExternal) {
   try {
+    const existing = await cache.match(urlStr);
+    if (existing) return;
     const parsedUrl = new URL(urlStr, self.location.origin);
     // Use default HTTP cache mode so Visit-1 window.load SW install reuses the
     // just-downloaded ?v= and content-hashed .wasm assets without re-fetching.
@@ -318,11 +320,20 @@ self.addEventListener('fetch', (event) => {
         try {
           const networkResp = await fetchNavigationWithTimeout(event, request);
           if (isValidHtmlResponse(networkResp)) {
+            const respToInspect = networkResp.clone();
             const respToCache = networkResp.clone();
             event.waitUntil(
-              caches.open(STATIC_CACHE)
-                .then((cache) => cache.put('/index.html', respToCache))
-                .catch(() => {})
+              (async () => {
+                try {
+                  // Only cache HTML that matches this SW's own APP_VERSION so an older SW
+                  // never overwrites its cached /index.html with a newer release whose .wasm
+                  // hashes are not present in this SW's STATIC_CACHE.
+                  const htmlText = await respToInspect.text();
+                  if (!htmlText.includes(COMPOSE_APP_URL)) return;
+                  const cache = await caches.open(STATIC_CACHE);
+                  await cache.put('/index.html', respToCache);
+                } catch (_) {}
+              })()
             );
           }
           return networkResp;
