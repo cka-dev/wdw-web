@@ -128,6 +128,19 @@ private val HOME_CARD_INNER_SHAPE = RoundedCornerShape(15.dp)
  * avoiding Skia's expensive `drawDRRect` stroke shader (~185 ms SwiftShader
  * compile stall) and `RRECT_CLIP` shader variants.
  */
+private fun WindowSizeInfo.isSingleColumnHome(): Boolean =
+    widthClass == WidthClass.Compact || widthClass == WidthClass.Medium
+
+private fun homeCardHeightModifier(
+    sizeInfo: WindowSizeInfo,
+    hasContent: Boolean,
+): Modifier = when {
+    sizeInfo.isSingleColumnHome() ->
+        if (hasContent) Modifier.wrapContentHeight() else Modifier.height(280.dp)
+    sizeInfo.widthClass == WidthClass.Expanded -> Modifier.height(460.dp)
+    else -> Modifier.height(500.dp)
+}
+
 @Composable
 private fun HomeCardContainer(
     modifier: Modifier = Modifier,
@@ -598,12 +611,10 @@ fun AutoScrollingEventDisplay(
     }
     val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, events.size) }
         ?: localIndex.coerceIn(0, events.lastIndex)
+    val accent = wdwAccentColor()
+    val isSingleColumn = sizeInfo.isSingleColumnHome()
     val cardWidthMod = Modifier.fillMaxWidth()
-    val cardHeightMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
-        WidthClass.Medium  -> Modifier.height(420.dp)
-        else               -> Modifier.height(500.dp)
-    }
+    val cardHeightMod = homeCardHeightModifier(sizeInfo, hasContent = true)
     HomeCardContainer(
         modifier = modifier
             .then(cardWidthMod)
@@ -635,17 +646,56 @@ fun AutoScrollingEventDisplay(
             }
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            modifier = if (isSingleColumn) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            }
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    events.forEachIndexed { index, _ ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (index == effectiveIndex) 8.dp else 6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (index == effectiveIndex) {
+                                        WdwOrange
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                    }
+                                )
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = if (isSingleColumn) {
+                    Modifier.fillMaxWidth()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                }
+            ) {
                 AnimatedContent(
                     targetState = effectiveIndex,
                     transitionSpec = {
@@ -659,7 +709,11 @@ fun AutoScrollingEventDisplay(
                             ) + fadeOut(tween(220)))
                     },
                     label = "eventCarouselSlide",
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (isSingleColumn) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier.fillMaxSize()
+                    },
                 ) { slideIndex ->
                     val event = events[slideIndex.coerceIn(0, events.lastIndex)]
                     HomePageEventCard(
@@ -669,6 +723,18 @@ fun AutoScrollingEventDisplay(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+            }
+            if (onExploreEventsClick != null) {
+                Spacer(modifier = Modifier.height(if (isSingleColumn) 10.dp else 8.dp))
+                Text(
+                    text = "Browse All Gatherings →",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier
+                        .clickable { onExploreEventsClick() }
+                        .padding(top = 2.dp)
+                )
             }
         }
     }
@@ -719,12 +785,9 @@ fun AutoScrollingWineListHorizontal(
     }
     val effectiveIndex = currentIndex?.let { carouselEffectiveIndex(it, wines.size) }
         ?: localIndex.coerceIn(0, wines.lastIndex)
+    val isSingleColumn = sizeInfo.isSingleColumnHome()
     val wineCardWidthMod = Modifier.fillMaxWidth()
-    val wineCardHeightMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
-        WidthClass.Medium  -> Modifier.height(420.dp)
-        else               -> Modifier.height(500.dp)
-    }
+    val wineCardHeightMod = homeCardHeightModifier(sizeInfo, hasContent = true)
     HomeCardContainer(
         modifier = modifier
             .then(wineCardWidthMod)
@@ -756,9 +819,15 @@ fun AutoScrollingWineListHorizontal(
             }
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            modifier = if (isSingleColumn) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            }
         ) {
             Text(
                 text = title,
@@ -773,7 +842,15 @@ fun AutoScrollingWineListHorizontal(
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = if (isSingleColumn) {
+                    Modifier.fillMaxWidth()
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                }
+            ) {
                 AnimatedContent(
                     targetState = effectiveIndex,
                     transitionSpec = {
@@ -787,10 +864,20 @@ fun AutoScrollingWineListHorizontal(
                             ) + fadeOut(tween(220)))
                     },
                     label = "wineCarouselSlide",
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (isSingleColumn) {
+                        Modifier.fillMaxWidth()
+                    } else {
+                        Modifier.fillMaxSize()
+                    },
                 ) { slideIndex ->
                     val wine = wines[slideIndex.coerceIn(0, wines.lastIndex)]
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = if (isSingleColumn) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
+                    ) {
                         WineCard(
                             wine = wine,
                             onDetailsClick = { onWineDetailsClick(wine) },
@@ -820,19 +907,17 @@ private fun SingleEventOrEmptyHorizontal(
     modifier: Modifier = Modifier
 ) {
     val accent = wdwAccentColor()
+    val isSingleColumn = sizeInfo.isSingleColumnHome()
+    val hasContent = events.isNotEmpty()
     val seWidthMod = Modifier.fillMaxWidth()
-    val seHeightMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
-        WidthClass.Medium  -> Modifier.height(420.dp)
-        else               -> Modifier.height(500.dp)
-    }
+    val seHeightMod = homeCardHeightModifier(sizeInfo, hasContent = hasContent)
     HomeCardContainer(
         modifier = modifier
             .then(seWidthMod)
             .then(seHeightMod)
             .hoverScale()
             .then(
-                if (events.isNotEmpty()) {
+                if (hasContent) {
                     Modifier.clickable {
                         onEventDetailsClick(events.first())
                     }
@@ -840,9 +925,15 @@ private fun SingleEventOrEmptyHorizontal(
             )
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            modifier = if (isSingleColumn && hasContent) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -925,15 +1016,22 @@ private fun SingleEventOrEmptyHorizontal(
                     }
                 }
             } else {
-                HomePageEventCard(
-                    event = events.first(),
-                    onDetailsClick = { onEventDetailsClick(events.first()) },
-                    modifier = Modifier
+                val eventCardContainerMod = if (isSingleColumn) {
+                    Modifier.fillMaxWidth()
+                } else {
+                    Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
-                )
-                if (isPastFallback && onExploreEventsClick != null) {
-                    Spacer(modifier = Modifier.weight(1f))
+                        .weight(1f)
+                }
+                Box(modifier = eventCardContainerMod) {
+                    HomePageEventCard(
+                        event = events.first(),
+                        onDetailsClick = { onEventDetailsClick(events.first()) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (onExploreEventsClick != null) {
+                    Spacer(modifier = Modifier.height(if (isSingleColumn) 10.dp else 8.dp))
                     Text(
                         text = "Browse All Gatherings →",
                         style = MaterialTheme.typography.labelMedium,
@@ -941,7 +1039,7 @@ private fun SingleEventOrEmptyHorizontal(
                         color = accent,
                         modifier = Modifier
                             .clickable { onExploreEventsClick() }
-                            .padding(top = 4.dp)
+                            .padding(top = 2.dp)
                     )
                 }
             }
@@ -961,19 +1059,17 @@ private fun SingleWineOrEmptyHorizontal(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isSingleColumn = sizeInfo.isSingleColumnHome()
+    val hasContent = wines.isNotEmpty()
     val swWidthMod = Modifier.fillMaxWidth()
-    val swHeightMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
-        WidthClass.Medium  -> Modifier.height(420.dp)
-        else               -> Modifier.height(500.dp)
-    }
+    val swHeightMod = homeCardHeightModifier(sizeInfo, hasContent = hasContent)
     HomeCardContainer(
         modifier = modifier
             .then(swWidthMod)
             .then(swHeightMod)
             .hoverScale()
             .then(
-                if (wines.isNotEmpty()) {
+                if (hasContent) {
                     Modifier.clickable {
                         onWineDetailsClick(wines.first())
                     }
@@ -981,9 +1077,15 @@ private fun SingleWineOrEmptyHorizontal(
             )
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            modifier = if (isSingleColumn && hasContent) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            }
         ) {
             Text(
                 text = title,
@@ -1060,7 +1162,7 @@ fun HomePageEventCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 4.dp)
     ) {
         Text(
             text = event.name,
@@ -1074,7 +1176,7 @@ fun HomePageEventCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(200.dp)
+                .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(10.dp))
         ) {
             WdwAsyncImage(
@@ -1091,27 +1193,33 @@ fun HomePageEventCard(
         }
         Spacer(modifier = Modifier.height(8.dp))
         Column {
-            Text(
-                text = event.description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Location: ${event.location}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "Date: ${event.date.toEventDisplayDate()}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+            if (event.description.isNotBlank()) {
+                Text(
+                    text = event.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (event.location.isNotBlank()) {
+                Text(
+                    text = "Location: ${event.location}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (event.date.isNotBlank()) {
+                Text(
+                    text = "Date: ${event.date.toEventDisplayDate()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -1126,7 +1234,7 @@ fun WineCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 4.dp)
     ) {
         Text(
             text = wine.name,
@@ -1163,14 +1271,16 @@ fun WineCard(
         }
         Spacer(modifier = Modifier.height(8.dp))
         Column {
-            Text(
-                text = wine.technicalDetails,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+            if (wine.technicalDetails.isNotBlank()) {
+                Text(
+                    text = wine.technicalDetails,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Text(
                 text = "${wine.type} · ${wine.year} · ${wine.country}",
                 style = MaterialTheme.typography.bodySmall,
@@ -1490,12 +1600,10 @@ fun MemberSpotlightCard(
         }
     }
 
+    val isSingleColumn = sizeInfo.isSingleColumnHome()
+    val hasContent = members.isNotEmpty()
     val spotlightWidthMod = Modifier.fillMaxWidth()
-    val spotlightHeightMod = when (sizeInfo.widthClass) {
-        WidthClass.Compact -> Modifier.heightIn(min = 350.dp)
-        WidthClass.Medium  -> Modifier.height(420.dp)
-        else               -> Modifier.height(500.dp)
-    }
+    val spotlightHeightMod = homeCardHeightModifier(sizeInfo, hasContent = hasContent)
     HomeCardContainer(
         isAccent = true,
         modifier = modifier
@@ -1524,7 +1632,7 @@ fun MemberSpotlightCard(
             .then(spotlightWidthMod)
             .then(spotlightHeightMod)
             .then(
-                if (members.isNotEmpty()) {
+                if (hasContent) {
                     Modifier.clickable {
                         val idx = spotlightIndex.coerceIn(0, members.lastIndex)
                         val target = members[idx]
@@ -1538,9 +1646,15 @@ fun MemberSpotlightCard(
             )
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
+            modifier = if (isSingleColumn && hasContent) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+            }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically
@@ -1594,7 +1708,7 @@ fun MemberSpotlightCard(
                 }
             } else {
                 val currentIndex = spotlightIndex.coerceIn(0, members.lastIndex)
-                val spotlightContainerMod = if (sizeInfo.widthClass == WidthClass.Compact) {
+                val spotlightContainerMod = if (isSingleColumn) {
                     Modifier.fillMaxWidth()
                 } else {
                     Modifier
@@ -1603,7 +1717,7 @@ fun MemberSpotlightCard(
                 }
                 val renderSpotlightMember: @Composable (Member) -> Unit = { featuredMember ->
                     Column(
-                        modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
+                        modifier = if (isSingleColumn) {
                             Modifier.fillMaxWidth()
                         } else {
                             Modifier.fillMaxSize()
@@ -1640,7 +1754,7 @@ fun MemberSpotlightCard(
                             )
                         }
 
-                        val photoCardMod = if (sizeInfo.widthClass == WidthClass.Compact) {
+                        val photoCardMod = if (isSingleColumn) {
                             Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 12.dp)
@@ -1660,7 +1774,7 @@ fun MemberSpotlightCard(
                                 contentScale = ContentScale.Crop,
                                 showShimmerWhileLoading = false,
                                 crossfade = false,
-                                modifier = if (sizeInfo.widthClass == WidthClass.Compact) {
+                                modifier = if (isSingleColumn) {
                                     Modifier
                                         .fillMaxWidth()
                                         .heightIn(max = 260.dp)

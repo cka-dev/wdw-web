@@ -18,6 +18,7 @@ import wdw_web.composeapp.generated.resources.wdw_web_community_engagement
 import wdw_web.composeapp.generated.resources.wdw_web_contact_us
 import wdw_web.composeapp.generated.resources.wdw_web_events
 import wdw_web.composeapp.generated.resources.wdw_web_history
+import wdw_web.composeapp.generated.resources.wdw_web_membership
 import wdw_web.composeapp.generated.resources.wdw_web_vision
 
 class AboutPageViewModel(
@@ -26,7 +27,7 @@ class AboutPageViewModel(
     private val aboutImageMap = mapOf(
         "Vision" to Res.drawable.wdw_web_vision,
         "History" to Res.drawable.wdw_web_history,
-        "Membership" to Res.drawable.wdw_web_events,
+        "Membership" to Res.drawable.wdw_web_membership,
         "Events" to Res.drawable.wdw_web_events,
         "Community Engagement" to Res.drawable.wdw_web_community_engagement,
         "Contact Us" to Res.drawable.wdw_web_contact_us

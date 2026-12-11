@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -158,11 +157,8 @@ import net.winedownwednesday.web.viewmodels.RsvpFormDraft
 import net.winedownwednesday.web.viewmodels.loadRsvpFormDraft
 import net.winedownwednesday.web.viewmodels.rsvpDraftKey
 import net.winedownwednesday.web.viewmodels.saveRsvpFormDraft
-import org.jetbrains.compose.resources.painterResource
 import org.koin.compose.koinInject
 import org.w3c.dom.HTMLVideoElement
-import wdw_web.composeapp.generated.resources.Res
-import wdw_web.composeapp.generated.resources.placeholder
 
 
 private val EVENTS_NON_ALNUM_REGEX = Regex("[^a-zA-Z0-9]")
@@ -923,6 +919,30 @@ fun EventsPage(
 }
 
 @Composable
+private fun EventImageFallback(modifier: Modifier = Modifier) {
+    val isDark = LocalIsDarkTheme.current
+    Box(
+        modifier = modifier.background(
+            androidx.compose.ui.graphics.Brush.linearGradient(
+                colors = if (isDark) {
+                    listOf(Color(0xFF1D171A), Color(0xFF2B1C20), Color(0xFF1A1416))
+                } else {
+                    listOf(Color(0xFFF0E6D8), Color(0xFFE5D4C2), Color(0xFFEEE3D3))
+                }
+            )
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = WdwIcons.WineBar,
+            contentDescription = null,
+            tint = wdwAccentColor().copy(alpha = if (isDark) 0.42f else 0.50f),
+            modifier = Modifier.size(40.dp),
+        )
+    }
+}
+
+@Composable
 fun EventCard(
     event: Event,
     onEventSelectedChange: (Event) -> Unit = {},
@@ -1003,12 +1023,7 @@ fun EventCard(
                 }
                 var imageFailed by remember(cardRequest) { mutableStateOf(false) }
                 if (!hasImage || !imageLoaded || imageFailed) {
-                    Image(
-                        painter = painterResource(Res.drawable.placeholder),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    EventImageFallback(modifier = Modifier.fillMaxSize())
                 }
                 if (cardRequest != null && !imageFailed) {
                     AsyncImage(
@@ -1035,14 +1050,16 @@ fun EventCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = "Location: ${event.location}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                minLines = 1,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (event.location.isNotBlank()) {
+                Text(
+                    text = "Location: ${event.location}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    minLines = 1,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = "Date: ${event.date.toEventDisplayDate()}",
                 style = MaterialTheme.typography.bodySmall,
@@ -1254,12 +1271,7 @@ fun EventDetailContent(
                                 )
                                 .fillMaxSize(),
                             fallback = {
-                                Image(
-                                    painter = painterResource(Res.drawable.placeholder),
-                                    contentDescription = "${event.name} Image",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                                EventImageFallback(modifier = Modifier.fillMaxSize())
                             },
                         )
                         // Subtle top & bottom gradient vignettes for crisp badge/close contrast

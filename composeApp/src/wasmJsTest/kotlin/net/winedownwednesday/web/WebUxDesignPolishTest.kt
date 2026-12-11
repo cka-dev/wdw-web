@@ -13,8 +13,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -28,6 +30,8 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.test.runTest
+import net.winedownwednesday.web.composables.AutoScrollingEventDisplay
+import net.winedownwednesday.web.composables.EventCard
 import net.winedownwednesday.web.composables.HeightClass
 import net.winedownwednesday.web.composables.KeyboardShortcutController
 import net.winedownwednesday.web.composables.MenuEntry
@@ -50,7 +54,9 @@ import net.winedownwednesday.web.composables.resolveFullscreenStableWindowSize
 import net.winedownwednesday.web.composables.toPageTitle
 import net.winedownwednesday.web.composables.wdwAccentColor
 import net.winedownwednesday.web.composables.wdwStickyFooterArrangement
+import net.winedownwednesday.web.data.Event
 import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.viewmodels.AboutPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.HomePageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
@@ -548,5 +554,167 @@ class WebUxDesignPolishTest {
         node.performSemanticsAction(SemanticsActions.OnClick)
         waitForIdle()
         assertEquals(1, skippedCount)
+    }
+
+    @Test
+    fun homeEventCardDesktopShowsDescriptionLocationDateAndCtaWithoutClipping() = runComposeUiTest {
+        val sampleEvent = Event(
+            id = 1780759520130L,
+            name = "Wine Down Wednesday: The World Cup Edition",
+            date = "2026-06-17",
+            description = "The tournament is on, and we're bringing the global competition straight to our glasses!",
+            location = "1634 Omara Lane SE Smyrna, GA 30082",
+        )
+        val desktopSize = WindowSizeInfo(
+            widthClass = WidthClass.Large,
+            heightClass = HeightClass.Expanded,
+        )
+        var exploreClicks = 0
+
+        setContent {
+            WdwTheme(isDark = true) {
+                Box(modifier = Modifier.width(400.dp)) {
+                    AutoScrollingEventDisplay(
+                        title = "Recent Gathering",
+                        events = listOf(sampleEvent),
+                        isPastFallback = true,
+                        onExploreEventsClick = { exploreClicks++ },
+                        sizeInfo = desktopSize,
+                        isLoaded = true,
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Recent Gathering").assertIsDisplayed()
+        onNodeWithText("Past Highlight").assertIsDisplayed()
+        onNodeWithText("Wine Down Wednesday: The World Cup Edition").assertIsDisplayed()
+        onNodeWithText(
+            "The tournament is on, and we're bringing the global competition straight to our glasses!"
+        ).assertIsDisplayed()
+        onNodeWithText("Location: 1634 Omara Lane SE Smyrna, GA 30082").assertIsDisplayed()
+        onNodeWithText("Date: Jun 17, 2026").assertIsDisplayed()
+        onNodeWithText("Browse All Gatherings →").assertIsDisplayed().performClick()
+        assertEquals(1, exploreClicks)
+    }
+
+    @Test
+    fun homeEventCardMobileWrapsContentWithoutTrailingVoid() = runComposeUiTest {
+        val sampleEvent = Event(
+            id = 1780759520130L,
+            name = "Wine Down Wednesday: The World Cup Edition",
+            date = "2026-06-17",
+            description = "The tournament is on, and we're bringing the global competition straight to our glasses!",
+            location = "1634 Omara Lane SE Smyrna, GA 30082",
+        )
+        val compactSize = WindowSizeInfo(
+            widthClass = WidthClass.Compact,
+            heightClass = HeightClass.Medium,
+        )
+        var cardBottomPx = 0f
+        var cardTopPx = 0f
+        var densityScale = 1f
+
+        setContent {
+            densityScale = LocalDensity.current.density
+            WdwTheme(isDark = true) {
+                LazyColumn(modifier = Modifier.width(390.dp).height(844.dp)) {
+                    item(key = "card") {
+                        AutoScrollingEventDisplay(
+                            title = "Recent Gathering",
+                            events = listOf(sampleEvent),
+                            isPastFallback = true,
+                            onExploreEventsClick = {},
+                            sizeInfo = compactSize,
+                            isLoaded = true,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                val bounds = coords.boundsInRoot()
+                                cardTopPx = bounds.top
+                                cardBottomPx = bounds.bottom
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        val ctaNode = onNodeWithText("Browse All Gatherings →")
+        ctaNode.assertIsDisplayed()
+        val ctaBottomPx = ctaNode.fetchSemanticsNode().boundsInRoot.bottom
+        val trailingGapDp = (cardBottomPx - ctaBottomPx) / densityScale
+        val cardHeightDp = (cardBottomPx - cardTopPx) / densityScale
+        assertTrue(
+            trailingGapDp <= 40f,
+            "Expected tight mobile card bottom padding (<= 40dp), was ${trailingGapDp}dp (card=${cardHeightDp}dp)",
+        )
+        assertTrue(
+            cardHeightDp < 560f,
+            "Expected compact mobile card height (< 560dp), was ${cardHeightDp}dp",
+        )
+    }
+
+    @Test
+    fun eventCardOmitsBlankLocationAndShowsFormattedDate() = runComposeUiTest {
+        val noLocationEvent = Event(
+            id = 20250122L,
+            name = "Wine Down Wednesday: The 2025 Kickoff",
+            date = "2025-01-22",
+            description = "Starting 2025 strong with the first WDW of the year!",
+            location = "",
+        )
+
+        setContent {
+            WdwTheme(isDark = true) {
+                Box(modifier = Modifier.width(360.dp)) {
+                    EventCard(
+                        event = noLocationEvent,
+                        showUpcoming = false,
+                        userHasRsvped = false,
+                        onRsvpClick = {},
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Wine Down Wednesday: The 2025 Kickoff").assertIsDisplayed()
+        onNodeWithText("Location: ").assertDoesNotExist()
+        onNodeWithText("Date: Jan 22, 2025").assertIsDisplayed()
+    }
+
+    @Test
+    fun aboutPageViewModelMapsAllSixSectionsToDistinctDrawables() = runTest {
+        withTestBridgeHarness {
+            setMockFetchRoute(
+                pattern = "getInitialData",
+                body = """{
+                    "members": [],
+                    "events": [],
+                    "episodes": [],
+                    "wines": [],
+                    "memberSpotlight": [],
+                    "aboutItems": [
+                        {"title":"Vision","content":"Vision body"},
+                        {"title":"History","content":"History body"},
+                        {"title":"Membership","content":"Membership body"},
+                        {"title":"Events","content":"Events body"},
+                        {"title":"Community Engagement","content":"Community body"},
+                        {"title":"Contact Us","content":"Contact body"}
+                    ]
+                }""",
+            )
+            val repo = createTestAppRepository()
+            val vm = AboutPageViewModel(repo)
+            assertTrue(
+                waitUntil { vm.aboutSections.value.size == 6 },
+                "AboutPageViewModel should map all 6 about sections",
+            )
+            val sections = vm.aboutSections.value
+            val imagesByTitle = sections.associate { it.title to it.imageRes }
+            assertEquals(6, imagesByTitle.values.filterNotNull().toSet().size)
+            assertNotEquals(imagesByTitle["Membership"], imagesByTitle["Events"])
+        }
     }
 }

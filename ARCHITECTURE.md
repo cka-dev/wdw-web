@@ -319,6 +319,11 @@ On desktop (`Expanded+`), a horizontal `TopNavBar` shows all tabs. On tablets (`
 
 **Become a Member CTA** (`HomePage`): When the user is not authenticated, a pill-shaped orange "Become a Member >>" button and an "Already a member? Sign in" text link are shown below the welcome headline. Both navigate to `Route.Login`. The CTA is hidden once the user is logged in.
 
+**Responsive Home Cards, Our Story Imagery & Past Events Polish**:
+- **Home Cards (`HomePage.kt`)**: Uses `isSingleColumnHome()` / `homeCardHeightModifier()` so single-column layouts (`WidthClass.Compact` and `WidthClass.Medium`) wrap populated cards tightly (`wrapContentHeight()`) with zero trailing whitespace while empty/loading states retain bounded `280.dp` height, and 3-column desktop rows align flush (`460.dp` on `Expanded`, `500.dp` on `Large`/`XLarge`). `SingleEventOrEmptyHorizontal` and `AutoScrollingEventDisplay` use a single weighted middle container on 3-column desktop (preventing the double-`weight(1f)` clipping and mobile void bug), `HomePageEventCard` renders uncropped `aspectRatio(16f / 9f)` event banners and omits blank `Location:` / `description` rows, and `WineCard` omits blank `technicalDetails` rows.
+- **Our Story Drawables (`AboutPageViewModel.kt`, `composeResources/drawable/`)**: Maps all 6 sections (*Vision*, *History*, *Membership*, *Events*, *Community Engagement*, *Contact Us*) to 6 distinct, text-free `800×600` progressive JPEG warm editorial photographs (adding a dedicated `wdw_web_membership.jpeg` so *Membership* no longer reuses `wdw_web_events.jpeg`).
+- **Past Events Polish (`EventsPage.kt`)**: `EventCard` and `EventDetailPopup` replace the bright light-gray `placeholder.png` fallback with a theme-aware `EventImageFallback` gradient surface (`WdwIcons.WineBar`), and `EventCard` omits bare `"Location: "` rows when `event.location` is blank.
+
 ### Footer (`Footer.kt`)
 A slim single-row 4-column dark-themed footer built on Compose `1.13`'s stable `Grid` layout (`4 × 1.fr` tracks + `gap(row = 0.dp, column = 24.dp)`) rendered below all desktop page content:
 - **Connect**: IG/YT social icons
