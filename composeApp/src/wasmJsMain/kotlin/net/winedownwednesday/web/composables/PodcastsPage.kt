@@ -1540,6 +1540,7 @@ fun CompactPodcastsScreen(
                     LazyColumn(
                         state = listState,
                         cacheWindow = WdwListCacheWindow,
+                        verticalArrangement = wdwStickyFooterArrangement(),
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 0.dp)
                     ) {

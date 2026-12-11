@@ -1,18 +1,28 @@
 package net.winedownwednesday.web
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.v2.runComposeUiTest
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.test.runTest
 import net.winedownwednesday.web.composables.HeightClass
 import net.winedownwednesday.web.composables.KeyboardShortcutController
@@ -34,6 +44,7 @@ import net.winedownwednesday.web.composables.WindowSizeInfo
 import net.winedownwednesday.web.composables.resolveFullscreenStableWindowSize
 import net.winedownwednesday.web.composables.toPageTitle
 import net.winedownwednesday.web.composables.wdwAccentColor
+import net.winedownwednesday.web.composables.wdwStickyFooterArrangement
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
 import net.winedownwednesday.web.viewmodels.HomePageViewModel
@@ -415,5 +426,101 @@ class WebUxDesignPolishTest {
         waitForIdle()
         assertFalse(visible)
         onNodeWithText("Editorial Modal Body").assertDoesNotExist()
+    }
+
+    @Test
+    fun stickyFooterArrangementAnchorsShortContentAndPreservesTallScroll() {
+        val density = Density(density = 1f)
+        val arrangement = wdwStickyFooterArrangement(16.dp)
+
+        // Structural equality ensures Compose skips unnecessary relayout across recompositions
+        assertEquals(wdwStickyFooterArrangement(16.dp), arrangement)
+        assertNotEquals(wdwStickyFooterArrangement(12.dp), arrangement)
+
+        // Short content (120 + 16 + 480 + 16 + 120 = 752 < 900) pins footer to 900 - 120 = 780
+        val shortOut = IntArray(3)
+        with(arrangement) {
+            density.arrange(
+                totalSize = 900,
+                sizes = intArrayOf(120, 480, 120),
+                outPositions = shortOut,
+            )
+        }
+        assertEquals(listOf(0, 136, 780), shortOut.toList())
+
+        // Tall content (752 >= 700) stacks normally without pulling footer up over content
+        val tallOut = IntArray(3)
+        with(arrangement) {
+            density.arrange(
+                totalSize = 700,
+                sizes = intArrayOf(120, 480, 120),
+                outPositions = tallOut,
+            )
+        }
+        assertEquals(listOf(0, 136, 632), tallOut.toList())
+
+        // Single-item list stays anchored at top (never pushed down without preceding content)
+        val singleOut = IntArray(1)
+        with(arrangement) {
+            density.arrange(
+                totalSize = 900,
+                sizes = intArrayOf(120),
+                outPositions = singleOut,
+            )
+        }
+        assertEquals(listOf(0), singleOut.toList())
+
+        // Empty list is a safe no-op
+        val emptyOut = IntArray(0)
+        with(arrangement) {
+            density.arrange(
+                totalSize = 900,
+                sizes = intArrayOf(),
+                outPositions = emptyOut,
+            )
+        }
+    }
+
+    @Test
+    fun stickyFooterLazyColumnPinsFooterFlushToBottomOfViewport() = runComposeUiTest {
+        var containerHeightPx = 0
+        var footerBottomPx = 0
+
+        setContent {
+            WdwTheme(isDark = true) {
+                LazyColumn(
+                    verticalArrangement = wdwStickyFooterArrangement(16.dp),
+                    modifier = Modifier
+                        .width(400.dp)
+                        .height(600.dp)
+                        .onGloballyPositioned { containerHeightPx = it.size.height },
+                ) {
+                    item(key = "hero") {
+                        Box(Modifier.fillMaxWidth().height(120.dp)) {
+                            Text("Short Page Hero")
+                        }
+                    }
+                    item(key = "footer") {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(80.dp)
+                                .onGloballyPositioned { coords ->
+                                    footerBottomPx =
+                                        coords.positionInParent().y.toInt() + coords.size.height
+                                },
+                        ) {
+                            Text("Sticky Footer")
+                        }
+                    }
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithText("Short Page Hero").assertIsDisplayed()
+        onNodeWithText("Sticky Footer").assertIsDisplayed()
+        assertTrue(containerHeightPx > 0)
+        assertEquals(containerHeightPx, footerBottomPx)
     }
 }

@@ -236,7 +236,7 @@ fun HomePage(
                     cacheWindow = WdwListCacheWindow,
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = wdwStickyFooterArrangement(16.dp),
                     contentPadding = PaddingValues(top = 16.dp, bottom = 0.dp)
                 ) {
             item(key = "home_hero", contentType = "hero") {

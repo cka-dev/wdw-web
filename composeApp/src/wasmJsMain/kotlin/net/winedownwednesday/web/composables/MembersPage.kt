@@ -520,7 +520,7 @@ private fun MembersListDetailLayout(
                             state                 = gridState,
                             modifier              = Modifier.fillMaxSize(),
                             contentPadding        = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 0.dp),
-                            verticalArrangement   = Arrangement.spacedBy(12.dp),
+                            verticalArrangement   = wdwStickyFooterArrangement(12.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             filteredSections.forEach { (sectionTitle, filtered) ->
@@ -709,7 +709,7 @@ private fun MembersGridLayout(
                         state                = gridState,
                         modifier             = Modifier.fillMaxSize(),
                         contentPadding       = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 0.dp),
-                        verticalArrangement  = Arrangement.spacedBy(12.dp),
+                        verticalArrangement  = wdwStickyFooterArrangement(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         filteredSections.forEach { (sectionTitle, filtered) ->

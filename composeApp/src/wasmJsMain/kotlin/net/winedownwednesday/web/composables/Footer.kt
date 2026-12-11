@@ -22,12 +22,15 @@ import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.browser.window
@@ -48,6 +51,45 @@ private const val PLAY_STORE_URL   =
 private const val APP_STORE_URL    = "https://apps.apple.com/us/app/wine-down-wednesday/id6760641629"
 internal const val PRIVACY_POLICY_URL =
     "https://www.freeprivacypolicy.com/live/6a72afcb-3f5c-4093-aee9-98a35c3b637c"
+
+@Immutable
+private data class WdwStickyFooterArrangement(
+    override val spacing: Dp = 0.dp,
+) : Arrangement.Vertical {
+    override fun Density.arrange(
+        totalSize: Int,
+        sizes: IntArray,
+        outPositions: IntArray,
+    ) {
+        if (sizes.isEmpty()) return
+        val spacingPx = spacing.roundToPx()
+        var y = 0
+        for (i in sizes.indices) {
+            outPositions[i] = y
+            y += sizes[i] + spacingPx
+        }
+        val contentHeight = y - spacingPx
+        if (sizes.size >= 2 && contentHeight < totalSize) {
+            outPositions[sizes.lastIndex] =
+                (totalSize - sizes[sizes.lastIndex]).coerceAtLeast(
+                    outPositions[sizes.lastIndex],
+                )
+        }
+    }
+}
+
+/**
+ * Vertical arrangement for scrollable page lists (`LazyColumn` / `LazyVerticalGrid`)
+ * whose final item is the site [Footer].
+ *
+ * Stacks items top-down with [spacing] between them. When all items together are
+ * shorter than the available viewport height, the final item (the footer) is anchored
+ * flush to the bottom edge so short pages never show an empty band beneath the footer.
+ * When content meets or exceeds the viewport height, placement matches
+ * `Arrangement.spacedBy(spacing)`.
+ */
+fun wdwStickyFooterArrangement(spacing: Dp = 0.dp): Arrangement.Vertical =
+    WdwStickyFooterArrangement(spacing)
 
 // ──────────────────────────────────────────────────────────
 //  Slim desktop / tablet footer  — single-row layout

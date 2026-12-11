@@ -1230,6 +1230,7 @@ fun CompactScreenWinePage(
             LazyColumn(
                 state = listState,
                 cacheWindow = WdwListCacheWindow,
+                verticalArrangement = wdwStickyFooterArrangement(),
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)

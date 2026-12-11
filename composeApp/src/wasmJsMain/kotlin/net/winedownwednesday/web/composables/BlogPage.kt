@@ -591,7 +591,7 @@ fun BlogPage(
                             start = 0.dp, end = 0.dp,
                             top = padding, bottom = 0.dp
                         ),
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalArrangement = wdwStickyFooterArrangement(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier            = Modifier.fillMaxSize()
                     ) {

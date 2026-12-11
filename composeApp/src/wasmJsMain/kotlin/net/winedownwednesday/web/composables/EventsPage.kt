@@ -544,7 +544,7 @@ fun EventsPage(
                         top = 12.dp, bottom = 0.dp
                     ),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = wdwStickyFooterArrangement(16.dp),
                     modifier = Modifier
                         .fillMaxSize()
                 ) {

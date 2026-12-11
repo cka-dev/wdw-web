@@ -327,6 +327,8 @@ A slim single-row 4-column dark-themed footer built on Compose `1.13`'s stable `
 
 A `CompactFooter` strip is shown on mobile above the `MobileBottomNavBar`.
 
+- **Sticky-Bottom Viewport Anchoring (`wdwStickyFooterArrangement`)**: An `@Immutable` `Arrangement.Vertical` implementation in `Footer.kt` wired into all scrollable page containers (`HomePage`, `AboutPage`, `EventsPage`, `MembersPage`, `WinePage`, `PodcastsPage`, and `BlogPage`). When a page's total content is shorter than the viewport (e.g., signed-in `HomePage` on tall laptop displays after the logged-out CTA hides), it anchors the final footer item flush against the bottom edge (`totalSize - sizes.last()`) so no dead gap appears beneath the footer; when content exceeds the viewport, items scroll normally with the requested spacing.
+
 ### Typography
 - **Welcome Headline** (`HomePage`): Rendered in **Cormorant Garamond** (Bold, dynamically scaled via `TextAutoSize.StepBased(minFontSize = 20.sp, maxFontSize = 34.sp)` with `lineHeight = 1.22.em`) via memoized `displayFontFamily()` in `Typography.kt`. The subsetted WOFF2 font file (`CormorantGaramond_Bold.woff2`, 18 KB) and resized TopNavBar logo (`wdw_new_logo.png`, 128×128, 11 KB, rendered with fixed `Modifier.size(40.dp)` in `SharedScreens.kt`) are preloaded via HTML `<link rel="preload" as="fetch" crossorigin>` and Compose `preloadFont()`/`preloadImageBitmap()` in `App.kt`, and awaited before dismissing `#wdw-splash` so Frame 1 never exhibits a font swap or logo pop-in shift.
 - **Subtitle + body**: System default sans-serif (intentional serif/sans pairing for premium feel).

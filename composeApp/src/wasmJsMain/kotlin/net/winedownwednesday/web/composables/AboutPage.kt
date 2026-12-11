@@ -102,12 +102,13 @@ fun AboutPage(
         Box(modifier = Modifier.fillMaxSize()) {
             ShimmerHost(active = isLoading && aboutSections.isEmpty()) {
                 LazyColumn(
-                    state          = aboutListState,
-                    cacheWindow    = WdwListCacheWindow,
-                    modifier       = Modifier
+                    state               = aboutListState,
+                    cacheWindow         = WdwListCacheWindow,
+                    verticalArrangement = wdwStickyFooterArrangement(),
+                    modifier            = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
-                    contentPadding = PaddingValues(bottom = 0.dp)
+                    contentPadding      = PaddingValues(bottom = 0.dp)
                 ) {
             item(key = "about_hero", contentType = "hero") {
                 Box(
