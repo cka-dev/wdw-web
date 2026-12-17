@@ -171,8 +171,18 @@ class AuthPageViewModel(
     private var profileImageDecodeJob: Job? = null
     private var profileImageDecodeSeq: Long = 0L
     private var onboardingCompleteJob: Job? = null
+    private data class PasskeySignalPayload(
+        val rpId: String,
+        val userId: String,
+        val acceptedIds: Set<String>,
+    )
+
     private var fetchPasskeysJob: Job? = null
     private var fetchPasskeysSeq: Long = 0L
+    private var passkeySignalJob: Job? = null
+    private var passkeySignalSeq: Long = 0L
+    private var lastSignaledPasskeyPayload: PasskeySignalPayload? = null
+    private var inFlightPasskeySignalPayload: PasskeySignalPayload? = null
     private var passkeyRpId: String? = null
     private var passkeyUserId: String? = null
     private var authObserverRegistered: Boolean = false
@@ -215,6 +225,59 @@ class AuthPageViewModel(
         fetchPasskeysJob?.cancel()
         fetchPasskeysJob = null
         _isLoadingPasskeys.value = false
+    }
+
+    private fun cancelPasskeySignalSync(resetDedup: Boolean = false) {
+        passkeySignalSeq++
+        passkeySignalJob?.cancel()
+        passkeySignalJob = null
+        inFlightPasskeySignalPayload = null
+        if (resetDedup) {
+            lastSignaledPasskeyPayload = null
+        }
+    }
+
+    private fun schedulePasskeySignalSync(
+        rpId: String?,
+        userId: String?,
+        acceptedIds: List<String>,
+        epoch: Long,
+    ) {
+        if (epoch != sessionEpoch) return
+        val cleanRpId = rpId?.trim().orEmpty()
+        val cleanUserId = userId?.trim().orEmpty()
+        if (cleanRpId.isEmpty() || cleanUserId.isEmpty()) return
+        val payload = PasskeySignalPayload(
+            rpId = cleanRpId,
+            userId = cleanUserId,
+            acceptedIds = acceptedIds.toSet(),
+        )
+        if (payload == lastSignaledPasskeyPayload ||
+            (passkeySignalJob?.isActive == true && payload == inFlightPasskeySignalPayload)
+        ) {
+            return
+        }
+        val seq = ++passkeySignalSeq
+        passkeySignalJob?.cancel()
+        inFlightPasskeySignalPayload = payload
+        passkeySignalJob = viewModelScope.launch {
+            try {
+                val dispatched = signalAcceptedPasskeysBestEffort(
+                    rpId = cleanRpId,
+                    userId = cleanUserId,
+                    acceptedIds = acceptedIds,
+                    shouldContinue = { epoch == sessionEpoch && seq == passkeySignalSeq },
+                )
+                if (dispatched && epoch == sessionEpoch && seq == passkeySignalSeq) {
+                    lastSignaledPasskeyPayload = payload
+                }
+            } finally {
+                if (seq == passkeySignalSeq) {
+                    inFlightPasskeySignalPayload = null
+                    passkeySignalJob = null
+                }
+            }
+        }
     }
 
     private fun advanceSessionEpoch(): Long {
@@ -1166,9 +1229,13 @@ class AuthPageViewModel(
                         if (epoch != sessionEpoch) return@launch
                         val options = result.data
 
-                        if (!awaitWebAuthnBridgeReady()) {
+                        cancelPasskeySignalSync()
+                        val bridgeReady = awaitWebAuthnBridgeReady()
+                        if (epoch != sessionEpoch) return@launch
+                        if (!bridgeReady) {
                             throw IllegalStateException("Passkey bridge failed to load")
                         }
+                        cancelPasskeySignalSync()
                         val credential = myWebAuthnBridge.startRegistration(
                             challenge = options.challenge,
                             rpId = options.rp.id,
@@ -1234,7 +1301,10 @@ class AuthPageViewModel(
                         if (epoch != sessionEpoch) return@launch
                         val options = result.data
 
-                        if (!awaitWebAuthnBridgeReady()) {
+                        cancelPasskeySignalSync()
+                        val bridgeReady = awaitWebAuthnBridgeReady()
+                        if (epoch != sessionEpoch) return@launch
+                        if (!bridgeReady) {
                             throw IllegalStateException("Passkey bridge failed to load")
                         }
                         val allowCredentialIds = options.allowCredentials?.joinToString(
@@ -1242,6 +1312,7 @@ class AuthPageViewModel(
                             "\"" + it.id.toBase64Url() + "\""
                         } ?: "[]"
 
+                        cancelPasskeySignalSync()
                         val credential = myWebAuthnBridge.startAuthentication(
                             challenge = options.challenge,
                             rpId = options.rpId,
@@ -2113,6 +2184,7 @@ class AuthPageViewModel(
         onboardingCompleteJob?.cancel()
         onboardingCompleteJob = null
         invalidateInFlightPasskeyFetch()
+        cancelPasskeySignalSync(resetDedup = true)
         pendingRsvpRollbacks.clear()
         _uiState.value = LoginUIState.Idle
         _isNewUser.value = false
@@ -2305,14 +2377,12 @@ class AuthPageViewModel(
                         val syncUserId = result.data.passkeyUserId
                         if (!syncRpId.isNullOrBlank() && !syncUserId.isNullOrBlank()) {
                             val acceptedIds = result.data.passkeys.map { it.id }
-                            viewModelScope.launch {
-                                if (epoch != sessionEpoch) return@launch
-                                signalAcceptedPasskeysBestEffort(
-                                    rpId = syncRpId,
-                                    userId = syncUserId,
-                                    acceptedIds = acceptedIds,
-                                )
-                            }
+                            schedulePasskeySignalSync(
+                                rpId = syncRpId,
+                                userId = syncUserId,
+                                acceptedIds = acceptedIds,
+                                epoch = epoch,
+                            )
                         }
                     }
                     is ApiResult.Error -> {
@@ -2350,6 +2420,7 @@ class AuthPageViewModel(
                 when (result) {
                     is ApiResult.Success -> {
                         invalidateInFlightPasskeyFetch()
+                        cancelPasskeySignalSync()
                         _passkeyError.value = null
                         _passkeys.update { list ->
                             list.filter { it.id != credentialId }
@@ -2380,14 +2451,12 @@ class AuthPageViewModel(
                             !signalRpId.isNullOrBlank() &&
                             !signalUserId.isNullOrBlank()
                         ) {
-                            viewModelScope.launch {
-                                if (epoch != sessionEpoch) return@launch
-                                signalAcceptedPasskeysBestEffort(
-                                    rpId = signalRpId,
-                                    userId = signalUserId,
-                                    acceptedIds = serverAcceptedIds,
-                                )
-                            }
+                            schedulePasskeySignalSync(
+                                rpId = signalRpId,
+                                userId = signalUserId,
+                                acceptedIds = serverAcceptedIds,
+                                epoch = epoch,
+                            )
                         }
                     }
                     is ApiResult.Error -> {
@@ -2489,11 +2558,18 @@ class AuthPageViewModel(
                     }
                     is ApiResult.Success -> {
                         val options = result.data
-                        if (!awaitWebAuthnBridgeReady()) {
+                        cancelPasskeySignalSync()
+                        val bridgeReady = awaitWebAuthnBridgeReady()
+                        if (epoch != sessionEpoch) {
+                            onResult(false, null)
+                            return@launch
+                        }
+                        if (!bridgeReady) {
                             _passkeyError.value = "Passkey bridge failed to load"
                             onResult(false, "Passkey bridge failed to load")
                             return@launch
                         }
+                        cancelPasskeySignalSync()
                         val credential = myWebAuthnBridge.startRegistration(
                             challenge = options.challenge,
                             rpId = options.rp.id,

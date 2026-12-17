@@ -1776,4 +1776,255 @@ class StateRetentionViewModelTest {
             assertEquals("[]", getMockSignalAcceptedCallsJson())
         }
     }
+
+    @Test
+    fun authViewModelDeduplicatesConsecutivePasskeySignalSyncAndSkipsEagerBridgeLoadWhenUnsupported() = runTest {
+        withTestBridgeHarness {
+            setMockFirebaseUser("uid-dedup", "dedup@winedown.app")
+            setMockFetchRoute(
+                "deletePasskey",
+                """
+                {
+                  "success": true,
+                  "passkeyCount": 1,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x",
+                  "acceptedCredentialIds": ["cred-2"]
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            setMockFetchRoute(
+                "getPasskeys",
+                """
+                {
+                  "passkeys": [
+                    { "id": "cred-2", "label": "MacBook", "platform": "web" }
+                  ],
+                  "passkeyCount": 1,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x"
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            setMockFetchRoute("fetchUserProfile", "{}", status = 200)
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.isAuthReady.value })
+            authVm.setEmail("dedup@winedown.app")
+
+            // 1. Delete passkey (with in-flight Signal delay) immediately followed by fetchPasskeys
+            //    returning the identical remaining list MUST deduplicate to a single Signal call.
+            clearMockWebAuthnCaptures()
+            setMockWebAuthnSignalDelayMs(100)
+            var deleteDone = false
+            authVm.deletePasskey("cred-1") { deleteDone = true }
+            assertTrue(waitUntil { deleteDone })
+
+            // Trigger fetchPasskeys while deletePasskey's Signal call is still in flight
+            authVm.fetchPasskeys(force = true)
+            assertTrue(waitUntil { authVm.passkeys.value.size == 1 && !authVm.isLoadingPasskeys.value })
+            assertTrue(waitUntil { getMockSignalAcceptedCallCount() == 1 })
+
+            // Trigger a second fetchPasskeys AFTER Signal completed with the exact same payload
+            setMockWebAuthnSignalDelayMs(0)
+            authVm.fetchPasskeys(force = true)
+            assertTrue(waitUntil { !authVm.isLoadingPasskeys.value })
+            realDelay(80)
+            assertEquals(
+                1,
+                getMockSignalAcceptedCallCount(),
+                "Identical consecutive deletePasskey -> fetchPasskeys Signal payloads must be deduplicated",
+            )
+
+            // 2. When server returns a changed credential set, Signal sync fires again
+            setMockFetchRoute(
+                "getPasskeys",
+                """
+                {
+                  "passkeys": [
+                    { "id": "cred-2", "label": "MacBook", "platform": "web" },
+                    { "id": "cred-3", "label": "iPhone", "platform": "ios" }
+                  ],
+                  "passkeyCount": 2,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x"
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            authVm.fetchPasskeys(force = true)
+            assertTrue(waitUntil { getMockSignalAcceptedCallCount() == 2 })
+
+            // 2b. Transient failure / active-ceremony skip (JS returns false) MUST NOT latch dedup:
+            //     a subsequent fetchPasskeys(force = true) with the identical payload MUST retry!
+            setMockFetchRoute(
+                "getPasskeys",
+                """
+                {
+                  "passkeys": [
+                    { "id": "cred-2", "label": "MacBook", "platform": "web" },
+                    { "id": "cred-3", "label": "iPhone", "platform": "ios" },
+                    { "id": "cred-4", "label": "Pixel", "platform": "android" }
+                  ],
+                  "passkeyCount": 3,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x"
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            setMockWebAuthnSignalReturnValue(false)
+            authVm.fetchPasskeys(force = true)
+            assertTrue(waitUntil { getMockSignalAcceptedCallCount() == 3 })
+            realDelay(20)
+            // Retry with the exact same payload after transient failure (now returning true) MUST fire
+            setMockWebAuthnSignalReturnValue(true)
+            authVm.fetchPasskeys(force = true)
+            assertTrue(
+                waitUntil { getMockSignalAcceptedCallCount() == 4 },
+                "A false/failed Signal sync must NOT latch dedup and suppress subsequent retries",
+            )
+            // Once delivered (true), a further identical fetch IS deduplicated
+            authVm.fetchPasskeys(force = true)
+            assertTrue(waitUntil { !authVm.isLoadingPasskeys.value })
+            realDelay(60)
+            assertEquals(4, getMockSignalAcceptedCallCount())
+
+            // 3. Firefox eager-load guard: when native Signal API is absent and bridge is not
+            //    yet loaded, signalAcceptedPasskeysBestEffort must NOT download webauthn-bridge.js.
+            installDelayedWebAuthnBridgeLoad(delayMs = 50, withNativeSignalSupport = false)
+            val dispatched = signalAcceptedPasskeysBestEffort(
+                rpId = "winedownwednesday.net",
+                userId = "dXNlci0x",
+                acceptedIds = listOf("cred-2"),
+            )
+            assertFalse(dispatched, "Unsupported browser should return false without dispatching")
+            assertEquals(
+                0,
+                getMockWebAuthnBridgeLoadAttempts(),
+                "Unsupported browser must NOT trigger lazy download of webauthn-bridge.js",
+            )
+            restoreImmediateWebAuthnBridge()
+        }
+    }
+
+    @Test
+    fun authViewModelLogoutCancelsPendingPasskeySignalResetsDedupAndGuardsPostBridgeLoadCeremony() = runTest {
+        withTestBridgeHarness {
+            configurePersistedSessionBoot("uid-sig", "sig@winedown.app")
+            setMockFetchRoute(
+                "fetchUserProfile",
+                """{"name":"Sig User","email":"sig@winedown.app","isVerified":true,"hasPasskey":true,"passkeyCount":1}""",
+                status = 200,
+            )
+            setMockFetchRoute(
+                "getPasskeys",
+                """
+                {
+                  "passkeys": [
+                    { "id": "cred-2", "label": "MacBook", "platform": "web" }
+                  ],
+                  "passkeyCount": 1,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x"
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            val regOptionsJson = """
+                {
+                  "challenge": "dGVzdC1jaGFsbGVuZ2U",
+                  "rp": { "name": "Wine Down Wednesday", "id": "winedownwednesday.net" },
+                  "user": { "id": "dXNlci0x", "name": "sig@winedown.app", "displayName": "Sig User" },
+                  "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }]
+                }
+            """.trimIndent()
+            setMockFetchRoute("generatepasskeyregistrationoptions", regOptionsJson, status = 200)
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.uiState.value is LoginUIState.Authenticated })
+
+            // 1. Logout mid-awaitWebAuthnBridgeReady() MUST cancel pending Signal sync so it never fires post-logout
+            clearMockWebAuthnCaptures()
+            installDelayedWebAuthnBridgeLoad(delayMs = 150, withNativeSignalSupport = true)
+            authVm.fetchPasskeys(force = true)
+            assertTrue(
+                waitUntil { authVm.passkeys.value.size == 1 && getMockWebAuthnBridgeLoadAttempts() == 1 },
+                "Step 1: fetchPasskeys should populate list and start delayed bridge load",
+            )
+            authVm.logout()
+            realDelay(220)
+            assertEquals(
+                0,
+                getMockSignalAcceptedCallCount(),
+                "logout() mid-bridge-load must cancel pending Signal sync before invoking JS bridge",
+            )
+            restoreImmediateWebAuthnBridge()
+
+            // 2. Logout resets Signal dedup state: same payload fires again in a new session
+            clearMockWebAuthnCaptures()
+            setMockFirebaseUser("uid-sig", "sig@winedown.app")
+            authVm.fetchPasskeys(force = true)
+            assertTrue(
+                waitUntil { getMockSignalAcceptedCallCount() == 1 },
+                "Step 2a: initial fetchPasskeys in new session should fire Signal sync once",
+            )
+            // Identical repeat in same session is deduplicated
+            authVm.fetchPasskeys(force = true)
+            assertTrue(
+                waitUntil { !authVm.isLoadingPasskeys.value },
+                "Step 2b: repeat fetchPasskeys should finish",
+            )
+            realDelay(60)
+            assertEquals(1, getMockSignalAcceptedCallCount())
+
+            // Logout clears dedup state -> next session's identical payload DOES signal again
+            authVm.logout()
+            setMockFirebaseUser("uid-sig", "sig@winedown.app")
+            authVm.fetchPasskeys(force = true)
+            assertTrue(
+                waitUntil { getMockSignalAcceptedCallCount() == 2 },
+                "clearSessionState()/logout() must reset passkey Signal dedup state",
+            )
+
+            // 3. Post-awaitWebAuthnBridgeReady() sessionEpoch guard in addAdditionalPasskey:
+            //    logout during bridge load invokes onResult(false, null), never mutates passkeyError,
+            //    and never calls startRegistration for the stale session.
+            clearMockWebAuthnCaptures()
+            setMockFirebaseUser("uid-sig", "sig@winedown.app")
+            authVm.setEmail("sig@winedown.app")
+            installDelayedWebAuthnBridgeLoad(delayMs = 150, withNativeSignalSupport = true)
+            var addDone = false
+            var addOk = true
+            var addMsg: String? = "initial"
+            authVm.addAdditionalPasskey { ok, msg ->
+                addOk = ok
+                addMsg = msg
+                addDone = true
+            }
+            assertTrue(
+                waitUntil { getMockWebAuthnBridgeLoadAttempts() == 1 },
+                "Step 3: addAdditionalPasskey should enter delayed bridge load",
+            )
+            authVm.logout()
+            assertTrue(
+                waitUntil(timeoutMs = 2000) { addDone },
+                "Step 3: addAdditionalPasskey should invoke onResult cleanly after logout mid-bridge-load",
+            )
+            realDelay(180)
+            assertFalse(addOk)
+            assertNull(addMsg)
+            assertNull(authVm.passkeyError.value)
+            assertEquals(
+                "",
+                getLastMockRegistrationPubKeyCredParamsJson(),
+                "Stale addAdditionalPasskey must never open OS passkey sheet after logout during bridge load",
+            )
+            restoreImmediateWebAuthnBridge()
+        }
+    }
 }

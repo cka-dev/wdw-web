@@ -59,6 +59,18 @@ suspend fun awaitWebAuthnBridgeReady(timeoutMs: Int = 5000): Boolean {
 
 
 @JsFun(
+    """() => typeof window !== "undefined" && (
+    (typeof window.PublicKeyCredential !== "undefined" &&
+        window.PublicKeyCredential !== null &&
+        typeof window.PublicKeyCredential.signalAllAcceptedCredentials === "function") ||
+    (typeof window.myWebAuthnBridge !== "undefined" &&
+        window.myWebAuthnBridge !== null &&
+        typeof window.myWebAuthnBridge.signalAllAcceptedCredentials === "function")
+)"""
+)
+internal external fun hasSignalAcceptedSupportOrMockBridge(): Boolean
+
+@JsFun(
     """(rpId, userId, acceptedIdsJson) => {
     if (
         typeof window !== "undefined" &&
@@ -76,16 +88,23 @@ private external fun jsSignalAllAcceptedCredentials(
     acceptedIdsJson: String,
 ): Promise<JsAny?>?
 
+@JsFun("(value) => value !== false")
+private external fun jsIsSignalDelivered(value: JsAny?): Boolean
+
 suspend fun signalAcceptedPasskeysBestEffort(
     rpId: String?,
     userId: String?,
     acceptedIds: List<String>,
-) {
+    shouldContinue: () -> Boolean = { true },
+): Boolean {
     val cleanRpId = rpId?.trim().orEmpty()
     val cleanUserId = userId?.trim().orEmpty()
-    if (cleanRpId.isEmpty() || cleanUserId.isEmpty()) return
-    try {
-        if (!awaitWebAuthnBridgeReady()) return
+    if (cleanRpId.isEmpty() || cleanUserId.isEmpty()) return false
+    if (!shouldContinue()) return false
+    if (!hasSignalAcceptedSupportOrMockBridge()) return false
+    return try {
+        if (!awaitWebAuthnBridgeReady()) return false
+        if (!shouldContinue()) return false
         val idsJson = JsonInstanceProvider.json.encodeToString(
             ListSerializer(String.serializer()),
             acceptedIds,
@@ -93,13 +112,16 @@ suspend fun signalAcceptedPasskeysBestEffort(
         val promise = jsSignalAllAcceptedCredentials(cleanRpId, cleanUserId, idsJson)
         if (promise != null) {
             withTimeoutOrNull(2000L) {
-                promise.await<JsAny?>()
-            }
+                jsIsSignalDelivered(promise.await<JsAny?>())
+            } == true
+        } else {
+            false
         }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Throwable) {
         // Signal API synchronization is progressive and best-effort
+        false
     }
 }
 
