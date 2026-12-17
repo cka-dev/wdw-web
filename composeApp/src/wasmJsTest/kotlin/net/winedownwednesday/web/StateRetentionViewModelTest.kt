@@ -1706,7 +1706,7 @@ class StateRetentionViewModelTest {
             assertTrue(secondCaptured.contains("-48"), "Expected addAdditionalPasskey to forward -48, got: $secondCaptured")
             assertTrue(secondCaptured.contains("-8"), "Expected addAdditionalPasskey to forward -8, got: $secondCaptured")
 
-            // 3. deletePasskey triggers Signal API with authoritative server acceptedCredentialIds
+            // 3. deletePasskey triggers detached Signal API with authoritative server acceptedCredentialIds
             setMockFetchRoute(
                 "deletePasskey",
                 """
@@ -1730,25 +1730,49 @@ class StateRetentionViewModelTest {
             }
             assertTrue(waitUntil { deleteDone })
             assertTrue(deleteOk)
+            assertTrue(waitUntil { getMockSignalAcceptedCallsJson().contains("cred-2") })
             val signalCalls = getMockSignalAcceptedCallsJson()
             assertTrue(signalCalls.contains("winedownwednesday.net"), "Expected Signal API rpId, got: $signalCalls")
             assertTrue(signalCalls.contains("dXNlci0x"), "Expected Signal API userId, got: $signalCalls")
             assertTrue(signalCalls.contains("cred-2"), "Expected remaining acceptedCredentialIds, got: $signalCalls")
 
-            // 4. Backward compatibility: legacy deletePasskey response without rpId/passkeyUserId succeeds cleanly
-            setMockFetchRoute("deletePasskey", """{"success":true,"passkeyCount":0}""", status = 200)
-            authVm.logout()
-            setMockFirebaseUser("uid-bob", "bob@winedown.app")
-            authVm.setEmail("bob@winedown.app")
+            // 4. fetchPasskeys triggers Signal API sync with authoritative server list (covers post-registration sync)
+            setMockFetchRoute(
+                "getPasskeys",
+                """
+                {
+                  "passkeys": [
+                    { "id": "cred-2", "label": "MacBook", "platform": "web" },
+                    { "id": "cred-3", "label": "iPhone", "platform": "ios" }
+                  ],
+                  "passkeyCount": 2,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x"
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            clearMockWebAuthnCaptures()
+            authVm.fetchPasskeys(force = true)
+            assertTrue(waitUntil { authVm.passkeys.value.size == 2 })
+            assertTrue(waitUntil { getMockSignalAcceptedCallsJson().contains("cred-3") })
+            val fetchSignalCalls = getMockSignalAcceptedCallsJson()
+            assertTrue(fetchSignalCalls.contains("cred-2"), "Expected cred-2 in fetch sync, got: $fetchSignalCalls")
+            assertTrue(fetchSignalCalls.contains("cred-3"), "Expected cred-3 in fetch sync, got: $fetchSignalCalls")
+
+            // 5. Stale-list safety: legacy deletePasskey response WITHOUT acceptedCredentialIds
+            // MUST NOT invoke Signal API even though passkeyRpId/passkeyUserId are already cached!
+            setMockFetchRoute("deletePasskey", """{"success":true,"passkeyCount":1}""", status = 200)
             clearMockWebAuthnCaptures()
             var legacyDone = false
             var legacyOk = false
-            authVm.deletePasskey("cred-legacy") { ok ->
+            authVm.deletePasskey("cred-2") { ok ->
                 legacyOk = ok
                 legacyDone = true
             }
             assertTrue(waitUntil { legacyDone })
             assertTrue(legacyOk)
+            realDelay(60)
             assertEquals("[]", getMockSignalAcceptedCallsJson())
         }
     }

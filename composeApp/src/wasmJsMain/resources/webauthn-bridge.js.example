@@ -65,9 +65,14 @@ function resolvePubKeyCredParams(pubKeyCredParamsJson) {
         try {
             const parsed = JSON.parse(pubKeyCredParamsJson);
             if (Array.isArray(parsed)) {
-                const valid = parsed
-                    .filter(p => p && typeof p.type === 'string' && Number.isInteger(p.alg))
-                    .map(p => ({ type: p.type, alg: p.alg }));
+                const seenAlgs = new Set();
+                const valid = [];
+                for (const p of parsed) {
+                    if (p && p.type === 'public-key' && Number.isInteger(p.alg) && !seenAlgs.has(p.alg)) {
+                        seenAlgs.add(p.alg);
+                        valid.push({ type: 'public-key', alg: p.alg });
+                    }
+                }
                 if (valid.length > 0) {
                     return valid;
                 }

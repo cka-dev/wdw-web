@@ -2301,6 +2301,19 @@ class AuthPageViewModel(
                         _passkeys.value = result.data.passkeys
                         result.data.rpId?.let { passkeyRpId = it }
                         result.data.passkeyUserId?.let { passkeyUserId = it }
+                        val syncRpId = result.data.rpId
+                        val syncUserId = result.data.passkeyUserId
+                        if (!syncRpId.isNullOrBlank() && !syncUserId.isNullOrBlank()) {
+                            val acceptedIds = result.data.passkeys.map { it.id }
+                            viewModelScope.launch {
+                                if (epoch != sessionEpoch) return@launch
+                                signalAcceptedPasskeysBestEffort(
+                                    rpId = syncRpId,
+                                    userId = syncUserId,
+                                    acceptedIds = acceptedIds,
+                                )
+                            }
+                        }
                     }
                     is ApiResult.Error -> {
                         // Q2: surface instead of silently dropping
@@ -2353,16 +2366,29 @@ class AuthPageViewModel(
                         }
                         result.data.rpId?.let { passkeyRpId = it }
                         result.data.passkeyUserId?.let { passkeyUserId = it }
-                        val acceptedIds =
-                            result.data.acceptedCredentialIds ?: _passkeys.value.map { it.id }
-                        signalAcceptedPasskeysBestEffort(
-                            rpId = result.data.rpId ?: passkeyRpId,
-                            userId = result.data.passkeyUserId ?: passkeyUserId,
-                            acceptedIds = acceptedIds,
-                        )
+                        val serverAcceptedIds = result.data.acceptedCredentialIds
+                        val signalRpId = result.data.rpId ?: passkeyRpId
+                        val signalUserId = result.data.passkeyUserId ?: passkeyUserId
                         // Full server refresh in the background
                         _email.value.let { fetchProfile(it, force = true) }
                         onResult(true)
+                        // Run progressive Signal API sync detached after UI callback so a
+                        // slow browser password manager never blocks dialog dismissal or
+                        // races with logout. Only sync when server returned authoritative
+                        // acceptedCredentialIds (never fall back to stale local state).
+                        if (serverAcceptedIds != null &&
+                            !signalRpId.isNullOrBlank() &&
+                            !signalUserId.isNullOrBlank()
+                        ) {
+                            viewModelScope.launch {
+                                if (epoch != sessionEpoch) return@launch
+                                signalAcceptedPasskeysBestEffort(
+                                    rpId = signalRpId,
+                                    userId = signalUserId,
+                                    acceptedIds = serverAcceptedIds,
+                                )
+                            }
+                        }
                     }
                     is ApiResult.Error -> {
                         // H1: don't clobber the global login state
