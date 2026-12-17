@@ -35,6 +35,8 @@ import kotlin.js.Promise
         streamDisconnectCount: 0,
         firebaseSignOutCount: 0,
         webAuthnRejectMsg: null,
+        lastRegistrationPubKeyCredParamsJson: '',
+        signalAcceptedCalls: [],
         streamConnectRejectMsg: null,
         streamChannels: [],
         streamMessages: [],
@@ -96,7 +98,23 @@ import kotlin.js.Promise
     };
 
     window.myWebAuthnBridge = {
-        startRegistration: async () => {
+        startRegistration: async function(
+            challenge,
+            rpId,
+            rpName,
+            userId,
+            userName,
+            userDisplayName,
+            timeout,
+            attestationType,
+            authenticatorAttachment,
+            residentKey,
+            requireResidentKey,
+            userVerification,
+            pubKeyCredParamsJson
+        ) {
+            state.lastRegistrationPubKeyCredParamsJson =
+                typeof pubKeyCredParamsJson === 'string' ? pubKeyCredParamsJson : '';
             if (state.webAuthnRejectMsg) {
                 throw new DOMException(state.webAuthnRejectMsg, 'NotAllowedError');
             }
@@ -107,6 +125,13 @@ import kotlin.js.Promise
                 throw new DOMException(state.webAuthnRejectMsg, 'NotAllowedError');
             }
             return {};
+        },
+        signalAllAcceptedCredentials: async (rpId, userId, acceptedIdsJson) => {
+            state.signalAcceptedCalls.push({
+                rpId: rpId,
+                userId: userId,
+                acceptedIdsJson: acceptedIdsJson,
+            });
         },
     };
 
@@ -647,6 +672,15 @@ internal suspend fun waitUntil(
     }
     return predicate()
 }
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.lastRegistrationPubKeyCredParamsJson) || ''")
+internal external fun getLastMockRegistrationPubKeyCredParamsJson(): String
+
+@JsFun("() => JSON.stringify((window.__wdwTestState && window.__wdwTestState.signalAcceptedCalls) || [])")
+internal external fun getMockSignalAcceptedCallsJson(): String
+
+@JsFun("() => { if (window.__wdwTestState) { window.__wdwTestState.lastRegistrationPubKeyCredParamsJson = ''; window.__wdwTestState.signalAcceptedCalls = []; } }")
+internal external fun clearMockWebAuthnCaptures()
 
 internal inline fun <T> withTestBridgeHarness(block: () -> T): T {
     installTestBridgeHarness()

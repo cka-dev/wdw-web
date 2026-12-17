@@ -6,7 +6,7 @@
  *     background FCM Web Push and notification click routing continue working
  *     on scope `/` with zero secrets in version control.
  *  2. Caches the app shell, content-hashed `.wasm` binaries, versioned JS/CSS
- *     bridges, bundled Compose resources/fonts, pinned Firebase 11.2.0 ESM
+ *     bridges, bundled Compose resources/fonts, pinned Firebase 12.19.0 ESM
  *     SDKs, and bounded remote WDW images for instant repeat loads and
  *     offline-first resilience.
  *  3. Enforces strict status/redirect/MIME validation to prevent poison-caching
@@ -32,7 +32,7 @@ const NAV_TIMEOUT_MS = 3000;
 const COMPOSE_APP_URL = '/composeApp.js?v=' + APP_VERSION;
 
 const FIREBASE_SDK_ORIGIN = 'https://www.gstatic.com';
-const FIREBASE_SDK_PREFIX = '/firebasejs/11.2.0/';
+const FIREBASE_SDK_PREFIX = '/firebasejs/12.19.0/';
 const FONT_FALLBACK_ORIGIN = 'https://fonts.gstatic.com';
 const FONT_FALLBACK_PREFIX = '/s/';
 
@@ -375,7 +375,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Pinned Firebase 11.2.0 ESM SDKs (gstatic): CacheFirst in STATIC_CACHE for offline cold boot
+  // 3. Pinned Firebase 12.19.0 ESM SDKs (gstatic): CacheFirst in STATIC_CACHE for offline cold boot
   if (isPinnedFirebaseSdk(url)) {
     event.respondWith(
       (async () => {

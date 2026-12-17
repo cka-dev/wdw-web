@@ -4,6 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import org.khronos.webgl.ArrayBuffer
 import org.khronos.webgl.Int8Array
 import org.khronos.webgl.Uint8Array
@@ -55,6 +58,51 @@ suspend fun awaitWebAuthnBridgeReady(timeoutMs: Int = 5000): Boolean {
 }
 
 
+@JsFun(
+    """(rpId, userId, acceptedIdsJson) => {
+    if (
+        typeof window !== "undefined" &&
+        window.myWebAuthnBridge &&
+        typeof window.myWebAuthnBridge.signalAllAcceptedCredentials === "function"
+    ) {
+        return window.myWebAuthnBridge.signalAllAcceptedCredentials(rpId, userId, acceptedIdsJson);
+    }
+    return null;
+}"""
+)
+private external fun jsSignalAllAcceptedCredentials(
+    rpId: String,
+    userId: String,
+    acceptedIdsJson: String,
+): Promise<JsAny?>?
+
+suspend fun signalAcceptedPasskeysBestEffort(
+    rpId: String?,
+    userId: String?,
+    acceptedIds: List<String>,
+) {
+    val cleanRpId = rpId?.trim().orEmpty()
+    val cleanUserId = userId?.trim().orEmpty()
+    if (cleanRpId.isEmpty() || cleanUserId.isEmpty()) return
+    try {
+        if (!awaitWebAuthnBridgeReady()) return
+        val idsJson = JsonInstanceProvider.json.encodeToString(
+            ListSerializer(String.serializer()),
+            acceptedIds,
+        )
+        val promise = jsSignalAllAcceptedCredentials(cleanRpId, cleanUserId, idsJson)
+        if (promise != null) {
+            withTimeoutOrNull(2000L) {
+                promise.await<JsAny?>()
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        // Signal API synchronization is progressive and best-effort
+    }
+}
+
 external object myWebAuthnBridge {
     fun startRegistration(
         challenge: String,
@@ -69,6 +117,7 @@ external object myWebAuthnBridge {
         residentKey: String?,
         requireResidentKey: Boolean?,
         userVerification: String?,
+        pubKeyCredParamsJson: String?,
     ): Promise<PublicKeyCredential>
 
     fun startAuthentication(

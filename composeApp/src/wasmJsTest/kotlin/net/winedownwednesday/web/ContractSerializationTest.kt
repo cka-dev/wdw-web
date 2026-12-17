@@ -13,7 +13,10 @@ import net.winedownwednesday.web.data.Wine
 import net.winedownwednesday.web.data.models.BlogPost
 import net.winedownwednesday.web.data.models.ChangePasswordRequest
 import net.winedownwednesday.web.data.models.ContentBlock
+import net.winedownwednesday.web.data.models.DeletePasskeyResponse
 import net.winedownwednesday.web.data.models.InitialDataResponse
+import net.winedownwednesday.web.data.models.PasskeysResponse
+import net.winedownwednesday.web.data.models.RegistrationOptionsRequest
 import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.PasskeyInfo
 import net.winedownwednesday.web.data.models.RSVPRequest
@@ -409,5 +412,46 @@ class ContractSerializationTest {
         assertEquals(MediaType.UNKNOWN, item.type)
         assertNull(item.thumbnailUrl)
         assertNull(item.contentUrl)
+    }
+
+    @Test
+    fun registrationOptionsRequestIncludesWebPlatformAndPasskeySignalFieldsAreOptional() {
+        val encoded = json.encodeToString(
+            RegistrationOptionsRequest.serializer(),
+            RegistrationOptionsRequest(email = "alice@winedown.app"),
+        )
+        assertTrue(encoded.contains(""""email":"alice@winedown.app""""))
+        assertTrue(encoded.contains(""""platform":"web""""))
+
+        // Legacy server responses without Signal API metadata decode cleanly
+        val legacyList = json.decodeFromString<PasskeysResponse>(
+            """{"passkeys":[],"passkeyCount":0}"""
+        )
+        assertNull(legacyList.rpId)
+        assertNull(legacyList.passkeyUserId)
+
+        val legacyDelete = json.decodeFromString<DeletePasskeyResponse>(
+            """{"success":true,"passkeyCount":1}"""
+        )
+        assertTrue(legacyDelete.success)
+        assertNull(legacyDelete.rpId)
+        assertNull(legacyDelete.passkeyUserId)
+        assertNull(legacyDelete.acceptedCredentialIds)
+
+        // New server responses with Signal API metadata decode cleanly
+        val signalDelete = json.decodeFromString<DeletePasskeyResponse>(
+            """
+            {
+              "success": true,
+              "passkeyCount": 1,
+              "rpId": "winedownwednesday.net",
+              "passkeyUserId": "abc123",
+              "acceptedCredentialIds": ["cred-2"]
+            }
+            """.trimIndent()
+        )
+        assertEquals("winedownwednesday.net", signalDelete.rpId)
+        assertEquals("abc123", signalDelete.passkeyUserId)
+        assertEquals(listOf("cred-2"), signalDelete.acceptedCredentialIds)
     }
 }

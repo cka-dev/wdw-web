@@ -1661,4 +1661,95 @@ class StateRetentionViewModelTest {
             }
         }
     }
+
+    @Test
+    fun authViewModelForwardsServerPubKeyCredParamsAndSignalsAcceptedPasskeysOnDelete() = runTest {
+        withTestBridgeHarness {
+            val regOptionsJson = """
+                {
+                  "challenge": "dGVzdC1jaGFsbGVuZ2U",
+                  "rp": { "name": "Wine Down Wednesday", "id": "winedownwednesday.net" },
+                  "user": { "id": "dXNlci0x", "name": "alice@winedown.app", "displayName": "Alice" },
+                  "pubKeyCredParams": [
+                    { "type": "public-key", "alg": -48 },
+                    { "type": "public-key", "alg": -7 },
+                    { "type": "public-key", "alg": -257 },
+                    { "type": "public-key", "alg": -8 }
+                  ]
+                }
+            """.trimIndent()
+            setMockFetchRoute("generatepasskeyregistrationoptions", regOptionsJson, status = 200)
+            setMockWebAuthnReject("Cancelled after capture")
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.isAuthReady.value })
+
+            // 1. registerPasskeyV2 forwards server pubKeyCredParams verbatim (including ML-DSA -48 & EdDSA -8)
+            clearMockWebAuthnCaptures()
+            authVm.registerPasskeyV2("alice@winedown.app")
+            assertTrue(waitUntil { authVm.uiState.value is LoginUIState.Error })
+            val firstCaptured = getLastMockRegistrationPubKeyCredParamsJson()
+            assertTrue(firstCaptured.contains("-48"), "Expected ML-DSA-44 (-48) forwarded, got: $firstCaptured")
+            assertTrue(firstCaptured.contains("-7"), "Expected ES256 (-7) forwarded, got: $firstCaptured")
+            assertTrue(firstCaptured.contains("-257"), "Expected RS256 (-257) forwarded, got: $firstCaptured")
+            assertTrue(firstCaptured.contains("-8"), "Expected EdDSA (-8) forwarded, got: $firstCaptured")
+
+            // 2. addAdditionalPasskey also forwards server pubKeyCredParams verbatim
+            setMockFirebaseUser("uid-alice", "alice@winedown.app")
+            authVm.setEmail("alice@winedown.app")
+            clearMockWebAuthnCaptures()
+            var addDone = false
+            authVm.addAdditionalPasskey { _, _ -> addDone = true }
+            assertTrue(waitUntil { addDone })
+            val secondCaptured = getLastMockRegistrationPubKeyCredParamsJson()
+            assertTrue(secondCaptured.contains("-48"), "Expected addAdditionalPasskey to forward -48, got: $secondCaptured")
+            assertTrue(secondCaptured.contains("-8"), "Expected addAdditionalPasskey to forward -8, got: $secondCaptured")
+
+            // 3. deletePasskey triggers Signal API with authoritative server acceptedCredentialIds
+            setMockFetchRoute(
+                "deletePasskey",
+                """
+                {
+                  "success": true,
+                  "passkeyCount": 1,
+                  "rpId": "winedownwednesday.net",
+                  "passkeyUserId": "dXNlci0x",
+                  "acceptedCredentialIds": ["cred-2"]
+                }
+                """.trimIndent(),
+                status = 200,
+            )
+            setMockFetchRoute("fetchUserProfile", "{}", status = 200)
+            clearMockWebAuthnCaptures()
+            var deleteOk = false
+            var deleteDone = false
+            authVm.deletePasskey("cred-1") { ok ->
+                deleteOk = ok
+                deleteDone = true
+            }
+            assertTrue(waitUntil { deleteDone })
+            assertTrue(deleteOk)
+            val signalCalls = getMockSignalAcceptedCallsJson()
+            assertTrue(signalCalls.contains("winedownwednesday.net"), "Expected Signal API rpId, got: $signalCalls")
+            assertTrue(signalCalls.contains("dXNlci0x"), "Expected Signal API userId, got: $signalCalls")
+            assertTrue(signalCalls.contains("cred-2"), "Expected remaining acceptedCredentialIds, got: $signalCalls")
+
+            // 4. Backward compatibility: legacy deletePasskey response without rpId/passkeyUserId succeeds cleanly
+            setMockFetchRoute("deletePasskey", """{"success":true,"passkeyCount":0}""", status = 200)
+            authVm.logout()
+            setMockFirebaseUser("uid-bob", "bob@winedown.app")
+            authVm.setEmail("bob@winedown.app")
+            clearMockWebAuthnCaptures()
+            var legacyDone = false
+            var legacyOk = false
+            authVm.deletePasskey("cred-legacy") { ok ->
+                legacyOk = ok
+                legacyDone = true
+            }
+            assertTrue(waitUntil { legacyDone })
+            assertTrue(legacyOk)
+            assertEquals("[]", getMockSignalAcceptedCallsJson())
+        }
+    }
 }

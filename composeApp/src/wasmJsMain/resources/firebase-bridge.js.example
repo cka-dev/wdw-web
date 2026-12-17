@@ -167,7 +167,7 @@ window.wdwFirebaseBridge = {
                 if (!this.app) return null;
 
                 const appCheckModule = await import(
-                    "https://www.gstatic.com/firebasejs/11.2.0/firebase-app-check.js"
+                    "https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js"
                 );
                 this.appCheck = appCheckModule.initializeAppCheck(this.app, {
                     provider: new appCheckModule.ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
@@ -243,8 +243,8 @@ window.wdwFirebaseBridge = {
                 // anonymous boot; use initializeAuth without popupRedirectResolver to
                 // avoid loading gapi_iframes / apis.google.com/js/api.js).
                 const [appModule, authModule] = await Promise.all([
-                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-app.js"),
-                    import("https://www.gstatic.com/firebasejs/11.2.0/firebase-auth.js")
+                    import("https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js"),
+                    import("https://www.gstatic.com/firebasejs/12.19.0/firebase-auth.js")
                 ]);
 
                 const existingApps = typeof appModule.getApps === 'function'
@@ -322,7 +322,7 @@ window.wdwFirebaseBridge = {
                 if (!this.app) return null;
                 try {
                     const messagingModule = await import(
-                        "https://www.gstatic.com/firebasejs/11.2.0/firebase-messaging.js"
+                        "https://www.gstatic.com/firebasejs/12.19.0/firebase-messaging.js"
                     );
                     const supported = typeof messagingModule.isSupported === 'function'
                         ? await messagingModule.isSupported()

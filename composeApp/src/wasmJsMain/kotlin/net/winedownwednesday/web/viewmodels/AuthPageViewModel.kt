@@ -35,15 +35,19 @@ import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.PasskeyInfo
+import net.winedownwednesday.web.data.models.PublicKeyCredentialCreationOptions
 import net.winedownwednesday.web.data.network.ApiResult
+import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.network.ProfileFetchResult
 import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.awaitWebAuthnBridgeReady
 import net.winedownwednesday.web.myWebAuthnBridge
+import net.winedownwednesday.web.signalAcceptedPasskeysBestEffort
 import net.winedownwednesday.web.toBase64Url
 import kotlinx.browser.localStorage
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.skia.Bitmap
@@ -169,6 +173,8 @@ class AuthPageViewModel(
     private var onboardingCompleteJob: Job? = null
     private var fetchPasskeysJob: Job? = null
     private var fetchPasskeysSeq: Long = 0L
+    private var passkeyRpId: String? = null
+    private var passkeyUserId: String? = null
     private var authObserverRegistered: Boolean = false
     private var hasPerformedAnonymousBootCleanup: Boolean = false
     private var isSigningIn: Boolean = false
@@ -1176,7 +1182,8 @@ class AuthPageViewModel(
                             options.authenticatorSelection.authenticatorAttachment,
                             residentKey = options.authenticatorSelection.residentKey,
                             requireResidentKey = options.authenticatorSelection.requireResidentKey,
-                            userVerification = options.authenticatorSelection.userVerification
+                            userVerification = options.authenticatorSelection.userVerification,
+                            pubKeyCredParamsJson = encodePubKeyCredParams(options.pubKeyCredParams),
                         ).await<PublicKeyCredential>()
 
                         if (epoch != sessionEpoch) return@launch
@@ -2133,6 +2140,8 @@ class AuthPageViewModel(
         inFlightProfileEmail = null
         repository.clearUserSessionCaches()
         _passkeys.value = emptyList()
+        passkeyRpId = null
+        passkeyUserId = null
         _passkeyError.value = null
         _showPasskeyPromotion.value = false
         _isLoadingPasskeys.value = false
@@ -2290,6 +2299,8 @@ class AuthPageViewModel(
                 when (result) {
                     is ApiResult.Success -> {
                         _passkeys.value = result.data.passkeys
+                        result.data.rpId?.let { passkeyRpId = it }
+                        result.data.passkeyUserId?.let { passkeyUserId = it }
                     }
                     is ApiResult.Error -> {
                         // Q2: surface instead of silently dropping
@@ -2340,6 +2351,15 @@ class AuthPageViewModel(
                                 hasPasskey = serverCount > 0,
                             )
                         }
+                        result.data.rpId?.let { passkeyRpId = it }
+                        result.data.passkeyUserId?.let { passkeyUserId = it }
+                        val acceptedIds =
+                            result.data.acceptedCredentialIds ?: _passkeys.value.map { it.id }
+                        signalAcceptedPasskeysBestEffort(
+                            rpId = result.data.rpId ?: passkeyRpId,
+                            userId = result.data.passkeyUserId ?: passkeyUserId,
+                            acceptedIds = acceptedIds,
+                        )
                         // Full server refresh in the background
                         _email.value.let { fetchProfile(it, force = true) }
                         onResult(true)
@@ -2461,7 +2481,8 @@ class AuthPageViewModel(
                             options.authenticatorSelection.authenticatorAttachment,
                             residentKey = options.authenticatorSelection.residentKey,
                             requireResidentKey = options.authenticatorSelection.requireResidentKey,
-                            userVerification = options.authenticatorSelection.userVerification
+                            userVerification = options.authenticatorSelection.userVerification,
+                            pubKeyCredParamsJson = encodePubKeyCredParams(options.pubKeyCredParams),
                         ).await<PublicKeyCredential>()
 
                         if (epoch != sessionEpoch) {
@@ -2513,6 +2534,16 @@ class AuthPageViewModel(
                 }
             }
         }
+    }
+
+    private fun encodePubKeyCredParams(
+        params: List<PublicKeyCredentialCreationOptions.PubKeyCredParam>,
+    ): String? {
+        if (params.isEmpty()) return null
+        return JsonInstanceProvider.json.encodeToString(
+            ListSerializer(PublicKeyCredentialCreationOptions.PubKeyCredParam.serializer()),
+            params,
+        )
     }
 
     // ─── Passkey promo localStorage helpers ─────────────────────────────

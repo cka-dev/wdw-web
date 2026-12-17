@@ -45,6 +45,40 @@ async function _startAuthentication(options) {
     }
 }
 
+const VALID_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const DEFAULT_PUB_KEY_CRED_PARAMS = [
+    { type: "public-key", alg: -7 },
+    { type: "public-key", alg: -257 }
+];
+
+function isValidBase64Url(value) {
+    return (
+        typeof value === 'string' &&
+        value.length > 0 &&
+        value.length % 4 !== 1 &&
+        VALID_BASE64URL_RE.test(value)
+    );
+}
+
+function resolvePubKeyCredParams(pubKeyCredParamsJson) {
+    if (typeof pubKeyCredParamsJson === 'string' && pubKeyCredParamsJson.trim() !== '') {
+        try {
+            const parsed = JSON.parse(pubKeyCredParamsJson);
+            if (Array.isArray(parsed)) {
+                const valid = parsed
+                    .filter(p => p && typeof p.type === 'string' && Number.isInteger(p.alg))
+                    .map(p => ({ type: p.type, alg: p.alg }));
+                if (valid.length > 0) {
+                    return valid;
+                }
+            }
+        } catch (err) {
+            console.warn("WebAuthnBridge: Invalid pubKeyCredParams JSON, using fallback:", err);
+        }
+    }
+    return DEFAULT_PUB_KEY_CRED_PARAMS;
+}
+
 window.myWebAuthnBridge = {
     startRegistration: function(
         challenge,
@@ -58,7 +92,8 @@ window.myWebAuthnBridge = {
         authenticatorAttachment,
         residentKey,
         requireResidentKey,
-        userVerification
+        userVerification,
+        pubKeyCredParamsJson
     ) {
         const decodedChallenge = Uint8Array.from(base64urlDecode(challenge), c => c.charCodeAt(0));
         const decodedUserId = Uint8Array.from(base64urlDecode(userId), c => c.charCodeAt(0));
@@ -88,16 +123,7 @@ window.myWebAuthnBridge = {
                 name: userName,
                 displayName: userDisplayName
             },
-            pubKeyCredParams: [
-                {
-                    type: "public-key",
-                    alg: -7
-                },
-                {
-                    type: "public-key",
-                    alg: -257
-                }
-            ],
+            pubKeyCredParams: resolvePubKeyCredParams(pubKeyCredParamsJson),
             timeout
         };
         if (attestationType != null && attestationType !== '') {
@@ -149,6 +175,41 @@ window.myWebAuthnBridge = {
     },
     decodeBase64: function(encoded) {
         return Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    },
+
+    signalAllAcceptedCredentials: async function(rpId, userId, acceptedCredentialIdsJson) {
+        if (
+            typeof window === 'undefined' ||
+            !window.PublicKeyCredential ||
+            typeof window.PublicKeyCredential.signalAllAcceptedCredentials !== 'function'
+        ) {
+            return;
+        }
+        if (!rpId || !isValidBase64Url(userId)) {
+            return;
+        }
+        let ids = [];
+        try {
+            const parsed = typeof acceptedCredentialIdsJson === 'string'
+                ? JSON.parse(acceptedCredentialIdsJson)
+                : acceptedCredentialIdsJson;
+            if (!Array.isArray(parsed)) return;
+            ids = parsed.filter(Boolean);
+        } catch (_err) {
+            return;
+        }
+        if (!ids.every(isValidBase64Url)) {
+            return;
+        }
+        try {
+            await window.PublicKeyCredential.signalAllAcceptedCredentials({
+                rpId: rpId,
+                userId: userId,
+                allAcceptedCredentialIds: ids
+            });
+        } catch (err) {
+            console.warn("WebAuthnBridge: signalAllAcceptedCredentials sync warning:", err);
+        }
     },
 
     isSecureContext: function() {

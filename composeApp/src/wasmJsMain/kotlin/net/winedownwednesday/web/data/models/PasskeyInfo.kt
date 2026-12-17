@@ -22,6 +22,8 @@ data class PasskeyInfo(
 data class PasskeysResponse(
     val passkeys: List<PasskeyInfo>,
     val passkeyCount: Int,
+    val rpId: String? = null,
+    val passkeyUserId: String? = null,
 )
 
 /**
@@ -31,4 +33,7 @@ data class PasskeysResponse(
 data class DeletePasskeyResponse(
     val success: Boolean,
     val passkeyCount: Int,
+    val rpId: String? = null,
+    val passkeyUserId: String? = null,
+    val acceptedCredentialIds: List<String>? = null,
 )
