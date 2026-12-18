@@ -575,12 +575,14 @@ body {
   color: var(--text-primary);
 }
 
+.hero a,
 .legal-section a:not(.btn) {
   color: var(--accent-ink);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
+.hero a:hover,
 .legal-section a:not(.btn):hover {
   color: var(--burgundy-ink);
 }
