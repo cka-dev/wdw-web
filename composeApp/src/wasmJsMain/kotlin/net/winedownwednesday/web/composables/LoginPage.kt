@@ -384,7 +384,7 @@ internal fun LoginLegalLinksFooter(
             .padding(horizontal = 16.dp),
     ) {
         Text(
-            text = "By continuing, you agree to our Terms of Use and Privacy Policy.",
+            text = "When you sign in or create an account, you agree to our Terms of Use and Privacy Policy.",
             color = mutedColor,
             fontSize = 12.sp,
             textAlign = TextAlign.Center,
