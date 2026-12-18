@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.addJsonObject
@@ -41,6 +42,7 @@ import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.awaitStreamBridgeReady
 import net.winedownwednesday.web.jsCreateTokenPromise
 import net.winedownwednesday.web.isAiBridgeReady
+import net.winedownwednesday.web.isStreamBridgeConnected
 import net.winedownwednesday.web.isStreamBridgeReady
 import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.cache.LocalCacheStore
@@ -742,7 +744,32 @@ class MessagingViewModel(
     }
 
     private fun isStreamConnected(): Boolean =
-        _streamToken.value != null && isStreamBridgeReady()
+        _streamToken.value != null && isStreamBridgeConnected()
+
+    private fun handleTerminalTokenRefreshFailure(
+        expectedGen: Long,
+        message: String,
+        shouldSignOut: Boolean,
+    ) {
+        if (expectedGen != sessionGeneration) return
+        sessionGeneration++
+        resetSessionScope()
+        _streamToken.value = null
+        _isConnecting.value = false
+        _error.value = message.ifBlank {
+            "Your chat session expired. Please sign in again."
+        }
+        if (isStreamBridgeReady()) {
+            try {
+                StreamBridge.disconnectUser()
+            } catch (_: Throwable) {}
+        }
+        if (shouldSignOut) {
+            viewModelScope.launch {
+                authViewModel.logout()
+            }
+        }
+    }
 
     private fun incrementChannelUploadCount(channelId: String) {
         _uploadingFileChannelCounts.update { map ->
@@ -929,56 +956,116 @@ class MessagingViewModel(
                         // tabs without disrupting active sessions.
                         val expectedUserId = response.userId
                         var latestTokenResponse = response
+                        var connectActive = true
+                        var connectCompleted = false
+                        val terminalRefreshCodes = setOf(
+                            "token_revoked",
+                            "user_disabled",
+                            "unauthorized",
+                            "missing_token",
+                            "invalid_token",
+                            "user_not_found",
+                            "no_session",
+                            "profile_incomplete",
+                            "forbidden",
+                        )
                         val tokenProvider: () -> kotlin.js.Promise<JsString> = {
                             jsCreateTokenPromise { resolve, reject ->
-                                if (gen != sessionGeneration) {
-                                    reject("Chat session closed".toJsString())
+                                var settled = false
+                                fun resolveOnce(token: String) {
+                                    if (!settled) {
+                                        settled = true
+                                        resolve(token.toJsString())
+                                    }
+                                }
+                                fun rejectOnce(reason: String) {
+                                    if (!settled) {
+                                        settled = true
+                                        reject(reason.toJsString())
+                                    }
+                                }
+                                if (gen != sessionGeneration || !connectActive || !sessionScope.isActive) {
+                                    rejectOnce("Chat session closed")
+                                } else if (!NetworkMonitor.isOnline.value) {
+                                    rejectOnce("Offline: deferring chat token refresh")
                                 } else {
-                                    sessionScope.launch {
+                                    val refreshJob = sessionScope.launch {
                                         try {
-                                            if (gen != sessionGeneration) {
-                                                reject("Chat session closed".toJsString())
+                                            if (gen != sessionGeneration || !connectActive) {
+                                                rejectOnce("Chat session closed")
                                                 return@launch
                                             }
                                             when (val refreshed = appRepository.fetchStreamToken(forceRefresh = true)) {
                                                 is ApiResult.Success -> {
                                                     val fresh = refreshed.data
-                                                    if (gen != sessionGeneration ||
-                                                        fresh.userId != expectedUserId ||
-                                                        fresh.token.isBlank()
-                                                    ) {
-                                                        reject("Chat session mismatch".toJsString())
+                                                    if (gen != sessionGeneration || !connectActive) {
+                                                        rejectOnce("Chat session closed")
+                                                    } else if (fresh.userId != expectedUserId || fresh.token.isBlank()) {
+                                                        handleTerminalTokenRefreshFailure(
+                                                            expectedGen = gen,
+                                                            message = "Your chat session changed. Please sign in again.",
+                                                            shouldSignOut = false,
+                                                        )
+                                                        rejectOnce("Chat session mismatch")
                                                     } else {
                                                         latestTokenResponse = fresh
-                                                        _streamToken.value = fresh
-                                                        resolve(fresh.token.toJsString())
+                                                        if (connectCompleted) {
+                                                            _streamToken.value = fresh
+                                                        }
+                                                        resolveOnce(fresh.token)
                                                     }
                                                 }
                                                 is ApiResult.Error -> {
-                                                    reject(refreshed.message.toJsString())
+                                                    val errCode = refreshed.code
+                                                    if (errCode != null && errCode in terminalRefreshCodes) {
+                                                        handleTerminalTokenRefreshFailure(
+                                                            expectedGen = gen,
+                                                            message = refreshed.message,
+                                                            shouldSignOut = errCode == "token_revoked" ||
+                                                                errCode == "user_disabled",
+                                                        )
+                                                    }
+                                                    rejectOnce(refreshed.message)
                                                 }
                                             }
                                         } catch (e: CancellationException) {
-                                            reject("Chat token refresh cancelled".toJsString())
+                                            rejectOnce("Chat token refresh cancelled")
                                             throw e
                                         } catch (t: Throwable) {
-                                            reject(
-                                                (t.message?.takeIf { it.isNotBlank() }
-                                                    ?: "Failed to refresh chat token").toJsString()
+                                            rejectOnce(
+                                                t.message?.takeIf { it.isNotBlank() }
+                                                    ?: "Failed to refresh chat token"
+                                            )
+                                        }
+                                    }
+                                    refreshJob.invokeOnCompletion { cause ->
+                                        if (!settled) {
+                                            rejectOnce(
+                                                cause?.message?.takeIf { it.isNotBlank() }
+                                                    ?: "Chat token refresh cancelled"
                                             )
                                         }
                                     }
                                 }
                             }
                         }
-                        StreamBridge.connectUser(
-                            apiKey = response.apiKey,
-                            userToken = response.token,
-                            userId = response.userId,
-                            tokenProvider = tokenProvider,
-                        ).await<JsAny?>()
-                        if (gen != sessionGeneration) return@launch
+                        try {
+                            StreamBridge.connectUser(
+                                apiKey = response.apiKey,
+                                userToken = response.token,
+                                userId = response.userId,
+                                tokenProvider = tokenProvider,
+                            ).await<JsAny?>()
+                        } catch (connThrowable: Throwable) {
+                            connectActive = false
+                            throw connThrowable
+                        }
+                        if (gen != sessionGeneration) {
+                            connectActive = false
+                            return@launch
+                        }
 
+                        connectCompleted = true
                         _streamToken.value = latestTokenResponse
                         _effectiveCurrentUserId.value = response.userId
                         _isAdmin.value = StreamBridge.isAdmin()
@@ -4217,6 +4304,12 @@ class MessagingViewModel(
         _translateJobs.values.forEach { it.cancel() }
         _translateJobs.clear()
         _translations.value = emptyMap()
+    }
+
+    override fun onCleared() {
+        sessionGeneration++
+        sessionJob.cancel()
+        super.onCleared()
     }
 }
 

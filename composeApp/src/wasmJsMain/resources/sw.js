@@ -292,10 +292,10 @@ function isStaticAppAsset(url) {
     return false;
   }
   if (path.endsWith('.wasm')) return true;
-  if (path.startsWith('/vendor/')) return true;
+  if (path.startsWith('/vendor/') && /\.(js|mjs)$/i.test(path)) return true;
   if (path.startsWith('/composeResources/')) return true;
   if (/\.(ttf|otf|woff|woff2|webp|png|jpg|jpeg|svg|ico)$/i.test(path)) return true;
-  if (/\.(js|css)$/i.test(path) && url.searchParams.has('v')) return true;
+  if (/\.(js|mjs|css)$/i.test(path) && url.searchParams.has('v')) return true;
   return false;
 }
 
@@ -363,12 +363,15 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(STATIC_CACHE);
-        const cached = await cache.match(request);
+        // Normalize /vendor/* cache key to pathname so ?retry=N module-map
+        // cache-busting on Safari/WebKit offline recovery shares one entry.
+        const cacheKey = url.pathname.startsWith('/vendor/') ? url.pathname : request;
+        const cached = await cache.match(cacheKey);
         if (cached) return cached;
         const networkResp = await fetch(request);
         if (isValidStaticResponse(url, networkResp)) {
           const respToCache = networkResp.clone();
-          event.waitUntil(cache.put(request, respToCache).catch(() => {}));
+          event.waitUntil(cache.put(cacheKey, respToCache).catch(() => {}));
         }
         return networkResp;
       })()

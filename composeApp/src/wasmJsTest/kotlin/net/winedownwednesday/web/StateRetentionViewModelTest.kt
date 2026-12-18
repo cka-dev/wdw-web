@@ -2110,4 +2110,86 @@ class StateRetentionViewModelTest {
             assertNull(msgVm.streamToken.value)
         }
     }
+
+    @Test
+    fun messagingViewModelStopsRetryLoopAndSignsOutOnTerminalStreamTokenRefreshError() = runTest {
+        withTestBridgeHarness {
+            configurePersistedSessionBoot("uid-stream-term", "term@winedown.app")
+            setMockFetchRoute(
+                pattern = "fetchUserProfile",
+                body = """{"name":"Term Tester","email":"term@winedown.app","isVerified":true,"profileComplete":true}""",
+                status = 200,
+            )
+            setMockFetchRoute(
+                pattern = "getblockedusers",
+                body = """{"blockedUsers":[]}""",
+                status = 200,
+            )
+            setMockFetchRoute(
+                pattern = "generatestreamtoken",
+                body = """
+                    {
+                      "token": "stream-jwt-initial",
+                      "userId": "uid-stream-term",
+                      "apiKey": "stream-api-key",
+                      "email": "term@winedown.app",
+                      "isTestUser": false,
+                      "expiresAt": "2026-12-18T19:00:00.000Z"
+                    }
+                """.trimIndent(),
+                status = 200,
+            )
+            setMockStreamChannels(jsChannelArrayOf(makeJsChatChannel("wdw-community", "Community")))
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { authVm.uiState.value is LoginUIState.Authenticated })
+            val msgVm = MessagingViewModel(repo, authVm)
+            msgVm.connectToChat()
+            assertTrue(waitUntil { msgVm.streamToken.value?.token == "stream-jwt-initial" })
+
+            // 1. Transient 503 auth_unavailable must reject WITHOUT disconnecting or logging out
+            val signOutsBefore503 = getMockFirebaseSignOutCount()
+            val disconnectsBefore503 = getMockStreamDisconnectCount()
+            setMockFetchRoute(
+                pattern = "generatestreamtoken",
+                body = """{"error":"Authentication service temporarily unavailable","code":"auth_unavailable"}""",
+                status = 503,
+            )
+            var rejected503 = false
+            try {
+                invokeMockStreamTokenProvider().await<JsString>()
+            } catch (_: Throwable) {
+                rejected503 = true
+            }
+            assertTrue(rejected503, "503 auth_unavailable must reject tokenProvider promise")
+            assertEquals(signOutsBefore503, getMockFirebaseSignOutCount())
+            assertEquals(disconnectsBefore503, getMockStreamDisconnectCount())
+            assertEquals("stream-jwt-initial", msgVm.streamToken.value?.token)
+
+            // 2. Terminal 401 token_revoked MUST clear streamToken, disconnect Stream, surface error, and log out
+            setMockFetchRoute(
+                pattern = "generatestreamtoken",
+                body = """{"error":"Unauthorized: Invalid token","code":"token_revoked"}""",
+                status = 401,
+            )
+            var rejected401 = false
+            try {
+                invokeMockStreamTokenProvider().await<JsString>()
+            } catch (_: Throwable) {
+                rejected401 = true
+            }
+            assertTrue(rejected401, "401 token_revoked must reject tokenProvider promise")
+            assertNull(msgVm.streamToken.value, "Terminal token_revoked must clear streamToken")
+            assertNotNull(msgVm.error.value, "Terminal token_revoked must surface UI error")
+            assertTrue(
+                getMockStreamDisconnectCount() > disconnectsBefore503,
+                "Terminal token_revoked must call StreamBridge.disconnectUser() to stop infinite SDK reconnect loop",
+            )
+            assertTrue(
+                waitUntil { getMockFirebaseSignOutCount() > signOutsBefore503 },
+                "Terminal token_revoked must trigger authViewModel.logout()",
+            )
+        }
+    }
 }

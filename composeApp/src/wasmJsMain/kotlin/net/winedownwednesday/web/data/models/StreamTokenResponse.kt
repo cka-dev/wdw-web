@@ -15,6 +15,7 @@ data class StreamTokenResponse(
 @Serializable
 data class StreamTokenErrorResponse(
     val error: String? = null,
+    val code: String? = null,
     val message: String? = null,
     val missing: List<String>? = null
 )

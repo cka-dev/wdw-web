@@ -475,7 +475,9 @@ fun AppNavigation(
             clearPerUserCaches()
             scope.launch {
                 try {
-                    vmTracker.messaging?.disconnectAndAwait()
+                    kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        vmTracker.messaging?.disconnectAndAwait()
+                    }
                     authViewModel.logout()
                 } finally {
                     isLoggingOut = false

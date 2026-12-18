@@ -200,17 +200,22 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         val composeJsFile = dir.resolve("composeApp.js")
         if (!indexFile.exists()) return@doLast
 
-        // 1. Compute deterministic 8-char content hash across boot JS/CSS assets
+        // 1. Compute deterministic 8-char content hash across boot JS/CSS + vendor assets
         // so same-version redeploys bust CDN immutable caches and rotate SW STATIC_CACHE.
         val digest = MessageDigest.getInstance("SHA-256")
-        val hashedAssetFiles = dir.listFiles { f ->
+        val rootAssetFiles = dir.listFiles { f ->
             f.isFile && (
                 f.name == "composeApp.js" ||
                     f.name.endsWith("-bridge.js")
                 )
         }?.sortedBy { it.name }.orEmpty()
+        val vendorAssetFiles = dir.resolve("vendor").takeIf { it.isDirectory }
+            ?.listFiles { f -> f.isFile && (f.name.endsWith(".js") || f.name.endsWith(".mjs")) }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        val hashedAssetFiles = rootAssetFiles + vendorAssetFiles
         for (asset in hashedAssetFiles) {
-            digest.update(asset.name.toByteArray(Charsets.UTF_8))
+            digest.update(asset.relativeTo(dir).path.toByteArray(Charsets.UTF_8))
             digest.update(asset.readBytes())
         }
         val buildHash = if (hashedAssetFiles.isNotEmpty()) {

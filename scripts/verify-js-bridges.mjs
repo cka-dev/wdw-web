@@ -505,14 +505,43 @@ function createBridgeSandbox(overrides = {}) {
     console.log('[OK] Safari SecurityError silent degradation & transient-failure retry signal verified.');
 }
 
-// ── 11. Self-hosted vendor bundle integrity, zero external imports & zero jsDelivr refs ──
+// ── 11. Self-hosted vendor bundle integrity, exports, lockfile, zero external imports & zero CDN refs ──
 {
     const vendorDir = path.join(resourcesDir, 'vendor');
-    const manifestPath = path.join(vendorDir, 'vendor-manifest.json');
-    assert.ok(fs.existsSync(manifestPath), 'vendor/vendor-manifest.json missing');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const manifestPath = path.join(__dirname, 'vendor-manifest.json');
+    const lockfilePath = path.join(__dirname, 'vendor-build', 'package-lock.json');
+    assert.ok(fs.existsSync(manifestPath), 'scripts/vendor-manifest.json missing');
+    assert.equal(
+        fs.existsSync(path.join(vendorDir, 'vendor-manifest.json')),
+        false,
+        'vendor-manifest.json must live under scripts/ (never inside public resources/vendor/)',
+    );
+    assert.ok(fs.existsSync(lockfilePath), 'scripts/vendor-build/package-lock.json missing');
 
-    for (const [filename, meta] of Object.entries(manifest.files || {})) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const actualLockSha = crypto.createHash('sha256').update(fs.readFileSync(lockfilePath)).digest('hex');
+    assert.equal(
+        manifest.lockfileSha256,
+        actualLockSha,
+        'vendor-manifest.json lockfileSha256 mismatch with scripts/vendor-build/package-lock.json',
+    );
+
+    const manifestEntries = Object.entries(manifest.files || {});
+    assert.equal(manifestEntries.length, 2, 'Expected exactly 2 self-hosted vendor bundles in manifest');
+    const diskFiles = fs.readdirSync(vendorDir).sort();
+    assert.deepEqual(
+        diskFiles,
+        manifestEntries.map(([name]) => name).sort(),
+        'resources/vendor/ directory must match scripts/vendor-manifest.json exactly (no orphaned files)',
+    );
+
+    let streamVendorFile = null;
+    let qrVendorFile = null;
+
+    for (const [filename, meta] of manifestEntries) {
+        if (meta.package === 'stream-chat') streamVendorFile = filename;
+        if (meta.package === 'qr-code-styling') qrVendorFile = filename;
+
         const fullPath = path.join(vendorDir, filename);
         assert.ok(fs.existsSync(fullPath), `Vendor bundle missing: ${filename}`);
         const buf = fs.readFileSync(fullPath);
@@ -521,42 +550,158 @@ function createBridgeSandbox(overrides = {}) {
         assert.equal(actualSha, meta.sha256, `SHA-256 mismatch for ${filename}`);
 
         const text = buf.toString('utf8');
+        assert.equal(
+            /\/\/[#@]\s*sourceMappingURL=/.test(text),
+            false,
+            `${filename} must not contain dangling sourceMappingURL directives`,
+        );
+        assert.equal(
+            /\beval\s*\(|\bnew\s+Function\b/.test(text),
+            false,
+            `${filename} must not invoke eval() or new Function() under enforcing CSP`,
+        );
+
         if (filename.endsWith('.mjs')) {
             assert.equal(
-                /from\s*["'](?:https?:|\/npm\/)/.test(text),
+                /(?:^|[;}\n])\s*(?:import|export)\s+[^;\n]*\bfrom\s*["']/.test(text),
                 false,
-                `${filename} must be self-contained with 0 external CDN/npm imports`,
+                `${filename} must be self-contained with 0 static external/relative imports`,
             );
             assert.equal(
-                /import\s*\(\s*["']https?:/.test(text),
+                /(?:^|[;}\n])\s*import\s*["']/.test(text),
                 false,
-                `${filename} must not perform dynamic CDN imports`,
+                `${filename} must have 0 side-effect imports`,
             );
+            assert.equal(
+                /\bimport\s*\(/.test(text),
+                false,
+                `${filename} must not perform dynamic import() calls`,
+            );
+            const prevWindow = globalThis.window;
+            const prevSelf = globalThis.self;
+            globalThis.window = globalThis;
+            globalThis.self = globalThis;
+            let mod;
+            try {
+                mod = await import(new URL(`file://${fullPath}`).href);
+            } finally {
+                if (prevWindow === undefined) delete globalThis.window;
+                else globalThis.window = prevWindow;
+                if (prevSelf === undefined) delete globalThis.self;
+                else globalThis.self = prevSelf;
+            }
+            assert.equal(typeof mod.StreamChat, 'function', `${filename} must export StreamChat constructor`);
+            assert.equal(typeof mod.StreamChat.getInstance, 'function', `${filename} must expose StreamChat.getInstance`);
+            const probeClient = new mod.StreamChat('verify-key', { browser: true });
+            assert.equal(probeClient.browser, true);
+            assert.equal(probeClient.baseURL, 'https://chat.stream-io-api.com');
         } else {
-            new vm.Script(text, { filename });
+            const qrWin = { document: { createElement: () => ({}) }, navigator: { userAgent: '' } };
+            qrWin.window = qrWin;
+            qrWin.self = qrWin;
+            vm.runInNewContext(text, qrWin, { filename });
+            assert.equal(
+                typeof qrWin.QRCodeStyling,
+                'function',
+                `${filename} must register window.QRCodeStyling constructor`,
+            );
         }
     }
 
-    const indexHtml = fs.readFileSync(path.join(resourcesDir, 'index.html'), 'utf8');
-    assert.equal(indexHtml.includes('cdn.jsdelivr.net'), false, 'index.html must not reference cdn.jsdelivr.net');
-    assert.equal(streamBridgeSource.includes('cdn.jsdelivr.net'), false, 'stream-bridge.js.example must not reference cdn.jsdelivr.net');
-    assert.ok(streamBridgeSource.includes('/vendor/stream-chat-9.56.1.mjs'), 'stream-bridge.js.example must load /vendor/stream-chat-9.56.1.mjs');
-    console.log('[OK] Self-hosted vendor bundles verified (SHA-256, 0 external imports, 0 jsDelivr refs).');
+    assert.ok(streamVendorFile && qrVendorFile, 'Both stream-chat and qr-code-styling must be in manifest');
+
+    // Scan resources + Kotlin sources for banned third-party CDN hosts & exact manifest filenames
+    const bannedCdns = ['cdn.jsdelivr.net', 'unpkg.com', 'cdnjs.cloudflare.com', 'esm.sh'];
+    const walkFiles = (dir, exts) => {
+        const out = [];
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (entry.name === 'vendor') continue;
+                out.push(...walkFiles(full, exts));
+            } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+                out.push(full);
+            }
+        }
+        return out;
+    };
+    const scanTargets = [
+        ...walkFiles(resourcesDir, ['.html', '.js', '.example', '.css']),
+        ...walkFiles(path.join(repoRoot, 'composeApp', 'src', 'wasmJsMain', 'kotlin'), ['.kt']),
+    ];
+    for (const file of scanTargets) {
+        const txt = fs.readFileSync(file, 'utf8');
+        for (const cdn of bannedCdns) {
+            assert.equal(
+                txt.includes(cdn),
+                false,
+                `Banned third-party CDN "${cdn}" found in ${path.relative(repoRoot, file)}`,
+            );
+        }
+    }
+
+    const qrDialogSource = fs.readFileSync(
+        path.join(
+            repoRoot,
+            'composeApp',
+            'src',
+            'wasmJsMain',
+            'kotlin',
+            'net',
+            'winedownwednesday',
+            'web',
+            'composables',
+            'QrCodeDialog.kt',
+        ),
+        'utf8',
+    );
+    assert.ok(
+        streamBridgeSource.includes(`/vendor/${streamVendorFile}`),
+        `stream-bridge.js.example must load /vendor/${streamVendorFile}`,
+    );
+    assert.ok(
+        qrDialogSource.includes(`/vendor/${qrVendorFile}`),
+        `QrCodeDialog.kt must load /vendor/${qrVendorFile}`,
+    );
+    console.log('[OK] Self-hosted vendor bundles, lockfile, exports & zero-CDN scans verified.');
 }
 
-// ── 12. StreamBridge tokenProvider runtime contract (initial reuse, coalescing, disconnect guard) ──
+// ── 12. StreamBridge tokenProvider, fresh-instance isolation, burst reuse & disconnect-abort contract ──
 {
     let capturedTokenOrProvider = null;
+    let constructedClients = [];
     let connectClientCalls = 0;
     let disconnectClientCalls = 0;
     let forceInitialRefresh = false;
+    let nextConnectReject = null;
+    let pendingConnectDeferred = null;
 
-    const fakeClient = {
-        userID: null,
-        connectUser: async (user, tokenOrProvider) => {
+    class FakeStreamChat {
+        static getInstance() {
+            throw new Error('StreamBridge must construct new StreamChat(apiKey), not singleton getInstance()');
+        }
+        constructor(apiKey) {
+            this.apiKey = apiKey;
+            this.userID = null;
+            this.wsConnection = { isHealthy: true };
+            this.activeChannels = {};
+            this.disconnected = false;
+            constructedClients.push(this);
+        }
+        async connectUser(user, tokenOrProvider) {
             connectClientCalls += 1;
-            fakeClient.userID = user.id;
+            this.userID = user.id;
             capturedTokenOrProvider = tokenOrProvider;
+            if (pendingConnectDeferred) {
+                const d = pendingConnectDeferred;
+                pendingConnectDeferred = null;
+                await d.promise;
+            }
+            if (nextConnectReject) {
+                const err = nextConnectReject;
+                nextConnectReject = null;
+                throw err;
+            }
             if (typeof tokenOrProvider === 'function') {
                 const tok = await tokenOrProvider();
                 assert.ok(tok, 'Initial tokenProvider invocation must yield a token');
@@ -565,20 +710,19 @@ function createBridgeSandbox(overrides = {}) {
                     assert.ok(refreshed, 'Immediate refresh invocation must yield a token');
                 }
             }
-        },
-        disconnectUser: async () => {
+        }
+        async disconnectUser() {
+            this.disconnected = true;
             disconnectClientCalls += 1;
-            fakeClient.userID = null;
-        },
-        on: () => ({ unsubscribe: () => {} }),
-        activeChannels: {},
-    };
+            this.userID = null;
+        }
+        on() {
+            return { unsubscribe: () => {} };
+        }
+    }
 
-    const windowObj = {
-        StreamChat: {
-            getInstance: () => fakeClient,
-        },
-    };
+    const windowObj = { StreamChat: FakeStreamChat };
+    let nowMs = 1_700_000_000_000;
     const sandbox = {
         window: windowObj,
         Set,
@@ -588,23 +732,25 @@ function createBridgeSandbox(overrides = {}) {
         Array,
         String,
         Boolean,
+        Date: { now: () => nowMs },
+        setTimeout,
+        clearTimeout,
         console: { log: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
     };
     vm.runInNewContext(streamBridgeSource, sandbox, { filename: 'stream-bridge.js.example' });
     const sBridge = windowObj.wdwStreamBridge;
 
-    // 12a. Initial connect uses userToken without calling Kotlin tokenProvider;
-    //      concurrent refresh calls coalesce into a single provider call.
+    // 12a. Fresh client per connect, initial token reuse, coalescing & 10s burst reuse
     let providerCalls = 0;
     const refreshDeferred = makeDeferred();
     await sBridge.connectUser('api-key', 'tok-initial', 'user-1', () => {
         providerCalls += 1;
         return refreshDeferred.promise;
     });
+    assert.equal(constructedClients.length, 1, 'Expected fresh new StreamChat(apiKey) instance');
     assert.equal(connectClientCalls, 1);
     assert.equal(providerCalls, 0, 'Initial connect must reuse initial userToken without extra HTTP refresh');
     assert.equal(sBridge._connectedToken, 'tok-initial');
-    assert.equal(typeof capturedTokenOrProvider, 'function');
 
     const pRefresh1 = capturedTokenOrProvider();
     const pRefresh2 = capturedTokenOrProvider();
@@ -616,17 +762,104 @@ function createBridgeSandbox(overrides = {}) {
     assert.equal(t2, 'tok-refreshed-2');
     assert.equal(sBridge._connectedToken, 'tok-refreshed-2');
 
+    // Staggered retry 3s later must reuse just-refreshed token without hammering backend
+    nowMs += 3_000;
+    const burstReused = await capturedTokenOrProvider();
+    assert.equal(burstReused, 'tok-refreshed-2');
+    assert.equal(providerCalls, 1, 'Staggered retry within 10s must reuse fresh token');
+
+    // Repeat connectUser on healthy provider-managed socket is a no-op
+    await sBridge.connectUser('api-key', 'tok-stale-replay', 'user-1', async () => 'unused');
+    assert.equal(connectClientCalls, 1, 'Healthy tokenProvider socket must not be torn down on replay');
+    assert.equal(sBridge._connectedToken, 'tok-refreshed-2');
+
     // 12b. Stale refresh after disconnectUser MUST reject cleanly
     const staleProvider = capturedTokenOrProvider;
     await sBridge.disconnectUser();
     assert.equal(disconnectClientCalls, 1);
     await assert.rejects(() => staleProvider(), /Session closed/);
 
-    // 12c. Refresh occurring mid-initial-connect must NOT be overwritten back to userToken
+    // 12c. Failed connectUser MUST bump _connectGeneration & reject orphaned tokenProvider
+    nextConnectReject = new Error('WS handshake failed');
+    await assert.rejects(
+        () => sBridge.connectUser('api-key', 'tok-fail', 'user-fail', async () => 'tok-orphan'),
+        /WS handshake failed/,
+    );
+    assert.equal(sBridge.initialized, false);
+    assert.equal(sBridge.client, null);
+    await assert.rejects(() => capturedTokenOrProvider(), /Session closed/);
+
+    // 12d. disconnectUser immediately aborts in-flight connectUser before _opQueue finishes
+    const hangDeferred = makeDeferred();
+    pendingConnectDeferred = hangDeferred;
+    const hangingConnect = sBridge.connectUser('api-key', 'tok-hang', 'user-hang', async () => 'tok-2');
+    await flushMicrotasks();
+    const connectingInstance = constructedClients[constructedClients.length - 1];
+    const disconnectPromise = sBridge.disconnectUser();
+    assert.equal(
+        connectingInstance.disconnected,
+        true,
+        'disconnectUser() must immediately abort in-flight _connectingClient before waiting on _opQueue',
+    );
+    hangDeferred.resolve();
+    const [hangRes] = await Promise.allSettled([hangingConnect, disconnectPromise]);
+    assert.equal(hangRes.status, 'rejected', 'Aborted in-flight connectUser must reject cleanly');
+    assert.equal(sBridge.client, null);
+    assert.equal(sBridge.initialized, false);
+
+    // 12e. Refresh occurring mid-initial-connect must NOT be overwritten back to userToken
     forceInitialRefresh = true;
     await sBridge.connectUser('api-key', 'tok-old', 'user-2', async () => 'tok-fresh-during-init');
     assert.equal(sBridge._connectedToken, 'tok-fresh-during-init');
-    console.log('[OK] StreamBridge tokenProvider contract verified (initial reuse, coalescing, disconnect guard).');
+    assert.ok(constructedClients.length >= 4, 'Each connect must allocate an isolated StreamChat instance');
+    console.log('[OK] StreamBridge lifecycle contract verified (fresh instance, coalescing, 10s burst reuse, abort, fail guard).');
+}
+
+// ── 13. Service Worker (sw.js) /vendor/ & .mjs MIME validation contract ──
+{
+    const swSource = fs.readFileSync(path.join(resourcesDir, 'sw.js'), 'utf8');
+    const swSelf = {
+        location: { origin: 'https://winedown.app' },
+        addEventListener: () => {},
+        importScripts: () => {},
+    };
+    const swSandbox = {
+        self: swSelf,
+        URL,
+        Set,
+        Promise,
+        Response: class {},
+        console: { log: () => {}, warn: () => {}, error: () => {} },
+    };
+    vm.runInNewContext(
+        swSource + '\n;self.__testExports = { isStaticAppAsset, isValidStaticResponse };',
+        swSandbox,
+        { filename: 'sw.js' },
+    );
+    const { isStaticAppAsset, isValidStaticResponse } = swSelf.__testExports;
+    const mkResp = (status, ct, redirected = false) => ({
+        status,
+        redirected,
+        type: 'basic',
+        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? ct : null) },
+    });
+
+    assert.equal(isStaticAppAsset(new URL('https://winedown.app/vendor/stream-chat-9.56.1.mjs')), true);
+    assert.equal(isStaticAppAsset(new URL('https://winedown.app/vendor/qr-code-styling-1.9.2.min.js')), true);
+    assert.equal(
+        isStaticAppAsset(new URL('https://winedown.app/vendor/vendor-manifest.json')),
+        false,
+        'sw.js must not cache non-JS/MJS files under /vendor/',
+    );
+    assert.equal(isStaticAppAsset(new URL('https://winedown.app/chunk.mjs?v=1.21.1')), true);
+
+    const mjsUrl = new URL('https://winedown.app/vendor/stream-chat-9.56.1.mjs');
+    assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'text/javascript; charset=utf-8')), true);
+    assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'application/javascript')), true);
+    assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'text/html; charset=utf-8')), false);
+    assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'application/octet-stream')), false);
+    assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'text/javascript', true)), false);
+    console.log('[OK] Service Worker /vendor/ routing & .mjs MIME validation verified.');
 }
 
 console.log('All wdw-web JS bridge syntax and contract checks passed.');

@@ -1,0 +1,9 @@
+{
+  "name": "wdw-vendor-build",
+  "private": true,
+  "dependencies": {
+    "esbuild": "0.25.5",
+    "qr-code-styling": "1.9.2",
+    "stream-chat": "9.56.1"
+  }
+}

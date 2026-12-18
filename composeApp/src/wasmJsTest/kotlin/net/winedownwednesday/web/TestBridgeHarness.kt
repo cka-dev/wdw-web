@@ -151,15 +151,23 @@ import kotlin.js.Promise
     };
 
     window.wdwStreamBridge = {
+        initialized: false,
+        client: null,
         connectUser: async (apiKey, userToken, userId, tokenProvider) => {
             state.lastStreamTokenProvider = typeof tokenProvider === 'function' ? tokenProvider : null;
             if (state.streamConnectRejectMsg) {
+                window.wdwStreamBridge.initialized = false;
+                window.wdwStreamBridge.client = null;
                 throw new Error(state.streamConnectRejectMsg);
             }
+            window.wdwStreamBridge.initialized = true;
+            window.wdwStreamBridge.client = { userID: userId };
             return true;
         },
         disconnectUser: async () => {
             state.streamDisconnectCount += 1;
+            window.wdwStreamBridge.initialized = false;
+            window.wdwStreamBridge.client = null;
             return true;
         },
         stopTyping: async () => true,
@@ -320,6 +328,8 @@ internal external fun installTestBridgeHarness()
             st.deferredWebAuthnBridge = null;
         }
         st.streamConnectRejectMsg = null;
+        st.lastStreamTokenProvider = null;
+        st.forceRefreshIdTokenCalls = 0;
         st.streamChannels = [];
         st.streamMessages = [];
         st.streamThreadReplies = [];
@@ -788,6 +798,9 @@ internal external fun getMockWebAuthnBridgeLoadAttempts(): Int
 
 @JsFun("() => { if (window.__wdwTestState) { window.__wdwTestState.lastRegistrationPubKeyCredParamsJson = ''; window.__wdwTestState.signalAcceptedCalls = []; } }")
 internal external fun clearMockWebAuthnCaptures()
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.streamDisconnectCount) || 0")
+internal external fun getMockStreamDisconnectCount(): Int
 
 @JsFun("() => (window.__wdwTestState && window.__wdwTestState.forceRefreshIdTokenCalls) || 0")
 internal external fun getMockForceRefreshIdTokenCalls(): Int

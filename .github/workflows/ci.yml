@@ -98,4 +98,4 @@ jobs:
             :composeApp:compileKotlinWasmJs \
             :composeApp:compileTestKotlinWasmJs \
             :composeApp:wasmJsTest \
-            :composeApp:wasmJsBrowserProductionWebpack
+            :composeApp:wasmJsBrowserDistribution

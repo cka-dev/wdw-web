@@ -12,6 +12,11 @@ import kotlin.js.Promise
 external fun isStreamBridgeReady(): Boolean
 
 @JsFun(
+    """() => typeof window !== "undefined" && Boolean(window.wdwStreamBridge && window.wdwStreamBridge.initialized === true && window.wdwStreamBridge.client)"""
+)
+external fun isStreamBridgeConnected(): Boolean
+
+@JsFun(
     """(enabled) => {
     if (typeof window === "undefined") return;
     window.__wdwMentionAllEnabled = Boolean(enabled);
