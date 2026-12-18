@@ -12,7 +12,9 @@
 - [Tasting Notes](https://winedown.app/#blog): Articles about wine culture, pairings, and community stories.
 - [Members](https://winedown.app/#members): Community members directory.
 - [Contact Us](https://winedown.app/#contact): Reach the Wine Down Wednesday team.
-- [Privacy Policy](https://www.freeprivacypolicy.com/live/6a72afcb-3f5c-4093-aee9-98a35c3b637c): Privacy practices and data handling.
+- [Privacy Policy](https://winedown.app/privacy): First-party privacy practices and data handling across Web, Android, and iOS.
+- [Terms of Use & Community Guidelines](https://winedown.app/terms): Adult eligibility, community conduct standards, and moderation policies.
+- [Account & Data Deletion](https://winedown.app/delete-account): Instant in-app, web, and email account deletion instructions and data breakdown.
 
 ## Mobile Apps
 

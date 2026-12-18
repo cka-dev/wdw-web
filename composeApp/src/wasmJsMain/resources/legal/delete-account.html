@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <script>
+  (function() {
+    var h = location.hostname;
+    var isPreview = /^wdw-app-52a3c--[a-z0-9-]+\.web\.app$/i.test(h);
+    if (h !== "winedown.app" && h !== "localhost" && h !== "127.0.0.1" && !isPreview) {
+      location.replace("https://winedown.app" + location.pathname + location.search + location.hash);
+      return;
+    }
+    try {
+      var m = document.querySelector('meta[name="color-scheme"]');
+      var saved = localStorage.getItem('wdw_legal_color_scheme');
+      if (saved === 'light' || saved === 'dark') {
+        m.content = saved;
+      } else {
+        var appDark = localStorage.getItem('wdw_dark_mode');
+        if (appDark === 'false') m.content = 'light';
+        else if (appDark === 'true') m.content = 'dark';
+      }
+    } catch (_) {}
+  })();
+  </script>
+
+  <title>Account &amp; Data Deletion — Wine Down Wednesday</title>
+  <meta name="description" content="How to permanently delete your Wine Down Wednesday account and associated personal data across Android (net.winedownwednesday.android), iOS (net.wdw.ios), and Web.">
+  <meta name="author" content="Wine Down Wednesday - Atlanta Inc.">
+  <meta name="theme-color" content="#FF7F33">
+  <link rel="canonical" href="https://winedown.app/delete-account">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wine Down Wednesday">
+  <meta property="og:title" content="Account &amp; Data Deletion — Wine Down Wednesday">
+  <meta property="og:description" content="Permanently delete your Wine Down Wednesday account immediately in-app, on the web, or by email request.">
+  <meta property="og:url" content="https://winedown.app/delete-account">
+  <meta property="og:image" content="https://winedown.app/og-image.png">
+
+  <link rel="icon" type="image/webp" href="/wdw_splash_logo.webp">
+  <link rel="apple-touch-icon" href="/wdw_new_logo.png">
+  <link rel="preload" as="font" type="font/woff2" href="/composeResources/wdw_web.composeapp.generated.resources/font/CormorantGaramond_Bold.woff2" crossorigin>
+  <link rel="stylesheet" href="/legal/legal.css?v=__APP_VERSION__">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand-link" href="/">
+        <span class="brand-crest">
+          <img src="/wdw_splash_logo.webp" alt="" width="26" height="26" decoding="async">
+        </span>
+        <span class="brand-name">Wine Down Wednesday</span>
+      </a>
+      <div class="header-controls">
+        <nav class="legal-nav" aria-label="Legal documents">
+          <ul>
+            <li><a href="/privacy">Privacy Policy</a></li>
+            <li><a href="/terms">Terms of Use</a></li>
+            <li><a href="/delete-account" aria-current="page">Delete Account</a></li>
+          </ul>
+        </nav>
+        <button id="wdw-theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme">
+          <span class="icon-sun" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          </span>
+          <span class="icon-moon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          </span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="page-main">
+    <div class="hero">
+      <p class="eyebrow">Wine Down Wednesday &middot; Data Safety</p>
+      <h1 id="page-title" tabindex="-1">Account &amp; Data Deletion</h1>
+      <p class="hero-lead">
+        You can permanently delete your <strong>Wine Down Wednesday</strong> account and associated personal data at any time&mdash;either instantly inside the mobile or web app, or by emailing our support team if you no longer have the app installed.
+      </p>
+      <ul class="meta-strip">
+        <li><strong>App Name:</strong> Wine Down Wednesday</li>
+        <li><strong>Platforms:</strong> Android (<code>net.winedownwednesday.android</code>), iOS (<code>net.wdw.ios</code>) &amp; Web</li>
+        <li><strong>Last Updated:</strong> December 18, 2026</li>
+      </ul>
+    </div>
+
+    <section id="how-to-delete" class="legal-section">
+      <h2>1. How to Delete Your Wine Down Wednesday Account</h2>
+      <p>Choose whichever option is most convenient for you:</p>
+
+      <div class="option-grid">
+        <article class="option-card recommended">
+          <span class="option-label">Option 1 &middot; Recommended (Instant)</span>
+          <h3>Instant In-App or Web Deletion</h3>
+          <p>Delete your account immediately without waiting for manual processing:</p>
+          <ol class="step-list">
+            <li>Open the <strong>Wine Down Wednesday</strong> app on Android or iOS, or sign in on the web at <a href="/#settings">winedown.app/#settings</a>.</li>
+            <li>Go to <strong>Settings &rarr; Danger Zone &rarr; Delete Account</strong> (on Web: <strong>Delete My Account</strong>).</li>
+            <li>Type <code>DELETE MY ACCOUNT</code> and confirm deletion to permanently delete your account and sign out immediately.</li>
+          </ol>
+          <div class="actions-row">
+            <a class="btn btn-primary" href="/#settings">Open Web Settings</a>
+          </div>
+        </article>
+
+        <article class="option-card">
+          <span class="option-label">Option 2 &middot; Without the App</span>
+          <h3>Request Deletion by Email</h3>
+          <p>If you have uninstalled the app or cannot sign in, email our support team to have your account permanently deleted:</p>
+          <ol class="step-list">
+            <li>Send an email to <a href="mailto:info@winedownwednesday.net?subject=Wine%20Down%20Wednesday%20Account%20Deletion%20Request">info@winedownwednesday.net</a> with the subject <strong>&ldquo;Wine Down Wednesday Account Deletion Request&rdquo;</strong>.</li>
+            <li>Send the request <strong>from the email address registered to your account</strong> so we can verify your identity and prevent unauthorized deletion.</li>
+            <li>We confirm receipt and complete permanent deletion within <strong>7&ndash;30 days</strong>.</li>
+          </ol>
+          <div class="actions-row">
+            <a class="btn btn-burgundy" href="mailto:info@winedownwednesday.net?subject=Wine%20Down%20Wednesday%20Account%20Deletion%20Request&amp;body=Hello%20Wine%20Down%20Wednesday%20Team%2C%0A%0APlease%20permanently%20delete%20my%20Wine%20Down%20Wednesday%20account%20and%20associated%20personal%20data%20registered%20under%20this%20email%20address.%0A%0AThank%20you.">Email Deletion Request</a>
+            <button id="wdw-copy-email" class="btn btn-secondary" type="button" data-email="info@winedownwednesday.net">Copy Email Address</button>
+          </div>
+          <p id="wdw-copy-status" class="copy-status" aria-live="polite"></p>
+        </article>
+      </div>
+
+      <div class="callout callout-danger">
+        <p class="callout-title">Account Deletion Is Permanent</p>
+        <p>
+          Once confirmed, account deletion cannot be undone. Your passkeys, profile, RSVPs, reviews, and Bubbly Chat account are permanently removed, and you will be signed out across devices.
+        </p>
+      </div>
+    </section>
+
+    <section id="data-breakdown" class="legal-section">
+      <h2>2. What Data Is Deleted vs. Retained</h2>
+      <p>
+        The table below outlines every category of data associated with a Wine Down Wednesday account and how it is handled upon deletion:
+      </p>
+
+      <div class="table-scroll">
+        <table class="data-table">
+          <caption>Wine Down Wednesday account deletion data handling</caption>
+          <thead>
+            <tr>
+              <th scope="col">Data Category</th>
+              <th scope="col">Action &amp; Timeline</th>
+              <th scope="col">Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Authentication &amp; Passkeys</th>
+              <td><span class="status-pill status-deleted">Permanently Deleted</span></td>
+              <td>Firebase Authentication credentials, active sessions, and all registered Passkey (WebAuthn) credentials are permanently deleted immediately (or upon verification of an email request).</td>
+            </tr>
+            <tr>
+              <th scope="row">Member Profile &amp; Photo</th>
+              <td><span class="status-pill status-deleted">Permanently Deleted</span></td>
+              <td>Your member profile document (name, email, phone number, bio, wine interests, birthday, notification preferences), uploaded profile photo in Cloud Storage, and linked directory reference are permanently removed.</td>
+            </tr>
+            <tr>
+              <th scope="row">Push Notification Tokens</th>
+              <td><span class="status-pill status-deleted">Permanently Deleted</span></td>
+              <td>All FCM (Android/Web) and APNs (iOS) push tokens and registered device compatibility metadata tied to your account are deleted.</td>
+            </tr>
+            <tr>
+              <th scope="row">Event RSVPs &amp; Wine Reviews</th>
+              <td><span class="status-pill status-deleted">Permanently Deleted</span></td>
+              <td>Your personal event RSVPs and walk-in records, wine reviews and star ratings (with affected cellar aggregates recomputed), and personalized Vino recommendation caches are permanently deleted.</td>
+            </tr>
+            <tr>
+              <th scope="row">Bubbly Chat Account &amp; Messages</th>
+              <td><span class="status-pill status-deleted">Permanently Deleted</span></td>
+              <td>Your Stream Chat user account, chat device registrations, messages (including voice notes and attachments), and direct conversations are hard-deleted.</td>
+            </tr>
+            <tr>
+              <th scope="row">On-Device Offline Caches</th>
+              <td><span class="status-pill status-deleted">Wiped Locally</span></td>
+              <td>Offline caches and protected session tokens in Android Keystore, iOS Keychain, and browser storage are wiped automatically on sign-out or deletion.</td>
+            </tr>
+            <tr>
+              <th scope="row">Safety, Abuse &amp; Legal Logs</th>
+              <td><span class="status-pill status-limited">Retained up to 30 Days</span></td>
+              <td>Moderation or safety abuse reports and minimal security/audit logs may be retained only as strictly required for community safety, abuse prevention, or legal compliance for a bounded period of <strong>up to 30 days</strong> (unless a longer hold is required by applicable law).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="need-help" class="legal-section">
+      <h2>3. Questions or Verification Assistance</h2>
+      <div class="contact-card">
+        <p>
+          If you need assistance deleting your account or have questions about how your data is handled, contact Wine Down Wednesday directly:
+        </p>
+        <ul class="contact-list">
+          <li><strong>Email:</strong> <a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a></li>
+          <li><strong>Organization:</strong> Wine Down Wednesday - Atlanta Inc., 1400 Veterans Memorial Hwy, Suite 134-527, Mableton, GA 30126, USA</li>
+          <li><strong>Related Pages:</strong> <a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Use &amp; Community Guidelines</a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>&copy; 2026 Wine Down Wednesday - Atlanta Inc.</p>
+      <ul class="footer-links">
+        <li><a href="/">Return to Wine Down Wednesday</a></li>
+        <li><a href="/privacy">Privacy Policy</a></li>
+        <li><a href="/terms">Terms of Use</a></li>
+        <li><a href="/delete-account">Delete Account</a></li>
+        <li><a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script defer src="/legal/legal.js?v=__APP_VERSION__"></script>
+</body>
+</html>

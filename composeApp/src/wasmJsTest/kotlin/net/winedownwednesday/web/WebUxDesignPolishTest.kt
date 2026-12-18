@@ -31,13 +31,20 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.test.runTest
 import net.winedownwednesday.web.composables.AutoScrollingEventDisplay
+import net.winedownwednesday.web.composables.CompactFooter
+import net.winedownwednesday.web.composables.DELETE_ACCOUNT_URL
 import net.winedownwednesday.web.composables.EventCard
+import net.winedownwednesday.web.composables.Footer
 import net.winedownwednesday.web.composables.HeightClass
 import net.winedownwednesday.web.composables.KeyboardShortcutController
+import net.winedownwednesday.web.composables.LegalPoliciesCard
+import net.winedownwednesday.web.composables.LoginLegalLinksFooter
 import net.winedownwednesday.web.composables.MenuEntry
 import net.winedownwednesday.web.composables.MobileBottomNavBar
+import net.winedownwednesday.web.composables.PRIVACY_POLICY_URL
 import net.winedownwednesday.web.composables.Route
 import net.winedownwednesday.web.composables.SkipToMainContentButton
+import net.winedownwednesday.web.composables.TERMS_OF_USE_URL
 import net.winedownwednesday.web.composables.TopNavBar
 import net.winedownwednesday.web.composables.WdwBurgundy
 import net.winedownwednesday.web.composables.WdwBurgundyLight
@@ -716,5 +723,80 @@ class WebUxDesignPolishTest {
             assertEquals(6, imagesByTitle.values.filterNotNull().toSet().size)
             assertNotEquals(imagesByTitle["Membership"], imagesByTitle["Events"])
         }
+    }
+
+    @Test
+    fun firstPartyLegalUrlsReplaceThirdPartyPrivacyHost() {
+        assertEquals("/privacy", PRIVACY_POLICY_URL)
+        assertEquals("/terms", TERMS_OF_USE_URL)
+        assertEquals("/delete-account", DELETE_ACCOUNT_URL)
+        assertFalse(PRIVACY_POLICY_URL.contains("freeprivacypolicy", ignoreCase = true))
+    }
+
+    @Test
+    fun desktopAndCompactFootersExposeAccessibleFirstPartyLegalLinks() = runComposeUiTest {
+        setContent {
+            WdwTheme(isDark = true) {
+                Box(modifier = Modifier.width(1200.dp)) {
+                    Footer(onContactClick = {}, onShortcutsClick = {})
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithContentDescription("Open Privacy Policy").assertIsDisplayed()
+        onNodeWithContentDescription("Open Terms of Use & Community Guidelines").assertIsDisplayed()
+        onNodeWithContentDescription("Open Account & Data Deletion").assertIsDisplayed()
+    }
+
+    @Test
+    fun compactFooterExposesAccessibleLegalLinksOnNarrowMobile() = runComposeUiTest {
+        setContent {
+            WdwTheme(isDark = false) {
+                Box(modifier = Modifier.width(360.dp)) {
+                    CompactFooter(onContactClick = {})
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithContentDescription("Open Privacy Policy").assertIsDisplayed()
+        onNodeWithContentDescription("Open Terms of Use & Community Guidelines").assertIsDisplayed()
+        onNodeWithContentDescription("Open Account & Data Deletion").assertIsDisplayed()
+    }
+
+    @Test
+    fun loginLegalFooterTriggersAllThreeFirstPartyRoutes() = runComposeUiTest {
+        val opened = mutableListOf<String>()
+
+        setContent {
+            WdwTheme(isDark = true) {
+                Box(modifier = Modifier.width(440.dp)) {
+                    LoginLegalLinksFooter(onOpenUrl = { opened.add(it) })
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithContentDescription("Open Privacy Policy").assertIsDisplayed().performClick()
+        onNodeWithContentDescription("Open Terms of Use").assertIsDisplayed().performClick()
+        onNodeWithContentDescription("Open Account & Data Deletion").assertIsDisplayed().performClick()
+        assertEquals(listOf("/privacy", "/terms", "/delete-account"), opened)
+    }
+
+    @Test
+    fun settingsLegalPoliciesCardTriggersAllThreeFirstPartyRoutes() = runComposeUiTest {
+        val opened = mutableListOf<String>()
+
+        setContent {
+            WdwTheme(isDark = false) {
+                Box(modifier = Modifier.width(440.dp)) {
+                    LegalPoliciesCard(onOpenUrl = { opened.add(it) })
+                }
+            }
+        }
+        waitForIdle()
+        onNodeWithText("Legal & Policies").assertIsDisplayed()
+        onNodeWithContentDescription("Open Privacy Policy").assertIsDisplayed().performClick()
+        onNodeWithContentDescription("Open Terms of Use & Community Guidelines").assertIsDisplayed().performClick()
+        onNodeWithContentDescription("Open Account & Data Deletion").assertIsDisplayed().performClick()
+        assertEquals(listOf("/privacy", "/terms", "/delete-account"), opened)
     }
 }

@@ -28,6 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -49,8 +52,13 @@ private const val YOUTUBE_URL      = "https://www.youtube.com/@uncorked.conversa
 private const val PLAY_STORE_URL   =
     "https://play.google.com/store/apps/details?id=net.winedownwednesday.android"
 private const val APP_STORE_URL    = "https://apps.apple.com/us/app/wine-down-wednesday/id6760641629"
-internal const val PRIVACY_POLICY_URL =
-    "https://www.freeprivacypolicy.com/live/6a72afcb-3f5c-4093-aee9-98a35c3b637c"
+internal const val PRIVACY_POLICY_URL = "/privacy"
+internal const val TERMS_OF_USE_URL   = "/terms"
+internal const val DELETE_ACCOUNT_URL = "/delete-account"
+
+internal fun openLegalUrl(url: String) {
+    window.open(url, "_blank", "noopener")
+}
 
 @Immutable
 private data class WdwStickyFooterArrangement(
@@ -228,35 +236,51 @@ fun Footer(
                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.76f),
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Privacy Policy",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
-                        modifier = Modifier.clickable { window.open(PRIVACY_POLICY_URL) }
+                    FooterLegalLink(
+                        label = "Privacy Policy",
+                        description = "Open Privacy Policy",
+                        onClick = { openLegalUrl(PRIVACY_POLICY_URL) },
                     )
-                    if (onShortcutsClick != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable { onShortcutsClick() },
-                        ) {
-                            Icon(
-                                imageVector = WdwIcons.Keyboard,
-                                contentDescription = "Keyboard shortcuts",
-                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = "Shortcuts (?)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
-                            )
-                        }
+                    FooterLegalDot()
+                    FooterLegalLink(
+                        label = "Terms",
+                        description = "Open Terms of Use & Community Guidelines",
+                        onClick = { openLegalUrl(TERMS_OF_USE_URL) },
+                    )
+                    FooterLegalDot()
+                    FooterLegalLink(
+                        label = "Delete Account",
+                        description = "Open Account & Data Deletion",
+                        onClick = { openLegalUrl(DELETE_ACCOUNT_URL) },
+                    )
+                }
+                if (onShortcutsClick != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .semantics { contentDescription = "Keyboard shortcuts" }
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Open keyboard shortcuts",
+                                onClick = { onShortcutsClick() },
+                            ),
+                    ) {
+                        Icon(
+                            imageVector = WdwIcons.Keyboard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "Shortcuts (?)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
+                        )
                     }
                 }
             }
@@ -266,6 +290,36 @@ fun Footer(
 
 
 // ── Internal helpers ──────────────────────────────────────
+
+@Composable
+private fun FooterLegalLink(
+    label: String,
+    description: String,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f),
+        modifier = Modifier
+            .semantics { contentDescription = description }
+            .clickable(
+                role = Role.Button,
+                onClickLabel = description,
+                onClick = onClick,
+            ),
+    )
+}
+
+@Composable
+private fun FooterLegalDot() {
+    Text(
+        text = "·",
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.55f),
+    )
+}
 
 @Composable
 private fun FooterLabel(text: String) {
@@ -361,24 +415,39 @@ fun CompactFooter(
                 )
             }
 
-            // Privacy Policy & version
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Privacy",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
-                    modifier = Modifier.clickable { window.open(PRIVACY_POLICY_URL) }
-                )
-                Text(
-                    text = "v${BuildConfig.VERSION}",
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.62f),
-                )
-            }
+            // Version
+            Text(
+                text = "v${BuildConfig.VERSION}",
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.68f),
+            )
+        }
+
+        // Subtle first-party legal links row (clean on 360px phones)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FooterLegalLink(
+                label = "Privacy Policy",
+                description = "Open Privacy Policy",
+                onClick = { openLegalUrl(PRIVACY_POLICY_URL) },
+            )
+            FooterLegalDot()
+            FooterLegalLink(
+                label = "Terms",
+                description = "Open Terms of Use & Community Guidelines",
+                onClick = { openLegalUrl(TERMS_OF_USE_URL) },
+            )
+            FooterLegalDot()
+            FooterLegalLink(
+                label = "Delete Account",
+                description = "Open Account & Data Deletion",
+                onClick = { openLegalUrl(DELETE_ACCOUNT_URL) },
+            )
         }
     }
 }

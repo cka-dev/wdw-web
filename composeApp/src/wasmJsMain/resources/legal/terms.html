@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <script>
+  (function() {
+    var h = location.hostname;
+    var isPreview = /^wdw-app-52a3c--[a-z0-9-]+\.web\.app$/i.test(h);
+    if (h !== "winedown.app" && h !== "localhost" && h !== "127.0.0.1" && !isPreview) {
+      location.replace("https://winedown.app" + location.pathname + location.search + location.hash);
+      return;
+    }
+    try {
+      var m = document.querySelector('meta[name="color-scheme"]');
+      var saved = localStorage.getItem('wdw_legal_color_scheme');
+      if (saved === 'light' || saved === 'dark') {
+        m.content = saved;
+      } else {
+        var appDark = localStorage.getItem('wdw_dark_mode');
+        if (appDark === 'false') m.content = 'light';
+        else if (appDark === 'true') m.content = 'dark';
+      }
+    } catch (_) {}
+  })();
+  </script>
+
+  <title>Terms of Use &amp; Community Guidelines — Wine Down Wednesday</title>
+  <meta name="description" content="Terms of Use and Community Guidelines for Wine Down Wednesday across Web, Android, and iOS, including our zero-tolerance policy for objectionable content and abusive conduct.">
+  <meta name="author" content="Wine Down Wednesday - Atlanta Inc.">
+  <meta name="theme-color" content="#FF7F33">
+  <link rel="canonical" href="https://winedown.app/terms">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wine Down Wednesday">
+  <meta property="og:title" content="Terms of Use &amp; Community Guidelines — Wine Down Wednesday">
+  <meta property="og:description" content="Adult eligibility, community conduct standards, moderation and reporting tools, and disclaimers for Wine Down Wednesday.">
+  <meta property="og:url" content="https://winedown.app/terms">
+  <meta property="og:image" content="https://winedown.app/og-image.png">
+
+  <link rel="icon" type="image/webp" href="/wdw_splash_logo.webp">
+  <link rel="apple-touch-icon" href="/wdw_new_logo.png">
+  <link rel="preload" as="font" type="font/woff2" href="/composeResources/wdw_web.composeapp.generated.resources/font/CormorantGaramond_Bold.woff2" crossorigin>
+  <link rel="stylesheet" href="/legal/legal.css?v=__APP_VERSION__">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand-link" href="/">
+        <span class="brand-crest">
+          <img src="/wdw_splash_logo.webp" alt="" width="26" height="26" decoding="async">
+        </span>
+        <span class="brand-name">Wine Down Wednesday</span>
+      </a>
+      <div class="header-controls">
+        <nav class="legal-nav" aria-label="Legal documents">
+          <ul>
+            <li><a href="/privacy">Privacy Policy</a></li>
+            <li><a href="/terms" aria-current="page">Terms of Use</a></li>
+            <li><a href="/delete-account">Delete Account</a></li>
+          </ul>
+        </nav>
+        <button id="wdw-theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme">
+          <span class="icon-sun" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          </span>
+          <span class="icon-moon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          </span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="page-main">
+    <div class="hero">
+      <p class="eyebrow">Community Standards &amp; Legal</p>
+      <h1 id="page-title" tabindex="-1">Terms of Use &amp; Community Guidelines</h1>
+      <p class="hero-lead">
+        Welcome to Wine Down Wednesday. By accessing or using our Web, Android, or iOS applications, you agree to these Terms of Use and our Community Guidelines, which exist to keep our wine community welcoming, respectful, and safe for every member.
+      </p>
+      <ul class="meta-strip">
+        <li><strong>Effective Date:</strong> December 18, 2026</li>
+        <li><strong>Last Updated:</strong> December 18, 2026</li>
+        <li><strong>Applies To:</strong> Web, Android &amp; iOS</li>
+      </ul>
+    </div>
+
+    <nav class="toc-card" aria-label="On this page">
+      <p class="toc-title">On This Page</p>
+      <ol class="toc-list">
+        <li><a href="#eligibility">Adult Eligibility &amp; Responsible Enjoyment</a></li>
+        <li><a href="#community-guidelines">Zero-Tolerance Policy &amp; Community Guidelines</a></li>
+        <li><a href="#moderation">Moderation, Blocking, Reporting &amp; Enforcement</a></li>
+        <li><a href="#accounts-and-content">Accounts, Security &amp; User Content</a></li>
+        <li><a href="#disclaimers">AI, Events &amp; Service Disclaimers</a></li>
+        <li><a href="#termination-and-changes">Account Removal &amp; Changes to Terms</a></li>
+        <li><a href="#contact">Contact Us</a></li>
+      </ol>
+    </nav>
+
+    <section id="eligibility" class="legal-section">
+      <h2>1. Adult Eligibility &amp; Responsible Enjoyment</h2>
+      <p>
+        Wine Down Wednesday is a social community for adult wine enthusiasts. To create an account or participate in gatherings, you must be at least <strong>21 years of age</strong> in the United States (or the legal drinking age where you live).
+      </p>
+      <p>
+        We encourage every member to enjoy wine responsibly, know your limits, and never drink and drive. Wine Down Wednesday does not sell alcohol and is not a licensed retailer or distributor.
+      </p>
+    </section>
+
+    <section id="community-guidelines" class="legal-section">
+      <h2>2. Zero-Tolerance Policy &amp; Community Guidelines</h2>
+      <div class="callout callout-danger">
+        <p class="callout-title">Zero Tolerance for Objectionable Content &amp; Abusive Conduct</p>
+        <p>
+          Wine Down Wednesday enforces a strict <strong>zero-tolerance policy</strong> toward objectionable content and abusive behavior across all user-generated spaces&mdash;including <strong>Bubbly Chat</strong> (text messages, voice notes, polls, emoji reactions, photos, videos, audio clips, and file attachments) and <strong>Wine Reviews &amp; Ratings</strong>.
+        </p>
+      </div>
+      <p>You agree <strong>not</strong> to post, upload, record, share, or encourage any content or conduct that involves:</p>
+      <ul>
+        <li><strong>Harassment, Bullying, or Threats:</strong> Abusive language, intimidation, stalking, personal attacks, or unwelcome sexual advances directed at any member or guest.</li>
+        <li><strong>Hate Speech or Discrimination:</strong> Attacks, slurs, or demeaning content targeting race, ethnicity, nationality, religion, gender, sexual orientation, disability, or any protected group.</li>
+        <li><strong>Sexually Explicit, Graphic, or Illegal Content:</strong> Nudity, pornography, graphic violence, illegal activity, or promotion of dangerous or unlawful behavior.</li>
+        <li><strong>Privacy Violations &amp; Doxxing:</strong> Sharing another member&rsquo;s private information&mdash;including private home addresses for club gatherings, phone numbers, email addresses, or private messages&mdash;without their explicit permission.</li>
+        <li><strong>Spam, Scams &amp; Unauthorized Solicitation:</strong> Unsolicited commercial promotions, phishing links, pyramid schemes, automated scraping, or disruptive flooding in chat channels or wine reviews.</li>
+        <li><strong>Impersonation &amp; Misrepresentation:</strong> Pretending to be another member, club leader, or administrator.</li>
+      </ul>
+    </section>
+
+    <section id="moderation" class="legal-section">
+      <h2>3. Moderation, Blocking, Reporting &amp; Enforcement</h2>
+      <p>
+        Every member has built-in tools to keep their experience safe and help protect the wider community:
+      </p>
+      <ul>
+        <li><strong>Block &amp; Unblock Users:</strong> Block any member directly in-app to immediately hide their messages and prevent direct messaging; manage your blocked list anytime in <strong>Settings &rarr; Privacy &amp; Moderation</strong>.</li>
+        <li><strong>Report Users &amp; Flag Chat Messages:</strong> Flag any Bubbly Chat message (text, voice note, poll, photo, or file) or report a user directly from the conversation or member view.</li>
+        <li><strong>Report Wine Reviews:</strong> Report inappropriate, abusive, or spam wine reviews directly in The Cellar.</li>
+      </ul>
+      <h3>Prompt Administrative Review &amp; Enforcement</h3>
+      <p>
+        Wine Down Wednesday administrators review submitted reports promptly (typically within 24 hours). When content or conduct violates these Terms or our Community Guidelines, we reserve the right&mdash;at our sole discretion and with or without prior notice&mdash;to:
+      </p>
+      <ul>
+        <li>Immediately remove offending messages, voice notes, attachments, polls, or wine reviews;</li>
+        <li>Issue warnings or restrict access to Bubbly Chat or community features; and/or</li>
+        <li>Temporarily suspend or permanently terminate and ban offending accounts.</li>
+      </ul>
+    </section>
+
+    <section id="accounts-and-content" class="legal-section">
+      <h2>4. Accounts, Security &amp; User Content</h2>
+      <ul>
+        <li><strong>Account Responsibility:</strong> You are responsible for maintaining the security of your Passkeys, password, and signed-in devices, and for all activity conducted under your account.</li>
+        <li><strong>Your Content Ownership:</strong> You retain ownership of the wine reviews, tasting notes, photos, voice notes, and messages you share. By posting content on Wine Down Wednesday, you grant Wine Down Wednesday - Atlanta Inc. a limited, non-exclusive, revocable license to host, display, and transmit that content solely to operate and moderate the community.</li>
+        <li><strong>Respectful Technical Use:</strong> You may not attempt to bypass authentication, App Check protections, rate limits, or other security controls, or interfere with the availability of the Service.</li>
+      </ul>
+    </section>
+
+    <section id="disclaimers" class="legal-section">
+      <h2>5. AI, Events &amp; Service Disclaimers</h2>
+      <ul>
+        <li><strong>AI Assistants (<code>@Vino</code> &amp; <code>Ask WDW</code>):</strong> Suggestions, wine pairings, bottle notes, summaries, and event information generated by <code>@Vino</code> or on-device <code>Ask WDW</code> are provided for general informational and entertainment purposes only and may occasionally contain inaccuracies. Always verify allergen information, pricing, and official event details directly.</li>
+        <li><strong>Community Gatherings &amp; Events:</strong> Participation in in-person or virtual Wine Down Wednesday gatherings is voluntary and at your own discretion and responsibility. Please review venue details and enjoy alcohol responsibly.</li>
+        <li><strong>Service Availability:</strong> The Service is provided on an &ldquo;as is&rdquo; and &ldquo;as available&rdquo; basis without warranties of any kind to the fullest extent permitted by applicable law.</li>
+        <li><strong>Third-Party Services:</strong> Embedded content and external links (such as YouTube podcast playback, calendar apps, and app stores) are governed by the terms and privacy policies of those third parties.</li>
+      </ul>
+    </section>
+
+    <section id="termination-and-changes" class="legal-section">
+      <h2>6. Account Removal &amp; Changes to Terms</h2>
+      <p>
+        You may stop using the Service and permanently delete your account at any time in-app (<strong>Settings &rarr; Danger Zone &rarr; Delete Account</strong>) or by following the steps on our <a href="/delete-account">Account &amp; Data Deletion page</a>. For details on how we collect and handle your data, please review our <a href="/privacy">Privacy Policy</a>.
+      </p>
+      <p>
+        We may update these Terms from time to time. Updated Terms take effect when posted on this page with a revised &ldquo;Last Updated&rdquo; date. Continued use of the Service after updates take effect constitutes acceptance of the revised Terms. These Terms are governed by the laws of the State of Georgia, United States, without regard to conflict-of-law principles.
+      </p>
+    </section>
+
+    <section id="contact" class="legal-section">
+      <h2>7. Contact Us</h2>
+      <div class="contact-card">
+        <p>To report urgent safety concerns or ask questions about these Terms of Use &amp; Community Guidelines, reach out to us:</p>
+        <ul class="contact-list">
+          <li><strong>Email:</strong> <a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a></li>
+          <li><strong>Organization:</strong> Wine Down Wednesday - Atlanta Inc., 1400 Veterans Memorial Hwy, Suite 134-527, Mableton, GA 30126, USA</li>
+          <li><strong>Related Pages:</strong> <a href="/privacy">Privacy Policy</a> &middot; <a href="/delete-account">Account &amp; Data Deletion</a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>&copy; 2026 Wine Down Wednesday - Atlanta Inc.</p>
+      <ul class="footer-links">
+        <li><a href="/">Return to Wine Down Wednesday</a></li>
+        <li><a href="/privacy">Privacy Policy</a></li>
+        <li><a href="/terms">Terms of Use</a></li>
+        <li><a href="/delete-account">Delete Account</a></li>
+        <li><a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script defer src="/legal/legal.js?v=__APP_VERSION__"></script>
+</body>
+</html>

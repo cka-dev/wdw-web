@@ -44,6 +44,7 @@ const filesToParse = [
     'sw.js',
     'ai-bridge.js',
     'cache-bridge.js',
+    'legal/legal.js',
     ...resourceEntries.filter((name) => name.endsWith('.js.example')),
 ];
 
@@ -832,11 +833,11 @@ function createBridgeSandbox(overrides = {}) {
         console: { log: () => {}, warn: () => {}, error: () => {} },
     };
     vm.runInNewContext(
-        swSource + '\n;self.__testExports = { isStaticAppAsset, isValidStaticResponse };',
+        swSource + '\n;self.__testExports = { isStaticAppAsset, isValidStaticResponse, isBypassedNavPath };',
         swSandbox,
         { filename: 'sw.js' },
     );
-    const { isStaticAppAsset, isValidStaticResponse } = swSelf.__testExports;
+    const { isStaticAppAsset, isValidStaticResponse, isBypassedNavPath } = swSelf.__testExports;
     const mkResp = (status, ct, redirected = false) => ({
         status,
         redirected,
@@ -859,7 +860,19 @@ function createBridgeSandbox(overrides = {}) {
     assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'text/html; charset=utf-8')), false);
     assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'application/octet-stream')), false);
     assert.equal(isValidStaticResponse(mjsUrl, mkResp(200, 'text/javascript', true)), false);
-    console.log('[OK] Service Worker /vendor/ routing & .mjs MIME validation verified.');
+
+    assert.equal(isBypassedNavPath('/privacy'), true, 'sw.js must bypass /privacy navigations');
+    assert.equal(isBypassedNavPath('/privacy/'), true, 'sw.js must bypass /privacy/ navigations');
+    assert.equal(isBypassedNavPath('/delete-account'), true, 'sw.js must bypass /delete-account navigations');
+    assert.equal(isBypassedNavPath('/delete-account/'), true, 'sw.js must bypass /delete-account/ navigations');
+    assert.equal(isBypassedNavPath('/terms'), true, 'sw.js must bypass /terms navigations');
+    assert.equal(isBypassedNavPath('/terms/'), true, 'sw.js must bypass /terms/ navigations');
+    assert.equal(isBypassedNavPath('/legal/privacy.html'), true, 'sw.js must bypass /legal/* navigations');
+    assert.equal(isBypassedNavPath('/share/event/1'), true, 'sw.js must bypass /share/* navigations');
+    assert.equal(isBypassedNavPath('/'), false, 'sw.js must still handle root SPA navigations');
+    assert.equal(isStaticAppAsset(new URL('https://winedown.app/legal/legal.css?v=1.24.0')), true);
+    assert.equal(isStaticAppAsset(new URL('https://winedown.app/legal/legal.js?v=1.24.0')), true);
+    console.log('[OK] Service Worker /vendor/ routing, .mjs MIME validation, and legal navigation bypass verified.');
 }
 
 // ── 14. StreamBridge Bubbly Chat Parity contract (HTTPS, previews, polls, voice, mute, search, jump) ──

@@ -60,6 +60,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1548,11 +1550,15 @@ private fun PrivacySection(
     onRequestUnblock: (String) -> Unit
 ) {
     val errorColor = MaterialTheme.colorScheme.error
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1690,6 +1696,100 @@ private fun PrivacySection(
                     }
                 }
             }
+        }
+        }
+
+        LegalPoliciesCard()
+    }
+}
+
+@Composable
+internal fun LegalPoliciesCard(
+    onOpenUrl: (String) -> Unit = ::openLegalUrl,
+) {
+    val accent = wdwAccentColor()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                "Legal & Policies",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LegalPolicyRow(
+                icon = WdwIcons.Policy,
+                title = "Privacy Policy",
+                subtitle = "How we collect, use, and protect your data",
+                tint = accent,
+                onClick = { onOpenUrl(PRIVACY_POLICY_URL) },
+            )
+            LegalPolicyRow(
+                icon = WdwIcons.Article,
+                title = "Terms of Use & Community Guidelines",
+                subtitle = "Community conduct standards and moderation",
+                tint = accent,
+                onClick = { onOpenUrl(TERMS_OF_USE_URL) },
+            )
+            LegalPolicyRow(
+                icon = WdwIcons.DeleteForever,
+                title = "Account & Data Deletion",
+                subtitle = "How to delete your account and what data is removed",
+                tint = MaterialTheme.colorScheme.error,
+                onClick = { onOpenUrl(DELETE_ACCOUNT_URL) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LegalPolicyRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .semantics { contentDescription = "Open $title" }
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "Open $title",
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
