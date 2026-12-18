@@ -3,6 +3,7 @@ package net.winedownwednesday.web.composables.chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -184,12 +187,23 @@ fun WdwShareCardPickerModal(
             Spacer(Modifier.height(10.dp))
 
             // Search input (TextFieldState)
+            val searchFocusRequester = remember { FocusRequester() }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        try {
+                            searchFocusRequester.requestFocus()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
                 Icon(
@@ -199,30 +213,38 @@ fun WdwShareCardPickerModal(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = if (selectedTab == 0) "Search wines by name, varietal, or region..." else "Search gatherings by title, date, or venue...",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                        )
-                    }
-                    BasicTextField(
-                        state = searchState,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        textStyle = TextStyle(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 13.sp,
-                        ),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics {
-                                contentDescription = if (selectedTab == 0) "Search wines" else "Search gatherings"
-                            },
-                    )
-                }
+                BasicTextField(
+                    state = searchState,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    textStyle = TextStyle(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp,
+                    ),
+                    cursorBrush = SolidColor(accent),
+                    decorator = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = if (selectedTab == 0) "Search wines by name, varietal, or region..." else "Search gatherings by title, date, or venue...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(searchFocusRequester)
+                        .semantics {
+                            contentDescription = if (selectedTab == 0) "Search wines" else "Search gatherings"
+                        },
+                )
                 if (query.isNotEmpty()) {
                     Box(
                         contentAlignment = Alignment.Center,

@@ -34,6 +34,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -287,7 +292,13 @@ fun WdwModalDialog(
                 .padding(horizontal = 16.dp, vertical = 20.dp)
                 .widthIn(max = maxWidth)
                 .fillMaxWidth()
-                .heightIn(max = maxModalHeight),
+                .heightIn(max = maxModalHeight)
+                .onPreviewKeyEvent { ev ->
+                    if (dismissOnBackPress && ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                        onDismissRequest()
+                        true
+                    } else false
+                },
             content = content,
         )
     }

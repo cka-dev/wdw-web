@@ -3,6 +3,7 @@ package net.winedownwednesday.web.composables.chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -155,6 +156,10 @@ fun WdwQuickSwitcherModal(
                             }
                             true
                         }
+                        Key.Escape -> {
+                            onDismiss()
+                            true
+                        }
                         Key.Enter -> {
                             if (showVinoShortcut && highlightedIdx == 0) {
                                 onOpenVinoDm()
@@ -194,8 +199,18 @@ fun WdwQuickSwitcherModal(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        try {
+                            focusRequester.requestFocus()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Icon(
@@ -205,25 +220,33 @@ fun WdwQuickSwitcherModal(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Jump to channel or direct message...",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                            fontSize = 13.sp,
-                        )
-                    }
-                    BasicTextField(
-                        state = searchState,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .semantics { contentDescription = "Search channels and direct messages" },
-                    )
-                }
+                BasicTextField(
+                    state = searchState,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
+                    cursorBrush = SolidColor(accent),
+                    decorator = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Jump to channel or direct message...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester)
+                        .semantics { contentDescription = "Search channels and direct messages" },
+                )
             }
 
             Spacer(Modifier.height(10.dp))

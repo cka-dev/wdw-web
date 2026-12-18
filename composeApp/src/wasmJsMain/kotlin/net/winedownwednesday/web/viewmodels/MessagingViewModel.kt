@@ -5233,7 +5233,7 @@ class MessagingViewModel(
 
     fun openCreatePoll(inThread: Boolean = false) {
         val caps = selectedChannelCapabilities.value
-        if (caps.isNotEmpty() && "create-poll" !in caps) {
+        if (caps.isNotEmpty() && "send-poll" !in caps && "create-poll" !in caps) {
             showModerationFeedback("You don't have permission to create polls in this channel.")
             return
         }

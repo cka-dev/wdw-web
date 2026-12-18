@@ -237,6 +237,56 @@ private fun Modifier.appendVinoRewriteMenu(
 private fun extractDragDataTransfer(event: DragAndDropEvent): org.w3c.dom.DataTransfer? =
     event.transferData?.domDataTransferOrNull
 
+/**
+ * Observes stationary double-clicks in [PointerEventPass.Initial] without consuming events,
+ * so double-clicking chat message bubbles fires a quick cheers reaction even when text is
+ * wrapped in [SelectionContainer] (while preserving drag-to-select and single-click links).
+ */
+private fun Modifier.wdwObserveDoubleClick(
+    enabled: Boolean,
+    key: Any?,
+    onDoubleClick: () -> Unit,
+): Modifier = if (!enabled) this else pointerInput(key) {
+    var lastTapTimeMs = 0L
+    var lastTapPos = androidx.compose.ui.geometry.Offset.Zero
+    awaitPointerEventScope {
+        while (true) {
+            val downEvent = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+            val downPos = down.position
+            val downTime = down.uptimeMillis
+            var movedTooFar = false
+            var releasedPos = downPos
+            var releasedTime = downTime
+            while (true) {
+                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if ((change.position - downPos).getDistance() > 14f) {
+                    movedTooFar = true
+                }
+                if (!change.pressed) {
+                    releasedPos = change.position
+                    releasedTime = change.uptimeMillis
+                    break
+                }
+            }
+            if (!movedTooFar && (releasedTime - downTime) < 350L) {
+                val sinceLast = releasedTime - lastTapTimeMs
+                val distFromLast = (releasedPos - lastTapPos).getDistance()
+                if (sinceLast in 1L..380L && distFromLast <= 28f) {
+                    lastTapTimeMs = 0L
+                    onDoubleClick()
+                } else {
+                    lastTapTimeMs = releasedTime
+                    lastTapPos = releasedPos
+                }
+            } else {
+                lastTapTimeMs = 0L
+            }
+        }
+    }
+}
+
 @JsFun(
     """(dt) => {
     if (!dt) return false;
@@ -4332,13 +4382,6 @@ fun MessageBubble(
                                 if (!message.isDeleted && parsedPoll == null) {
                                     it.pointerInput(message.id, isEmojiPickerOpen, isSyncedMessage) {
                                         detectTapGestures(
-                                            onDoubleTap = {
-                                                // Double-click / double-tap to cheers (🥂) on synced non-deleted bubbles
-                                                if (isSyncedMessage) {
-                                                    hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
-                                                    currentOnReaction(WdwReactionCodec.CHEERS_KEY)
-                                                }
-                                            },
                                             onTap = {
                                                 if (isEmojiPickerOpen) {
                                                     currentOnToggleEmojiPicker()
@@ -4481,11 +4524,22 @@ fun MessageBubble(
                                         fontSize = 13.sp
                                     )
                                 } else if (message.text.isNotEmpty() && !isMediaOnlyMessage) {
-                                    SelectionContainer {
-                                        Text(
-                                            text = message.text,
-                                            color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    Box(
+                                        modifier = Modifier.wdwObserveDoubleClick(
+                                            enabled = isSyncedMessage && parsedPoll == null,
+                                            key = message.id,
+                                            onDoubleClick = {
+                                                hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                                currentOnReaction(WdwReactionCodec.CHEERS_KEY)
+                                            },
                                         )
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = message.text,
+                                                color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -5485,10 +5539,12 @@ fun MessageInput(
     val recordingInThread by parity.recordingInThreadFlow.collectAsStateWithLifecycle()
     val canCreatePolls by remember(parity.channelCapabilitiesFlow) {
         parity.channelCapabilitiesFlow
-            .map { it.isEmpty() || "create-poll" in it }
+            .map { it.isEmpty() || "send-poll" in it || "create-poll" in it }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(
-        initialValue = parity.channelCapabilitiesFlow.value.let { it.isEmpty() || "create-poll" in it }
+        initialValue = parity.channelCapabilitiesFlow.value.let {
+            it.isEmpty() || "send-poll" in it || "create-poll" in it
+        }
     )
     val isRecordingThisComposer = isRecordingVoice && recordingInThread == isThreadComposer && editingMessage == null
     var showOverflowMenu by remember(composerKey) { mutableStateOf(false) }
@@ -7600,16 +7656,14 @@ fun ThreadPanel(
                                     else -> MaterialTheme.colorScheme.surfaceVariant
                                 },
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = if (!reply.isDeleted && !reply.id.startsWith("local-") && replyPoll == null) {
-                                    Modifier.pointerInput(reply.id) {
-                                        detectTapGestures(
-                                            onDoubleTap = {
-                                                hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
-                                                parity.onToggleReaction(reply.id, WdwReactionCodec.CHEERS_KEY)
-                                            }
-                                        )
-                                    }
-                                } else Modifier,
+                                modifier = Modifier.wdwObserveDoubleClick(
+                                    enabled = !reply.isDeleted && !reply.id.startsWith("local-") && replyPoll == null && !isCardOnlyReply,
+                                    key = reply.id,
+                                    onDoubleClick = {
+                                        hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                        parity.onToggleReaction(reply.id, WdwReactionCodec.CHEERS_KEY)
+                                    },
+                                ),
                             ) {
                                 Column(
                                     modifier = Modifier.padding(

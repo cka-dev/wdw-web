@@ -1203,10 +1203,15 @@ function createBridgeSandbox(overrides = {}) {
 
     channelLookupIds = [];
     const hits = await pb.searchMessages('Merlot');
+    assert.equal(
+        lastSearchChannelFilter.id,
+        undefined,
+        'searchMessages must NOT send restricted $ne id operator to Stream /search (HTTP 400)',
+    );
     assert.deepEqual(
-        plain(lastSearchChannelFilter.id),
-        { $ne: 'wdw-community-test' },
-        'searchMessages must exclude wrong community channel server-side in channelFilter',
+        plain(lastSearchChannelFilter.members),
+        { $in: ['user-1'] },
+        'searchMessages must scope channelFilter by members.$in',
     );
     assert.equal(
         channelLookupIds.includes('dm-unwatched'),

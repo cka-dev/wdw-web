@@ -1835,12 +1835,13 @@ window.wdwStreamBridge = {
         if (!trimmed) return [];
         const isTestUser = client.user?.isTestUser === true;
         const excludedCommunity = isTestUser ? 'wdw-community' : 'wdw-community-test';
+        // Stream /search rejects $ne in client-token filter_conditions (HTTP 400);
+        // keep channelFilter to allowed operators and enforce test/prod isolation client-side below.
         const channelFilter = {
             type: 'messaging',
             members: { $in: [client.userID] },
-            id: { $ne: excludedCommunity },
         };
-        const response = await client.search(channelFilter, trimmed, { limit: 25 });
+        const response = await client.search(channelFilter, trimmed, { limit: 40 });
         if (this.client !== client || !this.initialized) {
             throw new Error("Stream client disconnected");
         }
@@ -1858,6 +1859,7 @@ window.wdwStreamBridge = {
                 if (chId === excludedCommunity) return false;
                 return true;
             })
+            .slice(0, 25)
             .map(m => {
                 const chId = this._asString(m.channel?.id || (m.cid ? m.cid.replace('messaging:', '') : ''));
                 const resolvedCh = chId ? this._findActiveChannel(chId) : null;

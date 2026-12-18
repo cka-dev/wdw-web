@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
@@ -435,6 +438,7 @@ fun WdwEmojiPickerPanel(
     modifier: Modifier = Modifier,
 ) {
     val searchState = rememberTextFieldState()
+    val searchFocusRequester = remember { FocusRequester() }
     var recents by remember(userKey) { mutableStateOf(WdwEmojiCatalog.loadRecents(userKey)) }
     var selectedTabIndex by remember { mutableIntStateOf(0) } // 0 = Recent, 1..6 = static categories
 
@@ -486,8 +490,18 @@ fun WdwEmojiPickerPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 36.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            try {
+                                searchFocusRequester.requestFocus()
+                            } catch (_: Throwable) {
+                            }
+                        }
                         .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Icon(
@@ -497,28 +511,35 @@ fun WdwEmojiPickerPanel(
                         modifier = Modifier.size(15.dp),
                     )
                     Spacer(Modifier.size(6.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search emoji (wine, cheers, party...)",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        }
-                        BasicTextField(
-                            state = searchState,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 12.sp,
-                            ),
-                            cursorBrush = SolidColor(wdwAccentColor()),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "Search emojis" },
-                        )
-                    }
+                    BasicTextField(
+                        state = searchState,
+                        lineLimits = TextFieldLineLimits.SingleLine,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.sp,
+                        ),
+                        cursorBrush = SolidColor(wdwAccentColor()),
+                        decorator = { innerTextField ->
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search emoji (wine, cheers, party...)",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocusRequester)
+                            .semantics { contentDescription = "Search emojis" },
+                    )
                     if (searchQuery.isNotEmpty()) {
                         Box(
                             contentAlignment = Alignment.Center,
