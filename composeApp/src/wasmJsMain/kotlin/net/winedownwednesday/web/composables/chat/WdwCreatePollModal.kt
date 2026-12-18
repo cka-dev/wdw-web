@@ -3,6 +3,7 @@ package net.winedownwednesday.web.composables.chat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,6 +40,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,9 +48,12 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
@@ -72,6 +78,7 @@ import net.winedownwednesday.web.composables.wdwAccentColor
 private data class PollOptionRow(
     val stableId: Int,
     val state: TextFieldState,
+    val focusRequester: FocusRequester = FocusRequester(),
 )
 
 /**
@@ -123,7 +130,9 @@ fun WdwCreatePollModal(
     )
 
     val questionState = rememberTextFieldState()
+    val questionFocusRequester = remember { FocusRequester() }
     var nextRowId by remember { mutableIntStateOf(3) }
+    var pendingFocusRowId by remember { mutableStateOf<Int?>(null) }
     val optionRows = remember {
         mutableStateListOf(
             PollOptionRow(1, TextFieldState()),
@@ -219,25 +228,41 @@ fun WdwCreatePollModal(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        try {
+                            questionFocusRequester.requestFocus()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
-                if (questionState.text.isEmpty()) {
-                    Text(
-                        text = "What wine should we pour next Wednesday?",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        fontSize = 13.sp,
-                    )
-                }
                 BasicTextField(
                     state = questionState,
                     inputTransformation = InputTransformation.maxLengthTrim(240),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 3),
                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp),
                     cursorBrush = SolidColor(accent),
+                    decorator = { innerTextField ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (questionState.text.isEmpty()) {
+                                Text(
+                                    text = "What wine should we pour next Wednesday?",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(questionFocusRequester)
                         .semantics { contentDescription = "Poll question" },
                 )
             }
@@ -251,6 +276,19 @@ fun WdwCreatePollModal(
             )
             Spacer(Modifier.height(6.dp))
 
+            LaunchedEffect(pendingFocusRowId) {
+                val targetId = pendingFocusRowId ?: return@LaunchedEffect
+                withFrameNanos {}
+                val target = optionRows.firstOrNull { it.stableId == targetId }
+                if (target != null) {
+                    try {
+                        target.focusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                    }
+                }
+                pendingFocusRowId = null
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 optionRows.forEachIndexed { idx, row ->
                     key(row.stableId) {
@@ -260,27 +298,47 @@ fun WdwCreatePollModal(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Box(
+                                contentAlignment = Alignment.CenterStart,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 38.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) {
+                                        try {
+                                            row.focusRequester.requestFocus()
+                                        } catch (_: Throwable) {
+                                        }
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 9.dp),
                             ) {
-                                if (row.state.text.isEmpty()) {
-                                    Text(
-                                        text = "Option ${idx + 1}",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                        fontSize = 13.sp,
-                                    )
-                                }
                                 BasicTextField(
                                     state = row.state,
                                     inputTransformation = InputTransformation.maxLengthTrim(160),
                                     lineLimits = TextFieldLineLimits.SingleLine,
                                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp),
                                     cursorBrush = SolidColor(accent),
+                                    decorator = { innerTextField ->
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            if (row.state.text.isEmpty()) {
+                                                Text(
+                                                    text = "Option ${idx + 1}",
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                    fontSize = 13.sp,
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .focusRequester(row.focusRequester)
                                         .semantics { contentDescription = "Poll option ${idx + 1}" },
                                 )
                             }
@@ -309,21 +367,36 @@ fun WdwCreatePollModal(
             }
 
             if (optionRows.size < 10) {
-                Spacer(Modifier.height(6.dp))
-                TextButton(
-                    onClick = {
-                        optionRows.add(PollOptionRow(nextRowId++, TextFieldState()))
-                    },
-                    enabled = !isSubmitting,
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = accent.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Add poll option"
+                        }
+                        .clickable(enabled = !isSubmitting) {
+                            val newId = nextRowId++
+                            optionRows.add(PollOptionRow(newId, TextFieldState()))
+                            pendingFocusRowId = newId
+                        },
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add option", color = accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add option", color = accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
                 }
             }
 

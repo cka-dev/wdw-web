@@ -1658,7 +1658,17 @@ window.wdwStreamBridge = {
         if (quotedMessageId) {
             payload.quoted_message_id = quotedMessageId;
         }
-        const msgResp = await channel.sendMessage(payload);
+        let msgResp;
+        try {
+            msgResp = await channel.sendMessage(payload);
+        } catch (sendErr) {
+            // Avoid leaving orphaned polls when channel.sendMessage rejects (e.g. polls disabled on channel)
+            this._pollSnapshots.delete(pollId);
+            if (typeof client.deletePoll === 'function') {
+                try { await client.deletePoll(pollId); } catch (_) {}
+            }
+            throw sendErr;
+        }
         return this._mapMessage(msgResp.message, channel);
     },
 

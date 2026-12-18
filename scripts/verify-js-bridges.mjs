@@ -877,6 +877,7 @@ function createBridgeSandbox(overrides = {}) {
     let audioPausedCount = 0;
     let uploadFailOnCall = 0;
     let uploadCallCount = 0;
+    let sendMessageFailNext = null;
 
     const fakePoll = {
         id: 'poll-1',
@@ -970,6 +971,11 @@ function createBridgeSandbox(overrides = {}) {
             deletedImages.push(url);
         },
         sendMessage: async (payload) => {
+            if (sendMessageFailNext) {
+                const err = sendMessageFailNext;
+                sendMessageFailNext = null;
+                throw err;
+            }
             sentPayloads.push(payload);
             return {
                 message: {
@@ -1015,6 +1021,7 @@ function createBridgeSandbox(overrides = {}) {
         async createPollOption(pollId, opt) { pollCalls.push(['createPollOption', pollId, opt]); return { poll: fakePoll }; }
         async addPollAnswer(msgId, pollId, txt) { pollCalls.push(['addPollAnswer', msgId, pollId, txt]); return { poll: fakePoll }; }
         async closePoll(pollId) { pollCalls.push(['closePoll', pollId]); return { poll: { ...fakePoll, is_closed: true } }; }
+        async deletePoll(pollId) { pollCalls.push(['deletePoll', pollId]); return {}; }
         async getPoll(pollId) {
             const last = pollCalls[pollCalls.length - 1];
             return { poll: last && last[0] === 'castPollVote' ? updatedPoll : fakePoll };
@@ -1187,6 +1194,19 @@ function createBridgeSandbox(overrides = {}) {
     assert.equal(pollCalls[1][2], 'poll-1');
     assert.deepEqual(plain(pollCalls[1][3]), { option_id: 'opt-1' });
     assert.equal(pollCalls[3][1], 'poll-1');
+
+    // Orphan-poll cleanup when channel.sendMessage rejects (e.g. polls disabled on channel type)
+    sendMessageFailNext = new Error('polls not enabled for this channel');
+    await assert.rejects(
+        () => pb.createPollMessage('wdw-community', JSON.stringify({ name: 'Orphan?', options: [{ text: 'X' }, { text: 'Y' }] })),
+        /polls not enabled for this channel/,
+    );
+    assert.equal(
+        pollCalls.some((c) => c[0] === 'deletePoll' && c[1] === 'poll-1'),
+        true,
+        'createPollMessage must call client.deletePoll(pollId) to clean up orphaned polls when sendMessage fails',
+    );
+    assert.equal(pb._pollSnapshots.has('poll-1'), false, 'Orphaned poll snapshot must be evicted on sendMessage failure');
 
     // 14f. Mute/unmute, getChannelMedia (with userId), searchMessages isolation + read-only _findActiveChannel
     assert.equal(await pb.muteChannel('wdw-community'), true);

@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,15 +38,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -271,6 +277,14 @@ fun WdwPollCard(
             if (poll.allowUserSuggestedOptions && !poll.isClosed && canVote) {
                 Spacer(Modifier.height(8.dp))
                 if (showAddOption) {
+                    val optionFocusRequester = remember(poll.id) { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        withFrameNanos {}
+                        try {
+                            optionFocusRequester.requestFocus()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     val submitOption = {
                         val text = newOptionState.text.toString().trim()
                         if (text.isNotEmpty() && !isBusy) {
@@ -285,19 +299,23 @@ fun WdwPollCard(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(
+                            contentAlignment = Alignment.CenterStart,
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(optionTrackBg)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    try {
+                                        optionFocusRequester.requestFocus()
+                                    } catch (_: Throwable) {
+                                    }
+                                }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                         ) {
-                            if (newOptionState.text.isEmpty()) {
-                                Text(
-                                    "Suggest an option...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                    fontSize = 12.sp,
-                                )
-                            }
                             BasicTextField(
                                 state = newOptionState,
                                 inputTransformation = InputTransformation.maxLengthTrim(160),
@@ -309,8 +327,24 @@ fun WdwPollCard(
                                     fontSize = 12.sp,
                                 ),
                                 cursorBrush = SolidColor(accent),
+                                decorator = { innerTextField ->
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (newOptionState.text.isEmpty()) {
+                                            Text(
+                                                "Suggest an option...",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(optionFocusRequester)
                                     .semantics { contentDescription = "Suggest a poll option" },
                             )
                         }
@@ -410,6 +444,14 @@ fun WdwPollCard(
                 }
 
                 if (showAddAnswer && !poll.isClosed && canVote) {
+                    val answerFocusRequester = remember(poll.id) { FocusRequester() }
+                    LaunchedEffect(Unit) {
+                        withFrameNanos {}
+                        try {
+                            answerFocusRequester.requestFocus()
+                        } catch (_: Throwable) {
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     val submitAnswer = {
                         val text = newAnswerState.text.toString().trim()
@@ -426,19 +468,23 @@ fun WdwPollCard(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Box(
+                            contentAlignment = Alignment.CenterStart,
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(optionTrackBg)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    try {
+                                        answerFocusRequester.requestFocus()
+                                    } catch (_: Throwable) {
+                                    }
+                                }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                         ) {
-                            if (newAnswerState.text.isEmpty()) {
-                                Text(
-                                    "Write a comment...",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                    fontSize = 12.sp,
-                                )
-                            }
                             BasicTextField(
                                 state = newAnswerState,
                                 inputTransformation = InputTransformation.maxLengthTrim(240),
@@ -450,8 +496,24 @@ fun WdwPollCard(
                                     fontSize = 12.sp,
                                 ),
                                 cursorBrush = SolidColor(accent),
+                                decorator = { innerTextField ->
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        if (newAnswerState.text.isEmpty()) {
+                                            Text(
+                                                "Write a comment...",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(answerFocusRequester)
                                     .semantics { contentDescription = "Write a poll comment" },
                             )
                         }
