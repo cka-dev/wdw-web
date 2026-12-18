@@ -98,13 +98,15 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.winedownwednesday.web.ui.icons.WdwIcons
@@ -809,21 +811,81 @@ fun NavDrawerContent(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable {
+                .semantics { contentDescription = "Open Privacy Policy" }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open Privacy Policy",
+                ) {
                     hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
-                    window.open(PRIVACY_POLICY_URL, "_blank")
+                    openLegalUrl(PRIVACY_POLICY_URL)
                 }
                 .padding(vertical = 12.dp, horizontal = 12.dp)
         ) {
             Icon(
                 imageVector = WdwIcons.Policy,
-                contentDescription = "Privacy Policy",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(16.dp))
             Text(
                 text = "Privacy Policy",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "Open Terms of Use" }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open Terms of Use",
+                ) {
+                    hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
+                    openLegalUrl(TERMS_OF_USE_URL)
+                }
+                .padding(vertical = 12.dp, horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = WdwIcons.Article,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = "Terms of Use",
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "Open Account & Data Deletion" }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open Account & Data Deletion",
+                ) {
+                    hapticVibrate(HapticDuration.LIGHT, HapticCategory.NAVIGATION)
+                    openLegalUrl(DELETE_ACCOUNT_URL)
+                }
+                .padding(vertical = 12.dp, horizontal = 12.dp)
+        ) {
+            Icon(
+                imageVector = WdwIcons.DeleteForever,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = "Delete Account",
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.bodyLarge
             )

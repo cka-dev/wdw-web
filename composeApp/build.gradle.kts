@@ -137,7 +137,7 @@ tasks.named<ProcessResources>("wasmJsProcessResources") {
     dependsOn(generateVersionJson)
     inputs.property("appVersion", stampedVersion)
     filteringCharset = "UTF-8"
-    filesMatching(listOf("index.html", "sw.js")) {
+    filesMatching(listOf("index.html", "sw.js", "legal/*.html")) {
         filter { line -> line.replace("__APP_VERSION__", stampedVersion) }
     }
 }
@@ -213,7 +213,11 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
             ?.listFiles { f -> f.isFile && (f.name.endsWith(".js") || f.name.endsWith(".mjs")) }
             ?.sortedBy { it.name }
             .orEmpty()
-        val hashedAssetFiles = rootAssetFiles + vendorAssetFiles
+        val legalAssetFiles = dir.resolve("legal").takeIf { it.isDirectory }
+            ?.listFiles { f -> f.isFile && (f.name.endsWith(".css") || f.name.endsWith(".js")) }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        val hashedAssetFiles = rootAssetFiles + vendorAssetFiles + legalAssetFiles
         for (asset in hashedAssetFiles) {
             digest.update(asset.relativeTo(dir).path.toByteArray(Charsets.UTF_8))
             digest.update(asset.readBytes())
@@ -292,6 +296,17 @@ tasks.matching { it.name == "wasmJsBrowserDistribution" }.configureEach {
         if (html != originalHtml) {
             indexFile.writeText(html, Charsets.UTF_8)
         }
+
+        // 2d. Stamp immutable version hash on static public legal pages (/privacy, /delete-account, /terms)
+        dir.resolve("legal").takeIf { it.isDirectory }
+            ?.listFiles { f -> f.isFile && f.extension == "html" }
+            ?.forEach { legalHtmlFile ->
+                val legalOriginal = legalHtmlFile.readText(Charsets.UTF_8)
+                val legalUpdated = queryVersionRegex.replace(legalOriginal) { "?v=$assetVersion" }
+                if (legalUpdated != legalOriginal) {
+                    legalHtmlFile.writeText(legalUpdated, Charsets.UTF_8)
+                }
+            }
 
         // 3. Keep sw.js APP_VERSION and WASM_URLS in sync with stamped index.html
         val swFile = dir.resolve("sw.js")

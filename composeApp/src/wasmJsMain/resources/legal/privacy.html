@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <script>
+  (function() {
+    var h = location.hostname;
+    var isPreview = /^wdw-app-52a3c--[a-z0-9-]+\.web\.app$/i.test(h);
+    if (h !== "winedown.app" && h !== "localhost" && h !== "127.0.0.1" && !isPreview) {
+      location.replace("https://winedown.app" + location.pathname + location.search + location.hash);
+      return;
+    }
+    try {
+      var m = document.querySelector('meta[name="color-scheme"]');
+      var saved = localStorage.getItem('wdw_legal_color_scheme');
+      if (saved === 'light' || saved === 'dark') {
+        m.content = saved;
+      } else {
+        var appDark = localStorage.getItem('wdw_dark_mode');
+        if (appDark === 'false') m.content = 'light';
+        else if (appDark === 'true') m.content = 'dark';
+      }
+    } catch (_) {}
+  })();
+  </script>
+
+  <title>Privacy Policy — Wine Down Wednesday</title>
+  <meta name="description" content="Privacy Policy for Wine Down Wednesday across Web, Android (net.winedownwednesday.android), and iOS (net.wdw.ios &amp; Home Screen Widgets). Effective December 18, 2026.">
+  <meta name="author" content="Wine Down Wednesday - Atlanta Inc.">
+  <meta name="theme-color" content="#FF7F33">
+  <link rel="canonical" href="https://winedown.app/privacy">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Wine Down Wednesday">
+  <meta property="og:title" content="Privacy Policy — Wine Down Wednesday">
+  <meta property="og:description" content="How Wine Down Wednesday collects, uses, protects, and lets you delete your personal data across Web, Android, and iOS.">
+  <meta property="og:url" content="https://winedown.app/privacy">
+  <meta property="og:image" content="https://winedown.app/og-image.png">
+
+  <link rel="icon" type="image/webp" href="/wdw_splash_logo.webp">
+  <link rel="apple-touch-icon" href="/wdw_new_logo.png">
+  <link rel="preload" as="font" type="font/woff2" href="/composeResources/wdw_web.composeapp.generated.resources/font/CormorantGaramond_Bold.woff2" crossorigin>
+  <link rel="stylesheet" href="/legal/legal.css?v=__APP_VERSION__">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand-link" href="/">
+        <span class="brand-crest">
+          <img src="/wdw_splash_logo.webp" alt="" width="26" height="26" decoding="async">
+        </span>
+        <span class="brand-name">Wine Down Wednesday</span>
+      </a>
+      <div class="header-controls">
+        <nav class="legal-nav" aria-label="Legal documents">
+          <ul>
+            <li><a href="/privacy" aria-current="page">Privacy Policy</a></li>
+            <li><a href="/terms">Terms of Use</a></li>
+            <li><a href="/delete-account">Delete Account</a></li>
+          </ul>
+        </nav>
+        <button id="wdw-theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme">
+          <span class="icon-sun" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>
+          </span>
+          <span class="icon-moon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          </span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="page-main">
+    <div class="hero">
+      <p class="eyebrow">Legal &amp; Privacy</p>
+      <h1 id="page-title" tabindex="-1">Privacy Policy</h1>
+      <p class="hero-lead">
+        This Privacy Policy explains how Wine Down Wednesday - Atlanta Inc. (&ldquo;Wine Down Wednesday,&rdquo; &ldquo;we,&rdquo; &ldquo;us,&rdquo; or &ldquo;our&rdquo;) collects, uses, safeguards, and deletes personal information across our Web application (<code>winedown.app</code>), Android app (<code>net.winedownwednesday.android</code>), and iOS app (<code>net.wdw.ios</code>, including Home Screen Widgets).
+      </p>
+      <ul class="meta-strip">
+        <li><strong>Effective Date:</strong> December 18, 2026</li>
+        <li><strong>Last Updated:</strong> December 18, 2026</li>
+        <li><strong>Applies To:</strong> Web, Android &amp; iOS (v1.8.0+)</li>
+      </ul>
+    </div>
+
+    <nav class="toc-card" aria-label="On this page">
+      <p class="toc-title">On This Page</p>
+      <ol class="toc-list">
+        <li><a href="#definitions">Scope &amp; Key Definitions</a></li>
+        <li><a href="#information-we-collect">Information We Collect</a></li>
+        <li><a href="#how-we-use-and-providers">How We Use Information &amp; Service Providers</a></li>
+        <li><a href="#ai-assistants">AI Assistants (@Vino &amp; Ask WDW)</a></li>
+        <li><a href="#what-we-do-not-do">What We Do Not Collect or Do</a></li>
+        <li><a href="#security-and-caching">Security &amp; Local Caching</a></li>
+        <li><a href="#retention-and-disclosure">Retention, Transfers &amp; Legal Disclosures</a></li>
+        <li><a href="#your-controls">Your Controls, Rights &amp; Account Deletion</a></li>
+        <li><a href="#eligibility">Eligibility &amp; Children&rsquo;s Privacy</a></li>
+        <li><a href="#third-party-and-changes">External Links &amp; Policy Updates</a></li>
+        <li><a href="#contact">Contact Us</a></li>
+      </ol>
+    </nav>
+
+    <section id="definitions" class="legal-section">
+      <h2>1. Scope &amp; Key Definitions</h2>
+      <p>
+        We use your personal information solely to operate, secure, and improve the Wine Down Wednesday community experience. By accessing or using our website or mobile applications, you acknowledge the practices described in this Privacy Policy.
+      </p>
+      <ul>
+        <li><strong>Company (&ldquo;We,&rdquo; &ldquo;Us,&rdquo; or &ldquo;Our&rdquo;):</strong> Wine Down Wednesday - Atlanta Inc., 1400 Veterans Memorial Hwy, Suite 134-527, Mableton, GA 30126, United States.</li>
+        <li><strong>Service:</strong> Collectively, the Wine Down Wednesday Web application (<code>https://winedown.app</code> and <code>https://winedownwednesday.net</code>), the Wine Down Wednesday Android application (<code>net.winedownwednesday.android</code>), and the Wine Down Wednesday iOS application and Home Screen Widgets (<code>net.wdw.ios</code>).</li>
+        <li><strong>Account:</strong> A member account created to sign in and participate in community gatherings, wine reviews, and Bubbly Chat.</li>
+        <li><strong>Personal Data:</strong> Information that identifies or can reasonably be linked to an identifiable individual.</li>
+        <li><strong>Service Provider:</strong> A trusted third-party processor engaged strictly to host infrastructure, deliver real-time messaging or notifications, or power core application functionality on our behalf.</li>
+      </ul>
+    </section>
+
+    <section id="information-we-collect" class="legal-section">
+      <h2>2. Information We Collect</h2>
+      <p>
+        We collect only the information you choose to provide and the minimal technical data required to deliver reliable notifications, chat, and security across platforms.
+      </p>
+
+      <h3>Account &amp; Profile Information</h3>
+      <ul>
+        <li>Your name, email address, and optional phone number.</li>
+        <li>Your optional profile bio, wine interests, and optional profile photo.</li>
+        <li>Your optional birthday: <strong>only the month and day are displayed</strong> in the member directory for community celebrations; your birth year is stripped from directory display.</li>
+        <li>Account identifiers generated by Firebase Authentication and Stream Chat so your profile, passkeys, and chat sessions stay synchronized across devices.</li>
+      </ul>
+
+      <h3>Community &amp; Event Activity</h3>
+      <ul>
+        <li>Event RSVPs, including guest count, attendance updates, and event reminder preferences.</li>
+        <li>Wine reviews, tasting notes, and star ratings you submit in The Cellar.</li>
+        <li>In-app Bubbly Chat search queries submitted to locate messages within channels you belong to.</li>
+      </ul>
+
+      <h3>Bubbly Chat &amp; Media (v1.8.0)</h3>
+      <ul>
+        <li>Group channel and 1:1 direct messages, live polls, poll votes, and emoji reactions.</li>
+        <li><strong>Optional voice notes / audio recordings:</strong> When you initiate a voice note, the app requests microphone permission and records audio <strong>only while you are actively recording</strong>&mdash;never in the background.</li>
+        <li><strong>Optional media &amp; file attachments:</strong> Photos, videos, audio files, and document attachments you choose to share (including drag-and-drop uploads on Web and tablet/desktop layouts).</li>
+      </ul>
+
+      <h3>Push Notification &amp; Compatibility Metadata</h3>
+      <ul>
+        <li>Firebase Cloud Messaging (FCM) and Apple Push Notification service (APNs) device tokens used to deliver event reminders, community updates, and chat alerts according to your notification settings.</li>
+        <li>Basic app and device compatibility metadata&mdash;specifically platform (Web, Android, iOS), app version, operating system version, and device model&mdash;used strictly to deliver notifications, maintain session reliability, and troubleshoot compatibility issues.</li>
+      </ul>
+
+      <h3>Essential Storage &amp; Preferences</h3>
+      <p>
+        On the Web, we use strictly necessary browser storage (such as <code>localStorage</code>, <code>sessionStorage</code>, IndexedDB, and service worker caches) to remember your Light/Dark theme preference, retain unsaved form drafts during a session, support offline reading, and maintain authenticated sessions. We do <strong>not</strong> use third-party advertising cookies, web beacons, or cross-site tracking pixels.
+      </p>
+    </section>
+
+    <section id="how-we-use-and-providers" class="legal-section">
+      <h2>3. How We Use Information &amp; Service Providers</h2>
+      <p>
+        We use the information described above to create and authenticate your account, display community gatherings and wine reviews, deliver Bubbly Chat messages and media, send opt-in push notifications and emails you request, enforce community safety and moderation, and maintain platform security.
+      </p>
+
+      <div class="callout">
+        <p class="callout-title">Service Providers Only &mdash; Never Advertisers or Data Brokers</p>
+        <p>
+          Every third-party provider listed below acts strictly as a <strong>service provider / data processor</strong> powering core Wine Down Wednesday functionality. None are authorized to sell your personal data or use it for third-party advertising.
+        </p>
+      </div>
+
+      <ul>
+        <li>
+          <strong>Google Firebase &amp; Google Cloud:</strong> Authentication (Passkeys / WebAuthn and email/password), Firebase Cloud Messaging (push notifications), Firebase App Check (Google Play Integrity on Android, Apple App Attest on iOS, and reCAPTCHA Enterprise on Web for anti-abuse protection), Cloud Functions / Cloud Run APIs, Cloud Firestore, and Cloud Storage (for profile photos and club media).
+        </li>
+        <li>
+          <strong>Stream (<code>getstream.io</code>):</strong> Real-time Bubbly Chat messaging, voice notes, live polls, photo/video/audio/document attachments, message search, and chat push notification delivery.
+        </li>
+        <li>
+          <strong>YouTube:</strong> Embedded video playback of <em>Uncorked Conversations</em> podcast episodes. When you play an embedded YouTube episode, YouTube may receive standard playback telemetry governed by Google&rsquo;s privacy policy.
+        </li>
+      </ul>
+    </section>
+
+    <section id="ai-assistants" class="legal-section">
+      <h2>4. AI Assistants (<code>@Vino</code> &amp; <code>Ask WDW</code>)</h2>
+      <p>
+        Wine Down Wednesday offers two distinct AI experiences with clear privacy boundaries:
+      </p>
+      <ul>
+        <li>
+          <strong>Vino (<code>@Vino</code> Cloud Assistant):</strong> When you message <code>@Vino</code> in Bubbly Chat or request cloud AI assistance (such as wine pairing ideas, bottle lookups, thread summaries, or RSVP assistance), your prompt and relevant context are transmitted securely to Wine Down Wednesday&rsquo;s Google Cloud Run backend to generate a response.
+        </li>
+        <li>
+          <strong>Ask WDW (On-Device AI):</strong> On supported devices, <em>Ask WDW</em> runs <strong>locally on your device</strong> using LiteRT-LM (Android) or Apple Foundation Models / Apple Intelligence (iOS 26+) over locally cached club data (events, wines, and community catalog) <strong>without sending your prompts to external AI servers</strong>.
+        </li>
+      </ul>
+    </section>
+
+    <section id="what-we-do-not-do" class="legal-section">
+      <h2>5. What We Do Not Collect or Do</h2>
+      <div class="callout">
+        <p class="callout-title">Clear Privacy Commitments</p>
+        <ul>
+          <li>We do <strong>not</strong> sell or rent your personal data to anyone.</li>
+          <li>We do <strong>not</strong> display third-party ads, collect Advertising IDs (Android <code>AD_ID</code> or Apple <code>IDFA</code>), or track you across other apps or websites (<code>NSPrivacyTracking = false</code>).</li>
+          <li>We do <strong>not</strong> link third-party ad networks or behavioral analytics SDKs into our apps.</li>
+          <li>We do <strong>not</strong> collect precise or background GPS/location data, read SMS messages or call logs, or read your device calendar. Our &ldquo;Add to Calendar&rdquo; feature is strictly a <strong>one-way export initiated by you</strong>.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="security-and-caching" class="legal-section">
+      <h2>6. Security &amp; Local Caching</h2>
+      <ul>
+        <li><strong>Encrypted Transport:</strong> All network communication between our apps, website, and backend uses HTTPS with TLS 1.3, including hybrid Post-Quantum key exchange (<code>X25519MLKEM768</code>) where supported by your device and browser.</li>
+        <li><strong>Passwordless Passkeys:</strong> Wine Down Wednesday supports phishing-resistant Passkey (WebAuthn) sign-in alongside email and password authentication.</li>
+        <li><strong>Protected On-Device Storage:</strong> Offline caches and session credentials are stored securely on your device using platform-protected storage (Android Keystore and iOS Keychain), are excluded from cloud backups and device-to-device transfers, and are automatically wiped when you sign out or delete your account.</li>
+      </ul>
+      <p>
+        While we apply strong industry safeguards to protect your information, no method of electronic transmission or storage is 100% infallible. Please help protect your account by keeping your device lock screen and credentials secure.
+      </p>
+    </section>
+
+    <section id="retention-and-disclosure" class="legal-section">
+      <h2>7. Retention, Transfers &amp; Legal Disclosures</h2>
+      <h3>Data Retention</h3>
+      <p>
+        We retain your account profile, RSVPs, reviews, and chat data while your account remains active so the community works seamlessly for you. When you delete your account, your personal data is permanently removed immediately (or within 7&ndash;30 days for emailed requests), subject only to narrowly bounded exceptions (up to 30 days) for moderation safety records or minimal security/legal logs when required for community protection or applicable law. See our <a href="/delete-account">Account &amp; Data Deletion page</a> for the full item-by-item breakdown.
+      </p>
+
+      <h3>Data Transfers</h3>
+      <p>
+        Wine Down Wednesday operates from Georgia, United States, and our cloud infrastructure processes data primarily in the United States. By using the Service, you understand that your information may be transferred to and processed in the United States under the security controls described in this policy.
+      </p>
+
+      <h3>Legal &amp; Safety Disclosures</h3>
+      <p>
+        We may disclose limited information only when we have a good-faith belief that disclosure is reasonably necessary to: (a) comply with a valid legal obligation, subpoena, or court order; (b) protect the safety, rights, or property of Wine Down Wednesday, our members, or the public; (c) investigate abuse, fraud, or violations of our <a href="/terms">Terms of Use &amp; Community Guidelines</a>; or (d) facilitate a reorganization or transfer of the club with advance notice to members.
+      </p>
+    </section>
+
+    <section id="your-controls" class="legal-section">
+      <h2>8. Your Controls, Rights &amp; Account Deletion</h2>
+      <p>You remain in control of your information at all times:</p>
+      <ul>
+        <li><strong>Edit Profile &amp; Preferences:</strong> Update your profile details, avatar, bio, and per-category push notification preferences anytime in <strong>Settings</strong>.</li>
+        <li><strong>Moderation &amp; Safety Controls:</strong> Block or unblock other members, report users, flag Bubbly Chat messages, and report wine reviews directly inside the app.</li>
+        <li><strong>Delete Your Account Anytime:</strong> Permanently delete your account immediately in-app via <strong>Settings &rarr; Danger Zone &rarr; Delete Account</strong> (Android, iOS, or Web), or submit a deletion request without the app on our <a href="/delete-account">Account &amp; Data Deletion page</a>.</li>
+        <li><strong>Access &amp; Correction Requests:</strong> You may email us at <a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a> at any time to request access to, correction of, or deletion of personal data associated with your account.</li>
+      </ul>
+    </section>
+
+    <section id="eligibility" class="legal-section">
+      <h2>9. Eligibility &amp; Children&rsquo;s Privacy</h2>
+      <p>
+        Wine Down Wednesday is an adult wine community intended for individuals aged <strong>21 and older</strong> in the United States (or the legal drinking age in your jurisdiction). We do not knowingly collect personal information from anyone under the age of 18. If you believe a minor has submitted personal information to us, please contact <a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a> so we can promptly remove the data and terminate the account.
+      </p>
+    </section>
+
+    <section id="third-party-and-changes" class="legal-section">
+      <h2>10. External Links &amp; Policy Updates</h2>
+      <p>
+        Our Service may include links to external websites (such as social media profiles, podcast hosts, or calendar applications) that we do not operate. Their privacy practices are governed by their own policies.
+      </p>
+      <p>
+        We may update this Privacy Policy from time to time to reflect new features or legal requirements. When we make material changes, we will update the &ldquo;Last Updated&rdquo; date above and notify members via an in-app notice or email before changes take effect.
+      </p>
+    </section>
+
+    <section id="contact" class="legal-section">
+      <h2>11. Contact Us</h2>
+      <div class="contact-card">
+        <p>If you have any questions about this Privacy Policy or your personal data, please contact us:</p>
+        <ul class="contact-list">
+          <li><strong>Email:</strong> <a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a></li>
+          <li><strong>Website:</strong> <a href="https://winedown.app">Wine Down Wednesday (winedown.app)</a></li>
+          <li><strong>Mailing Address:</strong> Wine Down Wednesday - Atlanta Inc., 1400 Veterans Memorial Hwy, Suite 134-527, Mableton, GA 30126, USA</li>
+          <li><strong>Related Pages:</strong> <a href="/delete-account">Account &amp; Data Deletion</a> &middot; <a href="/terms">Terms of Use &amp; Community Guidelines</a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>&copy; 2026 Wine Down Wednesday - Atlanta Inc.</p>
+      <ul class="footer-links">
+        <li><a href="/">Return to Wine Down Wednesday</a></li>
+        <li><a href="/privacy">Privacy Policy</a></li>
+        <li><a href="/terms">Terms of Use</a></li>
+        <li><a href="/delete-account">Delete Account</a></li>
+        <li><a href="mailto:info@winedownwednesday.net">info@winedownwednesday.net</a></li>
+      </ul>
+    </div>
+  </footer>
+
+  <script defer src="/legal/legal.js?v=__APP_VERSION__"></script>
+</body>
+</html>

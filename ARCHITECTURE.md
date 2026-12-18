@@ -507,9 +507,10 @@ Three schemas in the `<head>`:
 | `robots.txt` | RFC 9309 directives allowing public pages (`Allow: /`), disallowing raw `/api/` endpoints, and linking `sitemap.xml` |
 | `llms.txt` | Machine-readable Markdown site guide (`# Wine Down Wednesday`) with public section and mobile app links for AI agents |
 | `/.well-known/ard.json` | ARD v0.91 discovery manifest (hosted in `wdw-firebase/public/.well-known/ard.json`) referencing `/llms.txt` with representative queries |
-| `sitemap.xml` | Declares public URLs with priorities and change frequencies |
+| `sitemap.xml` | Declares public URLs (`/`, `/privacy`, `/terms`, `/delete-account`) with priorities and change frequencies |
 | `manifest.json` | Web App Manifest for PWA signals (install prompts, theme, icons) |
 | `og-image.png` | 1200×630 social sharing preview image |
+| `legal/{privacy,delete-account,terms}.html` + `legal/{legal.css,legal.js}` | First-party static semantic HTML legal pages served directly with HTTP `200 OK` via Firebase Hosting rewrites (`/privacy`, `/delete-account`, `/terms`) — zero Wasm/login requirement for Google Play & Apple App Store review bots, dual Obsidian Dark / Editorial Ivory Light theme (`color-scheme: light dark` + `light-dark()` + 2-state toggle), self-hosted `CormorantGaramond_Bold.woff2` display font, version-hashed `?v=` CDN cache-busting, and `sw.js` navigation bypass (`isBypassedNavPath`). Linked from desktop `Footer`, mobile `CompactFooter`, mobile navigation drawer (`SharedScreens.kt`), `LoginScreen` (`LoginLegalLinksFooter`), `SettingsPage` (`Privacy & Moderation → LegalPoliciesCard`), `llms.txt`, `sitemap.xml`, and `index.html` `<noscript>`. |
 
 ### Accessibility & Compose Shadow-DOM ARIA Conformance
 - **Main Landmark & Contrast**: `index.html` mounts Compose inside `<main id="wdw-app">` (with `#wdw-splash` kept as an adjacent sibling so `ComposeViewport`'s `clearNodeChildren(#wdw-app)` cannot destroy it before Frame 1 commits) and inlines theme-aware base styles (`background-color: #000000; color: #FFFFFF;` dark / `#FEFDF9; #1A1A1A` light) so document contrast and `landmark-one-main` pass both before and after Wasm mount.

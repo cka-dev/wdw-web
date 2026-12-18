@@ -299,6 +299,19 @@ function isStaticAppAsset(url) {
   return false;
 }
 
+function isBypassedNavPath(pathname) {
+  return (
+    pathname.startsWith('/share/') ||
+    pathname === '/privacy' ||
+    pathname.startsWith('/privacy/') ||
+    pathname === '/delete-account' ||
+    pathname.startsWith('/delete-account/') ||
+    pathname === '/terms' ||
+    pathname.startsWith('/terms/') ||
+    pathname.startsWith('/legal/')
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -315,7 +328,7 @@ self.addEventListener('fetch', (event) => {
 
   // 1. HTML Navigations: NetworkFirst (Navigation Preload + 3s lie-fi timeout) with gated offline shell fallback
   if (request.mode === 'navigate' && url.origin === self.location.origin) {
-    if (url.pathname.startsWith('/share/')) return;
+    if (isBypassedNavPath(url.pathname)) return;
     event.respondWith(
       (async () => {
         try {

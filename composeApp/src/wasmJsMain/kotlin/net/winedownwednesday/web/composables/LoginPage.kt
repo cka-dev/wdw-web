@@ -3,6 +3,7 @@ package net.winedownwednesday.web.composables
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,11 +53,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import net.winedownwednesday.web.ui.icons.WdwIcons
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
@@ -357,7 +361,76 @@ fun LoginScreen(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                LoginLegalLinksFooter()
             }
+        }
+    }
+}
+
+@Composable
+internal fun LoginLegalLinksFooter(
+    onOpenUrl: (String) -> Unit = ::openLegalUrl,
+) {
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val linkColor = wdwAccentColor()
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Text(
+            text = "By continuing, you agree to our Terms of Use and Privacy Policy.",
+            color = mutedColor,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Privacy Policy",
+                color = linkColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .semantics { contentDescription = "Open Privacy Policy" }
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Open Privacy Policy",
+                    ) { onOpenUrl(PRIVACY_POLICY_URL) },
+            )
+            Text(text = "·", color = mutedColor, fontSize = 12.sp)
+            Text(
+                text = "Terms of Use",
+                color = linkColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .semantics { contentDescription = "Open Terms of Use" }
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Open Terms of Use",
+                    ) { onOpenUrl(TERMS_OF_USE_URL) },
+            )
+            Text(text = "·", color = mutedColor, fontSize = 12.sp)
+            Text(
+                text = "Delete Account",
+                color = linkColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .semantics { contentDescription = "Open Account & Data Deletion" }
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Open Account & Data Deletion",
+                    ) { onOpenUrl(DELETE_ACCOUNT_URL) },
+            )
         }
     }
 }
