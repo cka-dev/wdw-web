@@ -126,6 +126,43 @@ internal external fun jsIsDomTextInputFocused(): Boolean
         }
     }, true);
     window.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229 || e.repeat) return;
+        const chatCb = window.__wdwChatShortcutCallbacks;
+        if (chatCb && (!chatCb.isAllowed || chatCb.isAllowed())) {
+            const lowerKey = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+            if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+                if (lowerKey === 'k' && chatCb.onQuickSwitcher) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    e.stopPropagation();
+                    try { chatCb.onQuickSwitcher(); } catch (_) {}
+                    return;
+                }
+                if (lowerKey === 'n' && chatCb.onNewDm) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    e.stopPropagation();
+                    try { chatCb.onNewDm(); } catch (_) {}
+                    return;
+                }
+                if (lowerKey === 'f' && chatCb.onSearch) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    e.stopPropagation();
+                    try { chatCb.onSearch(); } catch (_) {}
+                    return;
+                }
+            } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                // Alt+Shift+N avoids hijacking macOS Option+N tilde dead-key (ñ in Albariño/Viña)
+                if ((e.code === 'KeyN' || lowerKey === 'n') && chatCb.onNewDm) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    e.stopPropagation();
+                    try { chatCb.onNewDm(); } catch (_) {}
+                    return;
+                }
+            }
+        }
         const cb = window.__wdwShortcutCallbacks;
         if (!cb) return;
         if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -185,6 +222,56 @@ internal external fun jsAttachGlobalSlashAndHelpKeys(
 
 @JsFun("(h) => { try { if (h && h.dispose) h.dispose(); } catch (_) {} }")
 internal external fun jsDisposeGlobalShortcutHandle(handle: JsAny?)
+
+@JsFun(
+    """(isAllowed, onQuickSwitcher, onNewDm, onSearch) => {
+    const token = { isAllowed, onQuickSwitcher, onNewDm, onSearch };
+    window.__wdwChatShortcutCallbacks = token;
+    return {
+        dispose: () => {
+            if (window.__wdwChatShortcutCallbacks === token) {
+                window.__wdwChatShortcutCallbacks = null;
+            }
+        }
+    };
+}"""
+)
+internal external fun jsAttachChatShortcuts(
+    isAllowed: () -> Boolean,
+    onQuickSwitcher: () -> Unit,
+    onNewDm: () -> Unit,
+    onSearch: () -> Unit,
+): JsAny?
+
+@Composable
+fun RegisterChatKeyboardShortcuts(
+    enabled: Boolean,
+    onQuickSwitcher: () -> Unit,
+    onNewDm: () -> Unit,
+    onSearch: () -> Unit,
+) {
+    val latestSwitcher by rememberUpdatedState(onQuickSwitcher)
+    val latestNewDm by rememberUpdatedState(onNewDm)
+    val latestSearch by rememberUpdatedState(onSearch)
+    val tabScrollBlocker = LocalTabScrollBlocker.current
+    val latestIsAllowed by rememberUpdatedState({
+        enabled && tabScrollBlocker?.isModalBlocked != true
+    })
+
+    DisposableEffect(enabled) {
+        if (!enabled) {
+            onDispose {}
+        } else {
+            val handle = jsAttachChatShortcuts(
+                isAllowed = { latestIsAllowed() },
+                onQuickSwitcher = { latestSwitcher() },
+                onNewDm = { latestNewDm() },
+                onSearch = { latestSearch() },
+            )
+            onDispose { jsDisposeGlobalShortcutHandle(handle) }
+        }
+    }
+}
 
 /**
  * Coordinates app-wide keyboard ergonomics:
@@ -491,6 +578,10 @@ fun KeyboardShortcutsDialog(
                 "/" to "Focus search bar on Members, Cellar, or Podcasts",
                 "← / →" to "Step through photo galleries, lightboxes & tabs",
                 "Swipe / Shift+Scroll" to "Switch main tabs (or scroll over nav bar)",
+                "⌘K / Ctrl+K" to "Bubbly Chat: Quick channel switcher",
+                "⌘N / Alt+Shift+N" to "Bubbly Chat: Start a new direct message",
+                "⌘F / Ctrl+F" to "Bubbly Chat: Search in active conversation",
+                "↑ (empty composer)" to "Bubbly Chat: Quick-edit your last message",
                 "?" to "Toggle this keyboard shortcuts guide",
             )
 

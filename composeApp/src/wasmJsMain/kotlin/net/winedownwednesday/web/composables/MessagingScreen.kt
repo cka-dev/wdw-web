@@ -166,6 +166,35 @@ import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.data.Member
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.composables.chat.ChannelReadState
+import net.winedownwednesday.web.composables.chat.ChatAttachment
+import net.winedownwednesday.web.composables.chat.ChatPollData
+import net.winedownwednesday.web.composables.chat.LightboxPhotoItem
+import net.winedownwednesday.web.composables.chat.MessageSearchResult
+import net.winedownwednesday.web.composables.chat.VoiceAudioPlaybackState
+import net.winedownwednesday.web.composables.chat.VoiceNoteData
+import net.winedownwednesday.web.composables.chat.WdwChannelInfoModal
+import net.winedownwednesday.web.composables.chat.WdwCreatePollModal
+import net.winedownwednesday.web.composables.chat.WdwEmojiCatalog
+import net.winedownwednesday.web.composables.chat.WdwEmojiPickerPanel
+import net.winedownwednesday.web.composables.chat.WdwMultiPhotoLightboxModal
+import net.winedownwednesday.web.composables.chat.WdwPhotoMosaicGrid
+import net.winedownwednesday.web.composables.chat.WdwPinnedMessageBanner
+import net.winedownwednesday.web.composables.chat.WdwPollCard
+import net.winedownwednesday.web.composables.chat.WdwQuickSwitcherModal
+import net.winedownwednesday.web.composables.chat.WdwReactionCodec
+import net.winedownwednesday.web.composables.chat.WdwReadReceiptAvatarStack
+import net.winedownwednesday.web.composables.chat.WdwShareCardPickerModal
+import net.winedownwednesday.web.composables.chat.WdwSharedEventBubbleCard
+import net.winedownwednesday.web.composables.chat.WdwSharedWineBubbleCard
+import net.winedownwednesday.web.composables.chat.WdwUnreadDivider
+import net.winedownwednesday.web.composables.chat.WdwVoiceNoteBubble
+import net.winedownwednesday.web.composables.chat.WdwVoiceRecorderBar
+import net.winedownwednesday.web.composables.chat.extractSafeHttpsHost
+import net.winedownwednesday.web.composables.chat.isSafeChatHttpsUrl
+import net.winedownwednesday.web.composables.chat.parseChatAttachments
+import net.winedownwednesday.web.composables.chat.parseChatPollJson
+import net.winedownwednesday.web.composables.chat.sanitizeChatHttpsUrl
 import net.winedownwednesday.web.viewmodels.MessagingViewModel
 import org.koin.compose.koinInject
 
@@ -208,6 +237,56 @@ private fun Modifier.appendVinoRewriteMenu(
 private fun extractDragDataTransfer(event: DragAndDropEvent): org.w3c.dom.DataTransfer? =
     event.transferData?.domDataTransferOrNull
 
+/**
+ * Observes stationary double-clicks in [PointerEventPass.Initial] without consuming events,
+ * so double-clicking chat message bubbles fires a quick cheers reaction even when text is
+ * wrapped in [SelectionContainer] (while preserving drag-to-select and single-click links).
+ */
+private fun Modifier.wdwObserveDoubleClick(
+    enabled: Boolean,
+    key: Any?,
+    onDoubleClick: () -> Unit,
+): Modifier = if (!enabled) this else pointerInput(key) {
+    var lastTapTimeMs = 0L
+    var lastTapPos = androidx.compose.ui.geometry.Offset.Zero
+    awaitPointerEventScope {
+        while (true) {
+            val downEvent = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed } ?: continue
+            val downPos = down.position
+            val downTime = down.uptimeMillis
+            var movedTooFar = false
+            var releasedPos = downPos
+            var releasedTime = downTime
+            while (true) {
+                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if ((change.position - downPos).getDistance() > 14f) {
+                    movedTooFar = true
+                }
+                if (!change.pressed) {
+                    releasedPos = change.position
+                    releasedTime = change.uptimeMillis
+                    break
+                }
+            }
+            if (!movedTooFar && (releasedTime - downTime) < 350L) {
+                val sinceLast = releasedTime - lastTapTimeMs
+                val distFromLast = (releasedPos - lastTapPos).getDistance()
+                if (sinceLast in 1L..380L && distFromLast <= 28f) {
+                    lastTapTimeMs = 0L
+                    onDoubleClick()
+                } else {
+                    lastTapTimeMs = releasedTime
+                    lastTapPos = releasedPos
+                }
+            } else {
+                lastTapTimeMs = 0L
+            }
+        }
+    }
+}
+
 @JsFun(
     """(dt) => {
     if (!dt) return false;
@@ -221,21 +300,64 @@ private fun extractDragDataTransfer(event: DragAndDropEvent): org.w3c.dom.DataTr
 )
 private external fun isFileDragTransfer(dt: org.w3c.dom.DataTransfer): Boolean
 
-data class ChatAttachment(
-    val type: String,
-    val title: String,
-    val text: String,
-    val titleLink: String,
-    val thumbUrl: String,
-    val imageUrl: String,
-    val fileUrl: String = "",
-    val fileSize: Long = 0L,
-    val mimeType: String = ""
-)
-
 val LocalMembers = androidx.compose.runtime.compositionLocalOf<List<Member?>> { emptyList() }
 val LocalChannelMembers = androidx.compose.runtime.compositionLocalOf<List<JsChannelMember>> { emptyList() }
 private val LocalTodayDateKey = androidx.compose.runtime.compositionLocalOf { "" }
+
+data class ChatParityCallbacks(
+    val currentUserKey: String? = null,
+    val audioPlaybackStateFlow: StateFlow<VoiceAudioPlaybackState> = MutableStateFlow(VoiceAudioPlaybackState()),
+    val isRecordingVoiceFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    val recordingInThreadFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    val recordingElapsedMsFlow: StateFlow<Long> = MutableStateFlow(0L),
+    val recordingLiveSamplesFlow: StateFlow<List<Float>> = MutableStateFlow(emptyList()),
+    val recordingIsIosCompatibleFlow: StateFlow<Boolean> = MutableStateFlow(true),
+    val isSendingVoiceNoteFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    val busyPollIdsFlow: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
+    val channelCapabilitiesFlow: StateFlow<Set<String>> = MutableStateFlow(emptySet()),
+    val channelReadStatesFlow: StateFlow<List<ChannelReadState>> = MutableStateFlow(emptyList()),
+    val pinnedMessagesFlow: StateFlow<List<JsChatMessage>> = MutableStateFlow(emptyList()),
+    val hasMoreNewerMessagesFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    val highlightedMessageIdFlow: StateFlow<String?> = MutableStateFlow(null),
+    val jumpScrollTargetMessageIdFlow: StateFlow<String?> = MutableStateFlow(null),
+    val scrollToBottomNonceFlow: StateFlow<Int> = MutableStateFlow(0),
+    val unreadDividerFlow: StateFlow<MessagingViewModel.UnreadDividerInfo?> = MutableStateFlow(null),
+    val isSavingEditFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    val sidebarSearchModeFlow: StateFlow<Int> = MutableStateFlow(0),
+    val crossChannelSearchQueryFlow: StateFlow<String> = MutableStateFlow(""),
+    val messageSearchHitsFlow: StateFlow<List<MessageSearchResult>> = MutableStateFlow(emptyList()),
+    val isSearchingMessagesFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    val messageSearchErrorFlow: StateFlow<String?> = MutableStateFlow(null),
+    val channelDraftsFlow: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap()),
+    val onNavigateToWineById: (Long) -> Unit = {},
+    val onNavigateToEventById: (Long) -> Unit = {},
+    val onToggleVoicePlay: (String, String, Float, Double) -> Unit = { _, _, _, _ -> },
+    val onSeekVoice: (String, Float, Double) -> Unit = { _, _, _ -> },
+    val onCycleVoiceRate: () -> Unit = {},
+    val onStartVoiceRecording: (inThread: Boolean) -> Unit = {},
+    val onCancelVoiceRecording: () -> Unit = {},
+    val onStopAndSendVoiceNote: () -> Unit = {},
+    val onOpenShareCardPicker: (inThread: Boolean) -> Unit = {},
+    val onOpenCreatePoll: (inThread: Boolean) -> Unit = {},
+    val onTogglePollVote: (String, ChatPollData, String) -> Unit = { _, _, _ -> },
+    val onAddPollOption: (String, String) -> Unit = { _, _ -> },
+    val onAddPollAnswer: (String, String, String) -> Unit = { _, _, _ -> },
+    val onClosePoll: (String) -> Unit = {},
+    val onOpenLightbox: (List<LightboxPhotoItem>, Int) -> Unit = { _, _ -> },
+    val onOpenChannelInfo: (initialTab: Int) -> Unit = {},
+    val onJumpToMessage: (channelId: String, messageId: String, parentId: String?) -> Unit = { _, _, _ -> },
+    val onJumpToLatest: () -> Unit = {},
+    val onClearJumpScrollTarget: () -> Unit = {},
+    val onClearUnreadDivider: () -> Unit = {},
+    val onToggleReaction: (messageId: String, emojiOrType: String) -> Unit = { _, _ -> },
+    val onFlagMessage: (messageId: String) -> Unit = {},
+    val onSendMultiImages: (String, List<org.w3c.files.File>, Boolean) -> Unit = { _, _, _ -> },
+    val onStartQuickEditLastOwn: () -> Boolean = { false },
+    val onSidebarSearchModeChange: (Int) -> Unit = {},
+    val onCrossChannelSearchQueryChange: (String) -> Unit = {},
+)
+
+val LocalChatParity = androidx.compose.runtime.compositionLocalOf { ChatParityCallbacks() }
 
 private data class MentionEntry(
     val id: String,
@@ -366,7 +488,9 @@ private fun ChatLoadingSkeleton(
 fun MessagingScreen(
     isCompactScreen: Boolean,
     onNavigateToEvents: (eventName: String) -> Unit = {},
-    onNavigateToWines: (wineName: String) -> Unit = {}
+    onNavigateToWines: (wineName: String) -> Unit = {},
+    onNavigateToEventById: (eventId: Long) -> Unit = {},
+    onNavigateToWineById: (wineId: Long) -> Unit = {},
 ) {
     // ── Onboarding enforcement gate ──
     val flags = LocalFeatureFlags.current
@@ -464,6 +588,33 @@ fun MessagingScreen(
     val blockedEmails by viewModel.blockedEmails.collectAsStateWithLifecycle()
     val showNewChatDialog by viewModel.showNewChatDialog.collectAsStateWithLifecycle()
     val showSettingsDialog by viewModel.showSettingsDialog.collectAsStateWithLifecycle()
+    val isChannelInfoOpen by viewModel.isChannelInfoOpen.collectAsStateWithLifecycle()
+    val channelInfoInitialTab by viewModel.channelInfoInitialTab.collectAsStateWithLifecycle()
+    val isShareCardPickerOpen by viewModel.isShareCardPickerOpen.collectAsStateWithLifecycle()
+    val isCreatePollOpen by viewModel.isCreatePollOpen.collectAsStateWithLifecycle()
+    val showQuickSwitcher by viewModel.showQuickSwitcher.collectAsStateWithLifecycle()
+    val lightboxPhotos by viewModel.lightboxPhotos.collectAsStateWithLifecycle()
+    val rootScope = rememberCoroutineScope()
+
+    // Stop audio playback & release microphone if user navigates away from Bubbly Chat
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.onLeaveChat() }
+    }
+
+    // Compact ThreadPanel LIFO Escape dismissal (lower priority than pickers/recording/modals)
+    WdwOverlayEscapeHandler(
+        enabled = isCompactScreen && threadParentMessage != null,
+        priority = 20,
+        onDismiss = { viewModel.closeThread() },
+    )
+
+    // Route-scoped chat keyboard shortcuts (isolated host so dialog/recording state doesn't recompose root)
+    ChatShortcutsRegistrationHost(
+        viewModel = viewModel,
+        selectedChannelId = selectedChannelId,
+        baseModalOpen = showNewChatDialog || showSettingsDialog || isChannelInfoOpen ||
+            isShareCardPickerOpen || isCreatePollOpen || showQuickSwitcher || lightboxPhotos != null,
+    )
 
     // Chat Settings Dialog (isolated collection scope so blocked-profile updates don't recompose root)
     if (showSettingsDialog) {
@@ -544,11 +695,73 @@ fun MessagingScreen(
                 }
             )
         }
+        val chatParityCallbacks = remember(
+            viewModel,
+            currentUserId,
+            onNavigateToWineById,
+            onNavigateToEventById,
+        ) {
+            ChatParityCallbacks(
+                currentUserKey = currentUserId,
+                audioPlaybackStateFlow = viewModel.audioPlaybackState,
+                isRecordingVoiceFlow = viewModel.isRecordingVoice,
+                recordingInThreadFlow = viewModel.recordingInThread,
+                recordingElapsedMsFlow = viewModel.recordingElapsedMs,
+                recordingLiveSamplesFlow = viewModel.recordingLiveSamples,
+                recordingIsIosCompatibleFlow = viewModel.recordingIsIosCompatible,
+                isSendingVoiceNoteFlow = viewModel.isSendingVoiceNote,
+                busyPollIdsFlow = viewModel.busyPollIds,
+                channelCapabilitiesFlow = viewModel.selectedChannelCapabilities,
+                channelReadStatesFlow = viewModel.selectedChannelReadStates,
+                pinnedMessagesFlow = viewModel.pinnedMessages,
+                hasMoreNewerMessagesFlow = viewModel.hasMoreNewerMessages,
+                highlightedMessageIdFlow = viewModel.highlightedMessageId,
+                jumpScrollTargetMessageIdFlow = viewModel.jumpScrollTargetMessageId,
+                scrollToBottomNonceFlow = viewModel.scrollToBottomNonce,
+                unreadDividerFlow = viewModel.unreadDivider,
+                isSavingEditFlow = viewModel.isSavingEdit,
+                sidebarSearchModeFlow = viewModel.sidebarSearchMode,
+                crossChannelSearchQueryFlow = viewModel.crossChannelSearchQuery,
+                messageSearchHitsFlow = viewModel.messageSearchHits,
+                isSearchingMessagesFlow = viewModel.isSearchingMessages,
+                messageSearchErrorFlow = viewModel.messageSearchError,
+                channelDraftsFlow = viewModel.channelDrafts,
+                onNavigateToWineById = onNavigateToWineById,
+                onNavigateToEventById = onNavigateToEventById,
+                onToggleVoicePlay = { key, url, frac, dur ->
+                    viewModel.toggleVoiceNotePlayback(key, url, frac, dur)
+                },
+                onSeekVoice = { key, frac, dur -> viewModel.seekVoiceNote(key, frac, dur) },
+                onCycleVoiceRate = { viewModel.cycleVoiceNoteRate() },
+                onStartVoiceRecording = { inThread -> viewModel.startVoiceRecording(inThread) },
+                onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },
+                onStopAndSendVoiceNote = { viewModel.stopAndSendVoiceNote() },
+                onOpenShareCardPicker = { inThread -> viewModel.openShareCardPicker(inThread) },
+                onOpenCreatePoll = { inThread -> viewModel.openCreatePoll(inThread) },
+                onTogglePollVote = { msgId, poll, optId -> viewModel.togglePollVote(msgId, poll, optId) },
+                onAddPollOption = { pollId, text -> viewModel.addPollOption(pollId, text) },
+                onAddPollAnswer = { msgId, pollId, ans -> viewModel.addPollAnswer(msgId, pollId, ans) },
+                onClosePoll = { pollId -> viewModel.closePoll(pollId) },
+                onOpenLightbox = { photos, idx -> viewModel.openLightbox(photos, idx) },
+                onOpenChannelInfo = { tab -> viewModel.openChannelInfo(tab) },
+                onJumpToMessage = { chId, msgId, pId -> viewModel.jumpToMessage(chId, msgId, pId) },
+                onJumpToLatest = { viewModel.jumpToLatestMessages() },
+                onClearJumpScrollTarget = { viewModel.clearJumpScrollTarget() },
+                onClearUnreadDivider = { viewModel.clearUnreadDivider() },
+                onToggleReaction = { msgId, emojiOrType -> viewModel.toggleReaction(msgId, emojiOrType) },
+                onFlagMessage = { msgId -> viewModel.flagMessage(msgId) },
+                onSendMultiImages = { text, files, inThread -> viewModel.sendMultiImageMessage(text, files, inThread) },
+                onStartQuickEditLastOwn = { viewModel.startQuickEditLastOwnMessage() },
+                onSidebarSearchModeChange = { viewModel.setSidebarSearchMode(it) },
+                onCrossChannelSearchQueryChange = { viewModel.setCrossChannelSearchQuery(it) },
+            )
+        }
         CompositionLocalProvider(
             LocalMembers provides membersList,
             LocalChannelMembers provides channelMembers,
             LocalModeration provides moderationCallbacks,
             LocalAi provides aiCallbacks,
+            LocalChatParity provides chatParityCallbacks,
             LocalTodayDateKey provides todayDateKey
         ) {
             // Hoisted profile popover lives inside LocalMembers / LocalModeration scope
@@ -697,13 +910,7 @@ fun MessagingScreen(
                             onDelete = { viewModel.deleteMessage(it) },
                             onCancelReply = { viewModel.setReplyingTo(null) },
                             onReaction = { messageId, type ->
-                                val existing = viewModel.messages.value.find { it.id == messageId }
-                                    ?.let { parseReactions(it.reactions)[type] }
-                                if (existing?.second == true) {
-                                    viewModel.removeReaction(messageId, type)
-                                } else {
-                                    viewModel.addReaction(messageId, type)
-                                }
+                                viewModel.toggleReaction(messageId, type)
                             },
                             onEdit = { viewModel.setEditingMessage(it) },
                             onEditMessage = { id, text ->
@@ -817,6 +1024,103 @@ fun MessagingScreen(
 
         // Moderation loading overlay (isolated collection scope)
         ModerationLoadingOverlayHost(viewModel = viewModel)
+
+        // Multi-Photo Lightbox overlay (full-screen with LIFO Escape, ←/→, zoom, download)
+        val activeLightbox = lightboxPhotos
+        if (activeLightbox != null) {
+            WdwMultiPhotoLightboxModal(
+                photos = activeLightbox.first,
+                initialIndex = activeLightbox.second,
+                formatTimestamp = { iso ->
+                    formatMessageTime(iso, smartTimestamp = flags.chatTimestamps)
+                },
+                onDismiss = { viewModel.closeLightbox() },
+            )
+        }
+    }
+
+    // ─── Parity Modals (WdwModalDialog + LIFO Escape) ────────────────────────
+    val channelInfoCid = selectedChannelId
+    if (isChannelInfoOpen && channelInfoCid != null) {
+        val activeCh = channels.find { it.id == channelInfoCid }
+        val sharedMedia by viewModel.channelSharedMedia.collectAsStateWithLifecycle()
+        val pinnedMsgs by viewModel.pinnedMessages.collectAsStateWithLifecycle()
+        val isMuteUpdating by viewModel.isMuteUpdating.collectAsStateWithLifecycle()
+        WdwChannelInfoModal(
+            channelName = activeCh?.name ?: "Chat",
+            isMuted = activeCh?.muted == true,
+            isMuteUpdating = isMuteUpdating,
+            members = channelMembers,
+            sharedMedia = sharedMedia,
+            pinnedMessages = pinnedMsgs,
+            initialTab = channelInfoInitialTab,
+            formatTimestamp = { iso ->
+                formatMessageTime(iso, smartTimestamp = flags.chatTimestamps)
+            },
+            onToggleMute = { viewModel.toggleChannelMute(channelInfoCid) },
+            onMemberClick = { member ->
+                // Stage modal transition: close Channel Info before opening profile popover
+                rootScope.launch {
+                    viewModel.setChannelInfoOpen(false)
+                    withFrameNanos {}
+                    viewModel.openProfilePopover(
+                        member.userId,
+                        member.userName,
+                        member.userImage,
+                        member.online,
+                    )
+                }
+            },
+            onMediaClick = { photos, idx ->
+                viewModel.setChannelInfoOpen(false)
+                viewModel.openLightbox(photos, idx)
+            },
+            onPinnedMessageClick = { msg ->
+                viewModel.setChannelInfoOpen(false)
+                viewModel.jumpToMessage(channelInfoCid, msg.id, msg.parentId.takeIf { it.isNotBlank() })
+            },
+            onDismiss = { viewModel.setChannelInfoOpen(false) },
+        )
+    }
+
+    if (isShareCardPickerOpen) {
+        val wines by viewModel.wines.collectAsStateWithLifecycle()
+        val events by viewModel.events.collectAsStateWithLifecycle()
+        val isHydrating by viewModel.isHydratingCatalog.collectAsStateWithLifecycle()
+        val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+        WdwShareCardPickerModal(
+            wines = wines,
+            events = events,
+            isHydrating = isHydrating,
+            isOnline = isOnline,
+            onHydrateCatalog = { viewModel.hydrateShareCatalog() },
+            onSelectWine = { wine -> viewModel.sendSharedWineCard(wine) },
+            onSelectEvent = { event -> viewModel.sendSharedEventCard(event) },
+            onDismiss = { viewModel.closeShareCardPicker() },
+        )
+    }
+
+    if (isCreatePollOpen) {
+        val isCreating by viewModel.isCreatingPoll.collectAsStateWithLifecycle()
+        val pollErr by viewModel.createPollError.collectAsStateWithLifecycle()
+        WdwCreatePollModal(
+            isSubmitting = isCreating,
+            errorMessage = pollErr,
+            onClearError = { viewModel.clearCreatePollError() },
+            onCreatePoll = { configJson -> viewModel.createPoll(configJson) },
+            onDismiss = { viewModel.closeCreatePoll() },
+        )
+    }
+
+    if (showQuickSwitcher) {
+        WdwQuickSwitcherModal(
+            channels = channels,
+            blockedUserIds = blockedEmails,
+            selectedChannelId = selectedChannelId,
+            onSelectChannel = { viewModel.selectChannel(it) },
+            onOpenVinoDm = { viewModel.openVinoDm() },
+            onDismiss = { viewModel.setShowQuickSwitcher(false) },
+        )
     }
 
     if (showNewChatDialog) {
@@ -825,6 +1129,158 @@ fun MessagingScreen(
             onDismiss = { viewModel.setShowNewChatDialog(false) },
         )
     }
+}
+
+@Composable
+private fun ChatShortcutsRegistrationHost(
+    viewModel: MessagingViewModel,
+    selectedChannelId: String?,
+    baseModalOpen: Boolean,
+) {
+    val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
+    val forwardingMessage by viewModel.forwardingMessage.collectAsStateWithLifecycle()
+    val profilePopoverTarget by viewModel.profilePopoverTarget.collectAsStateWithLifecycle()
+    val reportDialogTarget by viewModel.reportDialogTarget.collectAsStateWithLifecycle()
+    val unblockTarget by viewModel.unblockTarget.collectAsStateWithLifecycle()
+    val deleteConfirmChannelId by viewModel.deleteConfirmChannelId.collectAsStateWithLifecycle()
+    val showClearConfirm by viewModel.showClearConfirm.collectAsStateWithLifecycle()
+    val modalOpenForShortcuts = baseModalOpen ||
+        forwardingMessage != null ||
+        profilePopoverTarget != null ||
+        reportDialogTarget != null ||
+        unblockTarget != null ||
+        deleteConfirmChannelId != null ||
+        showClearConfirm
+    RegisterChatKeyboardShortcuts(
+        enabled = !modalOpenForShortcuts && !isRecordingVoice,
+        onQuickSwitcher = { viewModel.setShowQuickSwitcher(true) },
+        onNewDm = { viewModel.setShowNewChatDialog(true) },
+        onSearch = {
+            if (selectedChannelId != null) {
+                viewModel.setMessageSearchOpen(true)
+            } else {
+                viewModel.setShowQuickSwitcher(true)
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChannelDraftPreviewHost(
+    channelId: String,
+    isSelected: Boolean,
+    fallbackText: String,
+    fallbackAlpha: Float = 0.6f,
+    selectedFallbackAlpha: Float = 0.85f,
+) {
+    val parity = LocalChatParity.current
+    val initialDraft = if (isSelected) "" else parity.channelDraftsFlow.value[channelId].orEmpty()
+    val draftPreview by remember(parity.channelDraftsFlow, channelId, isSelected) {
+        parity.channelDraftsFlow
+            .map { if (isSelected) "" else it[channelId].orEmpty() }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialDraft)
+    val accent = wdwAccentColor()
+    if (draftPreview.isNotBlank()) {
+        Text(
+            text = "Draft: ${draftPreview.replace('\n', ' ')}",
+            color = if (isSelected) Color.White else accent,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 12.sp,
+        )
+    } else if (fallbackText.isNotEmpty()) {
+        Text(
+            text = fallbackText,
+            color = if (isSelected) Color.White.copy(alpha = selectedFallbackAlpha)
+            else MaterialTheme.colorScheme.onSurface.copy(alpha = fallbackAlpha),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun VoiceNoteBubbleHost(
+    attachmentKey: String,
+    voiceNote: VoiceNoteData,
+    isMe: Boolean,
+) {
+    val parity = LocalChatParity.current
+    val initialAudio = parity.audioPlaybackStateFlow.value.let { state ->
+        if (state.activeKey == attachmentKey) state
+        else VoiceAudioPlaybackState(playbackRate = state.playbackRate)
+    }
+    val audioState by remember(parity.audioPlaybackStateFlow, attachmentKey) {
+        parity.audioPlaybackStateFlow
+            .map { state ->
+                if (state.activeKey == attachmentKey) state
+                else VoiceAudioPlaybackState(playbackRate = state.playbackRate)
+            }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = initialAudio)
+    WdwVoiceNoteBubble(
+        attachmentKey = attachmentKey,
+        voiceNote = voiceNote,
+        isMe = isMe,
+        audioState = audioState,
+        onTogglePlay = parity.onToggleVoicePlay,
+        onSeek = parity.onSeekVoice,
+        onCycleRate = parity.onCycleVoiceRate,
+    )
+}
+
+@Composable
+private fun PollCardHost(
+    messageId: String,
+    poll: ChatPollData,
+    currentUserId: String?,
+    modifier: Modifier = Modifier,
+) {
+    val parity = LocalChatParity.current
+    val isBusy by remember(parity.busyPollIdsFlow, poll.id) {
+        parity.busyPollIdsFlow
+            .map { poll.id in it }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = poll.id in parity.busyPollIdsFlow.value)
+    val canCastPollVotes by remember(parity.channelCapabilitiesFlow) {
+        parity.channelCapabilitiesFlow
+            .map { it.isEmpty() || "cast-poll-vote" in it }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = parity.channelCapabilitiesFlow.value.let { it.isEmpty() || "cast-poll-vote" in it }
+    )
+    WdwPollCard(
+        messageId = messageId,
+        poll = poll,
+        currentUserId = currentUserId,
+        canVote = canCastPollVotes,
+        isBusy = isBusy,
+        onToggleVote = parity.onTogglePollVote,
+        onAddOption = parity.onAddPollOption,
+        onAddAnswer = parity.onAddPollAnswer,
+        onClosePoll = parity.onClosePoll,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun VoiceRecorderBarHost() {
+    val parity = LocalChatParity.current
+    val recordingElapsedMs by parity.recordingElapsedMsFlow.collectAsStateWithLifecycle()
+    val recordingLiveSamples by parity.recordingLiveSamplesFlow.collectAsStateWithLifecycle()
+    val recordingIsIosCompat by parity.recordingIsIosCompatibleFlow.collectAsStateWithLifecycle()
+    val isSendingVoice by parity.isSendingVoiceNoteFlow.collectAsStateWithLifecycle()
+    WdwVoiceRecorderBar(
+        elapsedMs = recordingElapsedMs,
+        liveSamples = recordingLiveSamples,
+        isIosCompatible = recordingIsIosCompat,
+        isSending = isSendingVoice,
+        onCancel = parity.onCancelVoiceRecording,
+        onStopAndSend = parity.onStopAndSendVoiceNote,
+    )
 }
 
 @Composable
@@ -1514,11 +1970,167 @@ fun ChannelSidebar(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            SearchBar(
-                label = "Search conversations",
-                query = searchQuery,
-                onQueryChange = onSearchQueryChange
-            )
+            val parity = LocalChatParity.current
+            val searchMode by parity.sidebarSearchModeFlow.collectAsStateWithLifecycle()
+            val crossQuery by parity.crossChannelSearchQueryFlow.collectAsStateWithLifecycle()
+            val searchHits by parity.messageSearchHitsFlow.collectAsStateWithLifecycle()
+            val isSearchingMsgs by parity.isSearchingMessagesFlow.collectAsStateWithLifecycle()
+            val msgSearchErr by parity.messageSearchErrorFlow.collectAsStateWithLifecycle()
+            val accent = wdwAccentColor()
+
+            // Segmented Conversations vs. Messages cross-channel search toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                listOf("Conversations", "Messages").forEachIndexed { idx, label ->
+                    val active = searchMode == idx
+                    Surface(
+                        color = if (active) WdwOrangeButton else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Search $label"
+                            }
+                            .clickable { parity.onSidebarSearchModeChange(idx) },
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            key(searchMode) {
+                SearchBar(
+                    label = if (searchMode == 0) "Search conversations" else "Search messages across chats",
+                    query = if (searchMode == 0) searchQuery else crossQuery,
+                    onQueryChange = { next ->
+                        if (searchMode == 0) onSearchQueryChange(next)
+                        else parity.onCrossChannelSearchQueryChange(next)
+                    },
+                )
+            }
+
+            if (searchMode == 1) {
+                val flags = LocalFeatureFlags.current
+                when {
+                    crossQuery.isBlank() -> {
+                        Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Type keywords to search messages across all conversations",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    isSearchingMsgs -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = accent, modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    msgSearchErr != null -> {
+                        Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = msgSearchErr.orEmpty(),
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    searchHits.isEmpty() -> {
+                        Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "No messages matching \"${crossQuery.take(60)}\"",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                            contentPadding = PaddingValues(bottom = 80.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(searchHits, key = { "hit_${it.channelId}_${it.messageId}" }) { hit ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "Jump to message from ${hit.userName} in ${hit.channelName}"
+                                        }
+                                        .clickable {
+                                            parity.onJumpToMessage(
+                                                hit.channelId,
+                                                hit.messageId,
+                                                hit.parentId.takeIf { it.isNotBlank() },
+                                            )
+                                        },
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = hit.channelName,
+                                                color = accent,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = formatMessageTime(hit.createdAt, smartTimestamp = flags.chatTimestamps),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 10.sp,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "${hit.userName}: ${hit.text}",
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 12.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return@Column
+            }
 
             val filteredChannels = remember(channels, searchQuery) {
                 if (searchQuery.isBlank()) channels
@@ -1648,9 +2260,10 @@ fun ChannelSidebar(
                         }
                         // Pinned Vino entry — always present
                         item(key = "vino_pinned_dm", contentType = "vino_dm") {
-                            val vinoDmSelected = selectedChannelId != null && channels
+                            val vinoChannelId = channels
                                 .find { it.isDirectMessage && it.otherUserId == "vino-bot" }
-                                ?.id == selectedChannelId
+                                ?.id
+                            val vinoDmSelected = selectedChannelId != null && vinoChannelId == selectedChannelId
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1719,12 +2332,22 @@ fun ChannelSidebar(
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 14.sp
                                         )
-                                        Text(
-                                            "Your AI sommelier",
-                                            color = MaterialTheme.colorScheme.onSurface
-                                                .copy(alpha = 0.5f),
-                                            fontSize = 11.sp
-                                        )
+                                        if (vinoChannelId != null) {
+                                            ChannelDraftPreviewHost(
+                                                channelId = vinoChannelId,
+                                                isSelected = vinoDmSelected,
+                                                fallbackText = "Your AI sommelier",
+                                                fallbackAlpha = 0.5f,
+                                                selectedFallbackAlpha = 0.7f,
+                                            )
+                                        } else {
+                                            Text(
+                                                "Your AI sommelier",
+                                                color = MaterialTheme.colorScheme.onSurface
+                                                    .copy(alpha = 0.5f),
+                                                fontSize = 11.sp
+                                            )
+                                        }
                                     }
                                     Text(
                                         "🤖",
@@ -1866,6 +2489,7 @@ fun ChannelItem(
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null,
     onRequestDelete: (() -> Unit)? = null,
+    draftPreview: String = "",
 ) {
     val channelSubtitle = when (channel.id) {
         "wdw-community" -> "Everyone"
@@ -1953,11 +2577,23 @@ fun ChannelItem(
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    channel.name,
-                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        channel.name,
+                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (channel.muted == true) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "\uD83D\uDD15",
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
                 if (channelSubtitle != null) {
                     Text(
                         channelSubtitle,
@@ -1968,13 +2604,23 @@ fun ChannelItem(
                 val blockedIds = LocalModeration.current.blockedUserIds
                 val isLastMsgBlocked = channel.lastMessageUserId.isNotEmpty() &&
                         channel.lastMessageUserId in blockedIds
-                if (channel.lastMessage.isNotEmpty() && !isLastMsgBlocked) {
+                val fallbackMsg = if (channel.lastMessage.isNotEmpty() && !isLastMsgBlocked) {
+                    channel.lastMessage
+                } else ""
+                if (draftPreview.isNotBlank()) {
                     Text(
-                        channel.lastMessage,
-                        color = if (isSelected) Color.White.copy(alpha = 0.85f)
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        text = "Draft: ${draftPreview.replace('\n', ' ')}",
+                        color = if (isSelected) Color.White else wdwAccentColor(),
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        fontSize = 12.sp
+                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 12.sp,
+                    )
+                } else {
+                    ChannelDraftPreviewHost(
+                        channelId = channel.id,
+                        isSelected = isSelected,
+                        fallbackText = fallbackMsg,
                     )
                 }
             }
@@ -2163,10 +2809,6 @@ fun ChatArea(
         else localLightboxImageUrl = url
     }
     val isChannelInfoOpen = if (onChannelInfoOpenChange != null) hoistedChannelInfoOpen else localChannelInfoOpen
-    val setChannelInfoOpen: (Boolean) -> Unit = { open ->
-        if (onChannelInfoOpenChange != null) onChannelInfoOpenChange(open)
-        else localChannelInfoOpen = open
-    }
     val showClearConfirm = if (onShowClearConfirmChange != null) hoistedShowClearConfirm else localShowClearConfirm
     val setShowClearConfirm: (Boolean) -> Unit = { show ->
         if (onShowClearConfirmChange != null) onShowClearConfirmChange(show)
@@ -2232,11 +2874,35 @@ fun ChatArea(
             modifier = Modifier.fillMaxSize()
         ) {
             val isSearchVisible by isMessageSearchOpenFlow.collectAsStateWithLifecycle()
-            // Settings dialog state is hoisted to MessagingScreen
+            val parity = LocalChatParity.current
+            val pinnedMessages by parity.pinnedMessagesFlow.collectAsStateWithLifecycle()
+            val activeChannelObj = remember(channels, selectedChannelId) {
+                channels.find { it.id == selectedChannelId }
+            }
+            val isChannelMuted = activeChannelObj?.muted == true
 
-            // Chat Header
+            // Chat Header (clickable title opens 3-tab Channel Info modal)
             TopAppBar(
-                title = { Text(channelName, color = MaterialTheme.colorScheme.onSurface) },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { parity.onOpenChannelInfo(0) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            channelName,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (isChannelMuted) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("\uD83D\uDD15", fontSize = 14.sp)
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 navigationIcon = {
                     if (onBack != null) {
@@ -2305,17 +2971,18 @@ fun ChatArea(
                             tint = if (isSearchVisible) WdwOrange else MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    IconButton(onClick = {
-                        val nextOpen = !isChannelInfoOpen
-                        setChannelInfoOpen(nextOpen)
-                        if (nextOpen) {
-                            onRefreshChannelMembers()
-                        }
-                    }) {
+                    IconButton(
+                        onClick = {
+                            parity.onOpenChannelInfo(0)
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Channel info"
+                        },
+                    ) {
                         Text(
                             "\u2139\uFE0F",
                             fontSize = 18.sp,
-                            color = if (isChannelInfoOpen) WdwOrange else MaterialTheme.colorScheme.onSurface
+                            color = if (isChannelInfoOpen) wdwAccentColor() else MaterialTheme.colorScheme.onSurface
                         )
                     }
                     // Settings
@@ -2329,12 +2996,18 @@ fun ChatArea(
                 }
             )
 
-            // Channel Info Panel
-            AnimatedVisibility(visible = isChannelInfoOpen) {
-                ChannelInfoPanel(
-                    channelName = channelName,
-                    members = channelMembers,
-                    onDismiss = { setChannelInfoOpen(false) }
+            // Live Pinned Message Banner (click text -> jump; click "N pinned" -> Channel Info Pinned tab)
+            if (pinnedMessages.isNotEmpty()) {
+                WdwPinnedMessageBanner(
+                    pinnedMessages = pinnedMessages,
+                    onJumpToPinned = { msg ->
+                        parity.onJumpToMessage(
+                            selectedChannelId,
+                            msg.id,
+                            msg.parentId.takeIf { it.isNotBlank() },
+                        )
+                    },
+                    onOpenPinnedTab = { parity.onOpenChannelInfo(2) },
                 )
             }
 
@@ -2364,7 +3037,6 @@ fun ChatArea(
                 onPin = onPin,
                 onUnpin = onUnpin,
                 onForwardMessage = { setForwardingMessage(it) },
-                onImageClick = { setLightboxImageUrl(it) },
                 onOpenProfilePopover = onOpenProfilePopover,
             )
 
@@ -2438,13 +3110,14 @@ fun ChatArea(
             )
         }
 
-        // Image lightbox
+        // Legacy single-URL lightbox fallback routed into upgraded Multi-Photo Lightbox
         val lbImgUrl = lightboxImageUrl
         if (lbImgUrl != null) {
-            ImageLightboxDialog(
-                imageUrl = lbImgUrl,
-                onDismiss = { setLightboxImageUrl(null) }
-            )
+            val parityForLb = LocalChatParity.current
+            LaunchedEffect(lbImgUrl) {
+                parityForLb.onOpenLightbox(listOf(LightboxPhotoItem(url = lbImgUrl)), 0)
+                setLightboxImageUrl(null)
+            }
         }
 
         // Drag overlay
@@ -2504,7 +3177,6 @@ private fun ChatMessageFeedHost(
     onPin: (String) -> Unit,
     onUnpin: (String) -> Unit,
     onForwardMessage: (JsChatMessage) -> Unit,
-    onImageClick: (String) -> Unit,
     onOpenProfilePopover: ((userId: String, userName: String, userImage: String, isOnline: Boolean) -> Unit)? = null,
 ) {
     val searchQuery by messageSearchQueryFlow.collectAsStateWithLifecycle()
@@ -2512,6 +3184,13 @@ private fun ChatMessageFeedHost(
     val isLoadingMessages by isLoadingMessagesFlow.collectAsStateWithLifecycle()
     val messagesLoadError by messagesLoadErrorFlow.collectAsStateWithLifecycle()
     val todayDateKey = LocalTodayDateKey.current
+    val parity = LocalChatParity.current
+    val hasMoreNewer by parity.hasMoreNewerMessagesFlow.collectAsStateWithLifecycle()
+    val highlightedMsgId by parity.highlightedMessageIdFlow.collectAsStateWithLifecycle()
+    val jumpTargetMsgId by parity.jumpScrollTargetMessageIdFlow.collectAsStateWithLifecycle()
+    val scrollToBottomNonce by parity.scrollToBottomNonceFlow.collectAsStateWithLifecycle()
+    val unreadDivider by parity.unreadDividerFlow.collectAsStateWithLifecycle()
+    val channelReadStates by parity.channelReadStatesFlow.collectAsStateWithLifecycle()
 
     val filteredMessages = remember(messages, searchQuery) {
         if (searchQuery.isBlank()) messages
@@ -2544,6 +3223,11 @@ private fun ChatMessageFeedHost(
         var hasDoneInitialScroll by remember(selectedChannelId) {
             mutableStateOf(savedScroll != null && !savedScroll.wasAtBottom)
         }
+        var hasDoneUnreadScroll by remember(selectedChannelId) { mutableStateOf(false) }
+        var userScrolledManually by remember(selectedChannelId) { mutableStateOf(false) }
+        var handledScrollToBottomNonce by remember(selectedChannelId) {
+            mutableIntStateOf(scrollToBottomNonce)
+        }
         var lastSeenCount by remember(selectedChannelId) {
             mutableIntStateOf(filteredMessages.size)
         }
@@ -2554,6 +3238,12 @@ private fun ChatMessageFeedHost(
             mutableStateOf(searchQuery.isNotBlank())
         }
         var unreadCount by remember(selectedChannelId) { mutableIntStateOf(0) }
+
+        LaunchedEffect(listState.isScrollInProgress) {
+            if (listState.isScrollInProgress) {
+                userScrolledManually = true
+            }
+        }
 
         LaunchedEffect(listState, selectedChannelId) {
             snapshotFlow {
@@ -2584,6 +3274,7 @@ private fun ChatMessageFeedHost(
             }
         }
 
+        val firstMessageId = filteredMessages.firstOrNull()?.id
         val lastMessageId = filteredMessages.lastOrNull()?.id
         LaunchedEffect(filteredMessages.size, lastMessageId, searchQuery) {
             if (searchQuery.isNotBlank()) {
@@ -2605,14 +3296,25 @@ private fun ChatMessageFeedHost(
                 lastSeenMessageId = null
                 return@LaunchedEffect
             }
+            if (jumpTargetMsgId != null) {
+                lastSeenCount = filteredMessages.size
+                lastSeenMessageId = lastMessageId
+                return@LaunchedEffect
+            }
             if (!hasDoneInitialScroll) {
-                listState.scrollToItem(filteredMessages.lastIndex)
+                val unreadTargetIdx = unreadDivider?.firstUnreadMessageId?.let { id ->
+                    filteredMessages.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                }
+                if (unreadTargetIdx != null) {
+                    hasDoneUnreadScroll = true
+                }
+                listState.scrollToItem(unreadTargetIdx ?: filteredMessages.lastIndex)
                 hasDoneInitialScroll = true
                 unreadCount = 0
             } else {
                 val newest = filteredMessages.last()
                 val added = filteredMessages.size - lastSeenCount
-                if (added > 0 && newest.id != lastSeenMessageId) {
+                if (added > 0 && newest.id != lastSeenMessageId && !hasMoreNewer) {
                     if (isAtBottom || newest.userId == currentUserId) {
                         listState.animateScrollToItem(filteredMessages.lastIndex)
                         unreadCount = 0
@@ -2625,8 +3327,51 @@ private fun ChatMessageFeedHost(
             lastSeenMessageId = lastMessageId
         }
 
-        LaunchedEffect(isAtBottom) {
-            if (isAtBottom) unreadCount = 0
+        // One-shot scroll to unread divider when cached channel snapshot resolves asynchronously
+        LaunchedEffect(unreadDivider?.firstUnreadMessageId, filteredMessages.size) {
+            val firstUnreadId = unreadDivider?.firstUnreadMessageId ?: return@LaunchedEffect
+            if (hasDoneUnreadScroll || userScrolledManually || jumpTargetMsgId != null || searchQuery.isNotBlank()) {
+                return@LaunchedEffect
+            }
+            val unreadIdx = filteredMessages.indexOfFirst { it.id == firstUnreadId }
+            if (unreadIdx >= 0) {
+                listState.scrollToItem(unreadIdx)
+                hasDoneInitialScroll = true
+                hasDoneUnreadScroll = true
+                unreadCount = 0
+            }
+        }
+
+        // Jump-to-Message scroll when requested (keyed on window boundaries, not just size)
+        LaunchedEffect(jumpTargetMsgId, firstMessageId, lastMessageId, filteredMessages.size) {
+            val targetId = jumpTargetMsgId ?: return@LaunchedEffect
+            val targetIdx = filteredMessages.indexOfFirst { it.id == targetId }
+            if (targetIdx >= 0) {
+                hasDoneInitialScroll = true
+                listState.animateScrollToItem(targetIdx)
+                parity.onClearJumpScrollTarget()
+            }
+        }
+
+        // Explicit Jump-to-Latest scroll trigger from ViewModel
+        LaunchedEffect(scrollToBottomNonce, filteredMessages.size, lastMessageId, hasMoreNewer) {
+            if (scrollToBottomNonce != handledScrollToBottomNonce && filteredMessages.isNotEmpty() && !hasMoreNewer) {
+                handledScrollToBottomNonce = scrollToBottomNonce
+                hasDoneInitialScroll = true
+                listState.animateScrollToItem(filteredMessages.lastIndex)
+                unreadCount = 0
+            }
+        }
+
+        // Clear unread count & unread divider after dwelling at the live bottom
+        LaunchedEffect(isAtBottom, hasMoreNewer, unreadDivider) {
+            if (isAtBottom && !hasMoreNewer) {
+                unreadCount = 0
+                if (unreadDivider != null) {
+                    kotlinx.coroutines.delay(1500L)
+                    parity.onClearUnreadDivider()
+                }
+            }
         }
 
         val coroutineScope = rememberCoroutineScope()
@@ -2648,6 +3393,23 @@ private fun ChatMessageFeedHost(
 
                 val lastVinoBotIndex = remember(filteredMessages) {
                     filteredMessages.indexOfLast { it.userId == "vino-bot" }
+                }
+                // Map each reader to the latest own message they have read (overlapping read-receipt avatar stack)
+                val readersByMessageId = remember(filteredMessages, channelReadStates, currentUserId) {
+                    if (channelReadStates.isEmpty() || currentUserId.isNullOrBlank()) {
+                        emptyMap()
+                    } else {
+                        val result = HashMap<String, MutableList<ChannelReadState>>()
+                        val ownMsgs = filteredMessages.filter { it.userId == currentUserId && !it.isDeleted }
+                        for (reader in channelReadStates) {
+                            if (reader.userId == currentUserId || reader.userId == "vino-bot") continue
+                            val latestReadOwn = ownMsgs.lastOrNull { it.createdAt <= reader.lastReadIso }
+                            if (latestReadOwn != null) {
+                                result.getOrPut(latestReadOwn.id) { mutableListOf() }.add(reader)
+                            }
+                        }
+                        result
+                    }
                 }
                 val currentLoadError = messagesLoadError
                 if (isLoadingMessages && filteredMessages.isEmpty()) {
@@ -2700,7 +3462,8 @@ private fun ChatMessageFeedHost(
                             val currentDate = remember(message.createdAt) {
                                 extractDatePart(message.createdAt)
                             }
-                            val prevCreatedAt = if (index > 0) filteredMessages[index - 1].createdAt else null
+                            val prevMsg = if (index > 0) filteredMessages[index - 1] else null
+                            val prevCreatedAt = prevMsg?.createdAt
                             val previousDate = remember(prevCreatedAt) {
                                 prevCreatedAt?.let { extractDatePart(it) }
                             }
@@ -2727,6 +3490,24 @@ private fun ChatMessageFeedHost(
                                     )
                                 }
                             }
+
+                            // Unread boundary divider (— N New Messages —)
+                            val activeUnread = unreadDivider?.takeIf {
+                                it.firstUnreadMessageId == message.id
+                            }
+                            val showUnreadHere = activeUnread != null
+                            if (activeUnread != null) {
+                                WdwUnreadDivider(unreadCount = activeUnread.unreadCount)
+                            }
+
+                            // Consecutive sender grouping (collapse repeated avatar/name on adjacent non-deleted messages)
+                            val isGroupedWithPrev = prevMsg != null &&
+                                currentDate == previousDate &&
+                                !showUnreadHere &&
+                                !prevMsg.isDeleted &&
+                                !message.isDeleted &&
+                                prevMsg.userId == message.userId &&
+                                message.userId != "vino-bot"
 
                             MessageBubble(
                                 message = message,
@@ -2755,58 +3536,92 @@ private fun ChatMessageFeedHost(
                                 onPin = { onPin(message.id) },
                                 onUnpin = { onUnpin(message.id) },
                                 onForward = { onForwardMessage(message) },
-                                onImageClick = onImageClick,
                                 onOpenProfilePopover = onOpenProfilePopover,
                                 currentUserId = currentUserId,
                                 isLastVinoMessage = index == lastVinoBotIndex,
+                                channelId = selectedChannelId,
+                                isGroupedWithPrev = isGroupedWithPrev,
+                                isHighlighted = highlightedMsgId == message.id,
+                                readReceiptAvatars = readersByMessageId[message.id].orEmpty(),
                             )
                         }
                     }
                 }
 
-                // Scroll-to-bottom FAB with unread badge
-                if (!isAtBottom) {
+                // Floating "Jump to Latest" pill (mid-history trap recovery) or scroll-to-bottom FAB
+                if (!isAtBottom || hasMoreNewer) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 16.dp, bottom = 16.dp)
                     ) {
-                        Surface(
-                            onClick = {
-                                coroutineScope.launch {
-                                    if (filteredMessages.isNotEmpty()) {
-                                        listState.animateScrollToItem(filteredMessages.size - 1)
-                                    }
+                        if (hasMoreNewer) {
+                            Surface(
+                                onClick = {
+                                    parity.onJumpToLatest()
                                     unreadCount = 0
+                                },
+                                color = WdwOrangeButton,
+                                shape = RoundedCornerShape(20.dp),
+                                shadowElevation = 6.dp,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Jump to latest messages",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Jump to Latest",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                    )
                                 }
-                            },
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = CircleShape,
-                            modifier = Modifier.size(40.dp),
-                            shadowElevation = 4.dp
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Scroll to bottom",
-                                    tint = Color(0xFFFF7F33),
-                                    modifier = Modifier.size(24.dp)
-                                )
                             }
-                        }
-                        if (unreadCount > 0) {
-                            Badge(
-                                containerColor = Color(0xFFFF7F33),
-                                modifier = Modifier.align(Alignment.TopEnd)
+                        } else {
+                            Surface(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        if (filteredMessages.isNotEmpty()) {
+                                            listState.animateScrollToItem(filteredMessages.size - 1)
+                                        }
+                                        unreadCount = 0
+                                    }
+                                },
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp),
+                                shadowElevation = 4.dp
                             ) {
-                                Text(
-                                    unreadCount.toString(),
-                                    color = Color.White,
-                                    fontSize = 10.sp
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Icon(
+                                        Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "Scroll to bottom",
+                                        tint = Color(0xFFFF7F33),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            if (unreadCount > 0) {
+                                Badge(
+                                    containerColor = Color(0xFFFF7F33),
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                ) {
+                                    Text(
+                                        unreadCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 10.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -3149,10 +3964,13 @@ fun MessageBubble(
     onPin: () -> Unit = {},
     onUnpin: () -> Unit = {},
     onForward: () -> Unit = {},
-    onImageClick: (String) -> Unit = {},
     onOpenProfilePopover: ((userId: String, userName: String, userImage: String, isOnline: Boolean) -> Unit)? = null,
     currentUserId: String?,
     isLastVinoMessage: Boolean = false,
+    channelId: String = "",
+    isGroupedWithPrev: Boolean = false,
+    isHighlighted: Boolean = false,
+    readReceiptAvatars: List<ChannelReadState> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
@@ -3161,9 +3979,54 @@ fun MessageBubble(
     val currentOnToggleEmojiPicker by rememberUpdatedState(onToggleEmojiPicker)
     val currentOnClosePickers by rememberUpdatedState(onClosePickers)
     val currentOnEmojiPickerOpen by rememberUpdatedState(onEmojiPickerOpen)
+    val currentOnReaction by rememberUpdatedState(onReaction)
     val showSwipeReply by remember(message.id) { derivedStateOf { dragOffsetX > 8f } }
     var showProfilePopover by remember { mutableStateOf(false) }
+    var showFullReactionPicker by remember(message.id, isEmojiPickerOpen) { mutableStateOf(false) }
     val isVinoBot = message.userId == "vino-bot"
+    val isSyncedMessage = !message.isDeleted && !message.id.startsWith("local-")
+    val parity = LocalChatParity.current
+    val accent = wdwAccentColor()
+    val canPinMessages by remember(parity.channelCapabilitiesFlow, isAdmin) {
+        parity.channelCapabilitiesFlow
+            .map { caps -> if (caps.isNotEmpty()) "pin-message" in caps else isAdmin }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = parity.channelCapabilitiesFlow.value.let { caps ->
+            if (caps.isNotEmpty()) "pin-message" in caps else isAdmin
+        }
+    )
+    // Parse cross-platform attachments & native Stream Poll once per message
+    val parsedAttachments = remember(message.attachments) {
+        parseChatAttachments(message.attachments)
+    }
+    val parsedPoll = remember(message.poll) {
+        parseChatPollJson(message.poll.orEmpty())
+    }
+    val photoItems = remember(parsedAttachments, message.userName, message.createdAt) {
+        parsedAttachments
+            .filter { it.isPhotoOrGif }
+            .mapNotNull { att ->
+                val full = att.imageUrl.ifEmpty { att.thumbUrl }
+                if (full.isEmpty()) null
+                else LightboxPhotoItem(
+                    url = full,
+                    thumbUrl = att.thumbUrl.ifEmpty { full },
+                    senderName = message.userName,
+                    createdAt = message.createdAt,
+                    isGif = att.isGif,
+                )
+            }
+    }
+    val sharedWineCards = remember(parsedAttachments) {
+        parsedAttachments.mapNotNull { it.sharedWine }
+    }
+    val sharedEventCards = remember(parsedAttachments) {
+        parsedAttachments.mapNotNull { it.sharedEvent }
+    }
+    val voiceNotes = remember(parsedAttachments) {
+        parsedAttachments.mapNotNull { it.voiceNote }
+    }
 
     LaunchedEffect(message.isDeleted) {
         if (message.isDeleted) {
@@ -3172,9 +4035,16 @@ fun MessageBubble(
     }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .then(
+                if (isHighlighted) {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(WdwOrange.copy(alpha = 0.18f))
+                } else Modifier
+            )
+            .padding(top = if (isGroupedWithPrev) 1.dp else 4.dp, bottom = 4.dp)
     ) {
         // Reply arrow icon (hidden behind the bubble, scaled/faded in draw phase on drag)
         if (showSwipeReply) {
@@ -3234,8 +4104,10 @@ fun MessageBubble(
             horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
             verticalAlignment = Alignment.Top
         ) {
-            // Avatar for non-self messages
-            if (!isMe) {
+            // Avatar for non-self messages (collapsed spacer when grouped with previous message)
+            if (!isMe && isGroupedWithPrev) {
+                Spacer(modifier = Modifier.width(36.dp))
+            } else if (!isMe) {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
@@ -3342,7 +4214,7 @@ fun MessageBubble(
             Column(
                 horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
             ) {
-                if (!isMe) {
+                if (!isMe && !isGroupedWithPrev) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (isVinoBot) {
                             Text(
@@ -3378,7 +4250,11 @@ fun MessageBubble(
                                 message.userName,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                                 fontSize = 10.sp,
-                                modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .padding(start = 4.dp, bottom = 2.dp),
                             )
                         }
                         if (message.pinned) {
@@ -3389,7 +4265,7 @@ fun MessageBubble(
                             )
                             Text(
                                 " Pinned",
-                                color = Color(0xFFFF7F33),
+                                color = accent,
                                 fontSize = 9.sp
                             )
                         }
@@ -3405,7 +4281,7 @@ fun MessageBubble(
                         )
                         Text(
                             " Pinned",
-                            color = Color(0xFFFF7F33),
+                            color = accent,
                             fontSize = 9.sp
                         )
                     }
@@ -3423,40 +4299,44 @@ fun MessageBubble(
                         )
                     } else Modifier
 
-                    // Detect media/file-only messages (no text, has image/giphy/file attachment)
-                    val parsedAttachments = remember(message.attachments) {
-                        parseAttachments(message.attachments)
-                    }
-                    val isMediaOnlyMessage = remember(
+                    val isCardOrPollOnlyMessage = remember(
                         message.text,
-                        message.attachments
-                    )
-                    {
+                        parsedAttachments,
+                        parsedPoll,
+                    ) {
                         val textTrimmed = message.text.trim()
                         val hasNoText = textTrimmed.isEmpty()
+                        val hasStandaloneCard = parsedPoll != null ||
+                            sharedWineCards.isNotEmpty() ||
+                            sharedEventCards.isNotEmpty()
                         val hasMediaAttachment = parsedAttachments.any { att ->
-                            att.type == "image" ||
-                                    att.type == "giphy" ||
-                                    att.type == "file" ||
-                                    att.imageUrl.isNotEmpty() ||
-                                    att.titleLink.isNotEmpty()
+                            att.isPhotoOrGif ||
+                                att.type == "file" ||
+                                att.titleLink.isNotEmpty()
                         }
-                        // Check if text is just a URL that generated a link preview:
-                        // Link-only messages have no spaces, are short, and have a link preview
-                        val hasLinkPreview = parsedAttachments.any { it.titleLink.isNotEmpty() }
+                        val hasLinkPreview = parsedAttachments.any {
+                            it.sharedWine == null && it.sharedEvent == null && it.voiceNote == null && it.titleLink.isNotEmpty()
+                        }
                         val textIsJustUrl = hasLinkPreview &&
-                                textTrimmed.length <= 200 &&
-                                !textTrimmed.contains(' ') &&
-                                (textTrimmed.contains('.') ||
-                                        textTrimmed.startsWith("http"))
-                        (hasNoText || textIsJustUrl) && hasMediaAttachment
+                            textTrimmed.length <= 200 &&
+                            !textTrimmed.contains(' ') &&
+                            (textTrimmed.contains('.') || textTrimmed.startsWith("https://"))
+                        hasNoText && hasStandaloneCard || ((hasNoText || textIsJustUrl) && hasMediaAttachment && voiceNotes.isEmpty())
                     }
+                    val isMediaOnlyMessage = isCardOrPollOnlyMessage
+                    val onOrangeBubble = isMe && !isMediaOnlyMessage
 
                     Surface(
-                        color = if (isMediaOnlyMessage) Color.Transparent
-                        else if (isMe) WdwOrange
-                        else if (isVinoBot) Color.Transparent
-                        else MaterialTheme.colorScheme.surfaceVariant,
+                        color = when {
+                            message.isDeleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
+                            isMediaOnlyMessage -> Color.Transparent
+                            isMe -> WdwOrange
+                            isVinoBot -> Color.Transparent
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = if (message.isDeleted) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                        } else null,
                         shadowElevation = 0.dp,
                         shape = RoundedCornerShape(
                             topStart = 16.dp,
@@ -3467,7 +4347,7 @@ fun MessageBubble(
                         modifier = Modifier
                             .then(mentionBorder)
                             .then(
-                                if (isMediaOnlyMessage) Modifier.widthIn(max = 220.dp)
+                                if (isMediaOnlyMessage) Modifier.widthIn(max = 330.dp)
                                 else if (isVinoBot) Modifier.background(
                                     brush = Brush.linearGradient(
                                         colors = listOf(
@@ -3499,8 +4379,8 @@ fun MessageBubble(
                                 else Modifier
                             )
                             .let {
-                                if (!message.isDeleted) {
-                                    it.pointerInput(message.id, isEmojiPickerOpen) {
+                                if (!message.isDeleted && parsedPoll == null) {
+                                    it.pointerInput(message.id, isEmojiPickerOpen, isSyncedMessage) {
                                         detectTapGestures(
                                             onTap = {
                                                 if (isEmojiPickerOpen) {
@@ -3522,16 +4402,32 @@ fun MessageBubble(
                     ) {
                         Column(
                             modifier = Modifier.padding(
-                                horizontal = if (isMediaOnlyMessage) 4.dp else 12.dp,
-                                vertical = if (isMediaOnlyMessage) 4.dp else 8.dp
+                                horizontal = if (isMediaOnlyMessage) 2.dp else 12.dp,
+                                vertical = if (isMediaOnlyMessage) 2.dp else 8.dp
                             )
                         ) {
-                            // Quoted message preview (for replies)
+                            // Quoted message preview (clickable tap-to-jump when quotedMessageId is present)
                             if (message.quotedText.isNotEmpty()) {
+                                val quotedId = message.quotedMessageId.orEmpty()
                                 Surface(
-                                    color = Color.Black.copy(alpha = 0.2f),
+                                    color = if (onOrangeBubble) Color.Black.copy(alpha = 0.2f)
+                                    else MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.padding(bottom = 4.dp)
+                                    modifier = Modifier
+                                        .padding(bottom = 4.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .let { m ->
+                                            if (quotedId.isNotBlank() && channelId.isNotBlank()) {
+                                                m
+                                                    .semantics {
+                                                        role = Role.Button
+                                                        contentDescription = "Jump to quoted message by ${message.quotedUserName}"
+                                                    }
+                                                    .clickable {
+                                                        parity.onJumpToMessage(channelId, quotedId, null)
+                                                    }
+                                            } else m
+                                        }
                                 ) {
                                     Row(modifier = Modifier.padding(8.dp)) {
                                         Box(
@@ -3539,8 +4435,8 @@ fun MessageBubble(
                                                 .width(2.dp)
                                                 .height(24.dp)
                                                 .background(
-                                                    if (isMe) Color.White.copy(alpha = 0.6f)
-                                                    else Color(0xFFFF7F33),
+                                                    if (onOrangeBubble) Color.White.copy(alpha = 0.6f)
+                                                    else accent,
                                                     RoundedCornerShape(1.dp)
                                                 )
                                         )
@@ -3548,227 +4444,101 @@ fun MessageBubble(
                                         Column {
                                             Text(
                                                 message.quotedUserName,
-                                                color = if (isMe) Color.White.copy(alpha = 0.8f)
-                                                else Color(0xFFFF7F33),
+                                                color = if (onOrangeBubble) Color.White.copy(alpha = 0.9f)
+                                                else accent,
                                                 fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
                                                 message.quotedText.take(50) +
                                                         if (message.quotedText.length > 50) "\u2026" else "",
-                                                color = if (isMe) Color.White.copy(alpha = 0.6f)
-                                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                                color = if (onOrangeBubble) Color.White.copy(alpha = 0.75f)
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 fontSize = 10.sp,
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
                                 }
                             }
                             Column {
-                                if (parsedAttachments.isNotEmpty() && !message.isDeleted) {
-                                    Column(
-                                        modifier = Modifier.padding(
-                                            bottom =
-                                                if (isMediaOnlyMessage) 0.dp else 4.dp
+                                if (!message.isDeleted) {
+                                    // Multi-Photo Mosaic Grid (1 / 2 / 3 / 4+ 2x2 +N)
+                                    if (photoItems.isNotEmpty()) {
+                                        WdwPhotoMosaicGrid(
+                                            photos = photoItems,
+                                            isMediaOnlyMessage = isMediaOnlyMessage,
+                                            onOpenLightbox = { items, idx ->
+                                                parity.onOpenLightbox(items, idx)
+                                            },
+                                            modifier = Modifier.padding(bottom = if (isMediaOnlyMessage) 0.dp else 6.dp),
                                         )
-                                    ) {
-                                        parsedAttachments.forEach { attachment ->
-                                            if (attachment.type == "image" || attachment.type ==
-                                                "giphy" || (attachment.imageUrl.isNotEmpty() &&
-                                                        attachment.title.isEmpty())
-                                            ) {
-                                                val fullImageSource = attachment.imageUrl.ifEmpty {
-                                                    attachment.thumbUrl
-                                                }
-                                                val previewSource = attachment.thumbUrl.ifEmpty {
-                                                    fullImageSource
-                                                }
-                                                val isGif = fullImageSource
-                                                    .contains("tenor", ignoreCase = true) ||
-                                                        fullImageSource.endsWith(
-                                                            ".gif",
-                                                            ignoreCase = true
-                                                        ) || attachment.type == "giphy"
-                                                val imgCtx = LocalPlatformContext.current
-                                                if (isGif) {
-                                                    val gifReq = remember(previewSource, imgCtx) {
-                                                        wdwImageRequest(imgCtx, previewSource, 480, 480, Scale.FIT, "chatGif480")
-                                                    }
-                                                    // Static GIF preview with "GIF" badge — click to view in lightbox
-                                                    Box {
-                                                        AsyncImage(
-                                                            model = gifReq,
-                                                            contentDescription = "GIF",
-                                                            modifier = Modifier
-                                                                .then(
-                                                                    if (isMediaOnlyMessage) Modifier.widthIn(
-                                                                        max = 200.dp
-                                                                    ).heightIn(max = 160.dp)
-                                                                    else Modifier.widthIn(max = 160.dp)
-                                                                        .heightIn(max = 130.dp)
-                                                                )
-                                                                .clip(RoundedCornerShape(8.dp))
-                                                                .clickable {
-                                                                    onImageClick(
-                                                                        fullImageSource
-                                                                    )
-                                                                },
-                                                            contentScale = ContentScale.Fit
-                                                        )
-                                                        // "GIF" badge in bottom-right corner
-                                                        Surface(
-                                                            color = Color.Black.copy(alpha = 0.7f),
-                                                            shape = RoundedCornerShape(4.dp),
-                                                            modifier = Modifier
-                                                                .align(Alignment.BottomEnd)
-                                                                .padding(6.dp)
-                                                                .clickable {
-                                                                    onImageClick(
-                                                                        fullImageSource
-                                                                    )
-                                                                }
-                                                        ) {
-                                                            Text(
-                                                                "GIF ▶",
-                                                                color = Color.White,
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                modifier = Modifier.padding(
-                                                                    horizontal = 6.dp,
-                                                                    vertical = 2.dp
-                                                                )
-                                                            )
-                                                        }
-                                                    }
-                                                } else {
-                                                    val imgReq = remember(previewSource, imgCtx) {
-                                                        wdwImageRequest(imgCtx, previewSource, 600, 600, Scale.FIT, "chatImg600")
-                                                    }
-                                                    AsyncImage(
-                                                        model = imgReq,
-                                                        contentDescription = "Attached Image",
-                                                        modifier = Modifier
-                                                            .then(
-                                                                if (isMediaOnlyMessage)
-                                                                    Modifier.widthIn(
-                                                                        max = 200.dp
-                                                                    ).heightIn(max = 160.dp) else
-                                                                        Modifier.fillMaxWidth()
-                                                                            .heightIn(max = 240.dp)
-                                                            )
-                                                            .clip(
-                                                                RoundedCornerShape(
-                                                                    8.dp)
-                                                            )
-                                                            .clickable {
-                                                                onImageClick(fullImageSource)
-                                                            },
-                                                        contentScale = ContentScale.Fit
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    }
+
+                                    // Shared Cellar Wine cards (wdw_wine)
+                                    sharedWineCards.forEach { wineCard ->
+                                        WdwSharedWineBubbleCard(
+                                            data = wineCard,
+                                            onClick = { parity.onNavigateToWineById(wineCard.wineId) },
+                                            modifier = Modifier.padding(vertical = 2.dp),
+                                        )
+                                    }
+
+                                    // Shared Gathering cards (wdw_event)
+                                    sharedEventCards.forEach { eventCard ->
+                                        WdwSharedEventBubbleCard(
+                                            data = eventCard,
+                                            onClick = { parity.onNavigateToEventById(eventCard.eventId) },
+                                            modifier = Modifier.padding(vertical = 2.dp),
+                                        )
+                                    }
+
+                                    // Native Stream Voice Notes (isolated playback scope)
+                                    voiceNotes.forEachIndexed { vIdx, voice ->
+                                        VoiceNoteBubbleHost(
+                                            attachmentKey = "${message.id}_voice_$vIdx",
+                                            voiceNote = voice,
+                                            isMe = isMe,
+                                        )
+                                    }
+
+                                    // Native Stream Live Poll (isolated busy/capability scope)
+                                    if (parsedPoll != null) {
+                                        PollCardHost(
+                                            messageId = message.id,
+                                            poll = parsedPoll,
+                                            currentUserId = currentUserId,
+                                            modifier = Modifier.padding(vertical = 2.dp),
+                                        )
                                     }
                                 }
 
-                                Row(
-                                    verticalAlignment = Alignment.Bottom,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (message.isDeleted) {
-                                        Text(
-                                            text = message.text,
-                                            color = if (isMe) Color.White.copy(alpha = 0.6f)
-                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                            fontStyle = Italic,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                            fontSize = 14.sp
+                                if (message.isDeleted) {
+                                    Text(
+                                        text = message.text.ifBlank { "This message was deleted." },
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                        fontStyle = Italic,
+                                        fontSize = 13.sp
+                                    )
+                                } else if (message.text.isNotEmpty() && !isMediaOnlyMessage) {
+                                    Box(
+                                        modifier = Modifier.wdwObserveDoubleClick(
+                                            enabled = isSyncedMessage && parsedPoll == null,
+                                            key = message.id,
+                                            onDoubleClick = {
+                                                hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                                currentOnReaction(WdwReactionCodec.CHEERS_KEY)
+                                            },
                                         )
-                                    } else if (message.text.isNotEmpty() && !isMediaOnlyMessage) {
-                                        SelectionContainer(
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        ) {
+                                    ) {
+                                        SelectionContainer {
                                             Text(
                                                 text = message.text,
                                                 color = if (isMe) Color.White else MaterialTheme.colorScheme.onSurface,
                                             )
-                                        }
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f, fill = false))
-                                    }
-
-                                    // Reaction chips inside the bubble at the end of text
-                                    val reactions = remember(
-                                        message.id + message.reactions
-                                    ) { parseReactions(message.reactions) }
-                                    AnimatedVisibility(
-                                        visible = reactions.isNotEmpty() &&
-                                                !message.isDeleted
-                                    ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier.offset(y = 4.dp)
-                                        ) {
-                                            reactions.forEach { (type, data) ->
-                                                val def = reactionDefs.find { it.type == type }
-                                                val emoji = if (def != null) {
-                                                    def.emoji
-                                                } else if (type.startsWith("emoji_")) {
-                                                    // Convert hex-encoded type back to emoji
-                                                    try {
-                                                        type.removePrefix("emoji_")
-                                                            .split("_")
-                                                            .map { it.toInt(16).toChar() }
-                                                            .joinToString("")
-                                                    } catch (_: Throwable) {
-                                                        type
-                                                    }
-                                                } else {
-                                                    type
-                                                }
-                                                val isOwnReaction = data.second
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .then(
-                                                            if (isOwnReaction) {
-                                                                Modifier.background(
-                                                                    if (isMe) Color.White.copy(alpha = 0.22f)
-                                                                    else WdwOrange.copy(alpha = 0.18f)
-                                                                )
-                                                            } else Modifier
-                                                        )
-                                                        .semantics {
-                                                            contentDescription = "Toggle $type reaction (${data.first})"
-                                                            role = Role.Button
-                                                        }
-                                                        .clickable {
-                                                            hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
-                                                            onReaction(type)
-                                                        }
-                                                        .padding(
-                                                            horizontal = 4.dp,
-                                                            vertical = 2.dp
-                                                        ),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement
-                                                        .spacedBy(2.dp)
-                                                ) {
-                                                    Text(
-                                                        emoji,
-                                                        fontSize = 12.sp
-                                                    )
-                                                    Text(
-                                                        "${data.first}",
-                                                        fontSize = 11.sp,
-                                                        fontWeight = if (isOwnReaction) FontWeight.Bold else FontWeight.Normal,
-                                                        color = if (isMe) Color.White.copy(alpha = if (isOwnReaction) 1f else 0.7f)
-                                                        else if (isOwnReaction) WdwOrange
-                                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                                                    )
-                                                }
-                                            }
                                         }
                                     }
                                 }
@@ -3776,14 +4546,80 @@ fun MessageBubble(
                                 if (parsedAttachments.isNotEmpty() && !message.isDeleted) {
                                     Column(modifier = Modifier.padding(top = 4.dp)) {
                                         parsedAttachments.forEach { attachment ->
-                                            if (attachment.type == "file" && attachment.fileUrl
-                                                    .isNotEmpty()
-                                            ) {
+                                            if (attachment.sharedWine != null || attachment.sharedEvent != null || attachment.voiceNote != null) {
+                                                // Already rendered above as dedicated rich bubble card
+                                            } else if (attachment.type == "file" && attachment.fileUrl.isNotEmpty()) {
                                                 FileAttachmentCard(attachment = attachment)
-                                            } else if (attachment.type == "og_scrape" ||
-                                                attachment.title.isNotEmpty()
+                                            } else if (!attachment.isPhotoOrGif &&
+                                                (attachment.type == "og_scrape" || attachment.titleLink.isNotEmpty())
                                             ) {
                                                 LinkPreviewCard(attachment = attachment)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Wrapping reaction chips placed below message body so 5+ reactions never crush text
+                                val reactions = remember(message.id, message.reactions) {
+                                    WdwReactionCodec.mergeDisplayReactions(
+                                        WdwReactionCodec.parseReactionsJson(message.reactions)
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = reactions.isNotEmpty() && !message.isDeleted
+                                ) {
+                                    FlexBox(
+                                        config = {
+                                            direction(FlexDirection.Row)
+                                            wrap(FlexWrap.Wrap)
+                                            rowGap(4.dp)
+                                            columnGap(4.dp)
+                                        },
+                                        modifier = Modifier
+                                            .padding(top = 5.dp)
+                                            .widthIn(max = 280.dp),
+                                    ) {
+                                        reactions.forEach { reaction ->
+                                            val emoji = WdwReactionCodec.resolveDisplayEmoji(reaction.type)
+                                            val isOwnReaction = reaction.own
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .then(
+                                                        if (isOwnReaction) {
+                                                            Modifier.background(
+                                                                if (onOrangeBubble) Color.White.copy(alpha = 0.24f)
+                                                                else accent.copy(alpha = 0.16f)
+                                                            )
+                                                        } else if (onOrangeBubble) {
+                                                            Modifier.background(Color.Black.copy(alpha = 0.14f))
+                                                        } else if (isMediaOnlyMessage) {
+                                                            Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                                                        } else {
+                                                            Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                                        }
+                                                    )
+                                                    .semantics {
+                                                        contentDescription = "Toggle ${reaction.type} reaction (${reaction.count})"
+                                                        role = Role.Button
+                                                    }
+                                                    .clickable {
+                                                        hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                                        onReaction(reaction.type)
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(emoji, fontSize = 12.sp)
+                                                Text(
+                                                    "${reaction.count}",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isOwnReaction) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (onOrangeBubble) Color.White.copy(alpha = if (isOwnReaction) 1f else 0.85f)
+                                                    else if (isOwnReaction) accent
+                                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+                                                )
                                             }
                                         }
                                     }
@@ -3865,7 +4701,7 @@ fun MessageBubble(
                                 .padding(horizontal = 4.dp)
                         )
                     }
-                    if (isMe && !message.isDeleted) {
+                    if (isMe && !message.isDeleted && message.text.isNotBlank() && parsedPoll == null && voiceNotes.isEmpty()) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "✏️",
@@ -3900,12 +4736,12 @@ fun MessageBubble(
                         }
                     }
 
-                    // Pin / Unpin button
-                    if (!message.isDeleted) {
+                    // Pin / Unpin button — gated by channel.own_capabilities ("pin-message")
+                    if (!message.isDeleted && canPinMessages) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "\uD83D\uDCCC",
-                            color = if (message.pinned) WdwOrange else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            color = if (message.pinned) accent else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontSize = 14.sp,
                             modifier = Modifier
                                 .semantics {
@@ -3918,8 +4754,8 @@ fun MessageBubble(
                                 .padding(horizontal = 2.dp)
                         )
                     }
-                    // Forward button
-                    if (!message.isDeleted) {
+                    // Forward button (only for messages with text payload)
+                    if (!message.isDeleted && message.text.isNotBlank()) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "\u21AA\uFE0F",
@@ -3932,6 +4768,22 @@ fun MessageBubble(
                                 }
                                 .clickable { onForward() }
                                 .padding(horizontal = 2.dp)
+                        )
+                    }
+                    // Report message (WDW-routed flagMessage moderation)
+                    if (!message.isDeleted && !isMe && !isVinoBot) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = WdwIcons.Flag,
+                            contentDescription = "Report message",
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .size(13.dp)
+                                .semantics {
+                                    contentDescription = "Report message"
+                                    role = Role.Button
+                                }
+                                .clickable { parity.onFlagMessage(message.id) }
                         )
                     }
                     // ─── Translate button (Phase 5 — isolated collection scope) ────
@@ -3967,20 +4819,84 @@ fun MessageBubble(
                     VinoBotCardsHost(messageId = message.id)
                 }
 
-                // Reaction picker — use full emoji suite
+                // Overlapping read-receipt avatar stack on latest own message
+                if (isMe && readReceiptAvatars.isNotEmpty() && !message.isDeleted) {
+                    WdwReadReceiptAvatarStack(readers = readReceiptAvatars)
+                }
+
+                // Reaction picker — quick 6-bar + "+" expanding searchable Wine & Cheers emoji catalog
                 if (isEmojiPickerOpen) {
-                    EmojiPickerPanel(
-                        onEmojiSelect = { emoji ->
-                            // Map emoji to reaction type if it matches a known reaction,
-                            // otherwise convert to a Stream-safe type (alphanumeric only)
-                            val type = reactionDefs.find { it.emoji == emoji }?.type
-                                ?: ("emoji_" + emoji.map { it.code.toString(16) }
-                                    .joinToString("_"))
-                            hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
-                            onReaction(type)
-                            onToggleEmojiPicker()
+                    Column(
+                        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            shadowElevation = 4.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WdwReactionCodec.quickBarReactions.forEach { def ->
+                                    Surface(
+                                        onClick = {
+                                            hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                            onReaction(def.type)
+                                            onToggleEmojiPicker()
+                                        },
+                                        color = Color.Transparent,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(def.emoji, fontSize = 18.sp)
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    onClick = { showFullReactionPicker = !showFullReactionPicker },
+                                    color = if (showFullReactionPicker) WdwOrangeButton else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "More reaction emojis"
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = null,
+                                            tint = if (showFullReactionPicker) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    )
+
+                        if (showFullReactionPicker) {
+                            WdwEmojiPickerPanel(
+                                userKey = parity.currentUserKey,
+                                maxHeightDp = 260,
+                                onEmojiSelect = { emoji ->
+                                    val key = WdwReactionCodec.resolveCanonicalSendKey(emoji)
+                                    if (key != null) {
+                                        hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                        onReaction(key)
+                                    }
+                                    showFullReactionPicker = false
+                                    onToggleEmojiPicker()
+                                },
+                                modifier = Modifier.widthIn(max = 320.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -4060,20 +4976,20 @@ fun VinoRsvpConfirmCard(
                             text = action.eventName,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = action.eventDate,
                             fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.65f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (action.isUpdate) {
                             Text(
                                 text = "Already registered — update guest count?",
                                 fontSize = 11.sp,
-                                color = vinoAccent.copy(alpha = 0.90f),
+                                color = vinoAccentDark,
                                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
                             )
                         }
@@ -4088,7 +5004,7 @@ fun VinoRsvpConfirmCard(
                     Text(
                         text = "Additional guests:",
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.80f)
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
                     )
                     // − button
                     Box(
@@ -4097,9 +5013,9 @@ fun VinoRsvpConfirmCard(
                             .clip(CircleShape)
                             .background(
                                 if (guestsCount > 0)
-                                    vinoAccent.copy(alpha = 0.30f)
+                                    vinoAccent.copy(alpha = 0.25f)
                                 else
-                                    Color.White.copy(alpha = 0.08f)
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                             )
                             .clickable(enabled = guestsCount > 0) {
                                 updateGuests(guestsCount - 1)
@@ -4110,14 +5026,14 @@ fun VinoRsvpConfirmCard(
                             "−",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (guestsCount > 0) vinoAccent else Color.White.copy(alpha = 0.30f)
+                            color = if (guestsCount > 0) vinoAccentDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
                         )
                     }
                     Text(
                         text = "$guestsCount",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.widthIn(min = 20.dp),
                         textAlign = TextAlign.Center
                     )
@@ -4128,9 +5044,9 @@ fun VinoRsvpConfirmCard(
                             .clip(CircleShape)
                             .background(
                                 if (guestsCount < 5)
-                                    vinoAccent.copy(alpha = 0.30f)
+                                    vinoAccent.copy(alpha = 0.25f)
                                 else
-                                    Color.White.copy(alpha = 0.08f)
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                             )
                             .clickable(enabled = guestsCount < 5) {
                                 updateGuests(guestsCount + 1)
@@ -4141,7 +5057,7 @@ fun VinoRsvpConfirmCard(
                             "+",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (guestsCount < 5) vinoAccent else Color.White.copy(alpha = 0.30f)
+                            color = if (guestsCount < 5) vinoAccentDark else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
                         )
                     }
                 }
@@ -4197,7 +5113,7 @@ fun VinoRsvpConfirmCard(
                         Text(
                             text = "Cancel",
                             fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.70f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -4506,8 +5422,6 @@ private val DATE_LABEL_MONTH_NAMES = listOf(
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 )
 
-private val REACTION_JSON_REGEX = Regex(""""(\w+)":\{"count":(\d+),"own":(true|false)\}""")
-
 /**
  * Formats a local date string (YYYY-MM-DD) as "Today", "Yesterday", or "Mon DD, YYYY".
  */
@@ -4526,74 +5440,6 @@ private fun formatDateLabel(dateStr: String): String {
         } else dateStr
     } catch (_: Throwable) {
         dateStr
-    }
-}
-
-/**
- * Parses the JSON reactions string into a map of type -> (count, isOwn).
- */
-private fun parseReactions(json: String): Map<String, Pair<Int, Boolean>> {
-    if (json.isEmpty() || json == "{}") return emptyMap()
-    val result = mutableMapOf<String, Pair<Int, Boolean>>()
-    for (match in REACTION_JSON_REGEX.findAll(json)) {
-        val type = match.groupValues[1]
-        val count = match.groupValues[2].toInt()
-        val own = match.groupValues[3].toBoolean()
-        result[type] = Pair(count, own)
-    }
-    return result
-}
-
-private data class ReactionDef(val type: String, val emoji: String)
-
-private val reactionDefs = listOf(
-    ReactionDef("like", "\uD83D\uDC4D"),        // 👍
-    ReactionDef("love", "\u2764\uFE0F"),          // ❤️
-    ReactionDef("haha", "\uD83D\uDE02"),          // 😂
-    ReactionDef("fire", "\uD83D\uDD25"),          // 🔥
-    ReactionDef("tada", "\uD83C\uDF89"),          // 🎉
-    ReactionDef("wow", "\uD83D\uDE2E"),           // 😮
-    ReactionDef("sad", "\uD83D\uDE22"),           // 😢
-    ReactionDef("clap", "\uD83D\uDC4F"),          // 👏
-    ReactionDef("hundred", "\uD83D\uDCAF"),       // 💯
-    ReactionDef("eyes", "\uD83D\uDC40"),          // 👀
-    ReactionDef("mindblown", "\uD83E\uDD2F"),     // 🤯
-    ReactionDef("cheers", "\uD83C\uDF7B"),        // 🍻
-)
-
-@Composable
-private fun ReactionPicker(onSelect: (String) -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.padding(top = 4.dp)
-    ) {
-        FlexBox(
-            config = {
-                direction(FlexDirection.Row)
-                wrap(FlexWrap.Wrap)
-                rowGap(6.dp)
-                columnGap(6.dp)
-            },
-            modifier = Modifier.padding(8.dp),
-        ) {
-            reactionDefs.forEach { def ->
-                Surface(
-                    onClick = {
-                        hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
-                        onSelect(def.type)
-                    },
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        def.emoji,
-                        fontSize = 22.sp,
-                        modifier = Modifier.padding(6.dp)
-                    )
-                }
-            }
-        }
     }
 }
 
@@ -4685,7 +5531,40 @@ fun MessageInput(
     onSelectedFileChange: ((org.w3c.files.File?) -> Unit)? = null,
     isUploadingFile: Boolean = false,
     composerFieldModifier: Modifier = Modifier,
+    isThreadComposer: Boolean = false,
 ) {
+    val parity = LocalChatParity.current
+    val isSavingEdit by parity.isSavingEditFlow.collectAsStateWithLifecycle()
+    val isRecordingVoice by parity.isRecordingVoiceFlow.collectAsStateWithLifecycle()
+    val recordingInThread by parity.recordingInThreadFlow.collectAsStateWithLifecycle()
+    val canCreatePolls by remember(parity.channelCapabilitiesFlow) {
+        parity.channelCapabilitiesFlow
+            .map { it.isEmpty() || "send-poll" in it || "create-poll" in it }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = parity.channelCapabilitiesFlow.value.let {
+            it.isEmpty() || "send-poll" in it || "create-poll" in it
+        }
+    )
+    val isRecordingThisComposer = isRecordingVoice && recordingInThread == isThreadComposer && editingMessage == null
+    var showOverflowMenu by remember(composerKey) { mutableStateOf(false) }
+
+    // LIFO Escape handling for active voice recording, open pickers, and active edit mode
+    WdwOverlayEscapeHandler(
+        enabled = isRecordingThisComposer,
+        priority = 26,
+        onDismiss = parity.onCancelVoiceRecording,
+    )
+    WdwOverlayEscapeHandler(
+        enabled = isEmojiPickerOpen || isGifPanelOpen,
+        priority = 25,
+        onDismiss = onClosePickers,
+    )
+    WdwOverlayEscapeHandler(
+        enabled = editingMessage != null && !isSavingEdit,
+        priority = 24,
+        onDismiss = onCancelEditing,
+    )
     var localSelectedFile by remember(composerKey) { mutableStateOf<org.w3c.files.File?>(null) }
     val activeSelectedFile = if (onSelectedFileChange != null) selectedFile else localSelectedFile
     fun setFile(file: org.w3c.files.File?) {
@@ -4785,11 +5664,16 @@ fun MessageInput(
 
     val isDarkComposer = LocalIsDarkTheme.current
     val composerShape = RoundedCornerShape(24.dp)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val isCompactComposer = maxWidth < 460.dp || isThreadComposer
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp)
+            .padding(
+                horizontal = if (isCompactComposer) 8.dp else 16.dp,
+                vertical = if (isCompactComposer) 8.dp else 12.dp,
+            )
             .let { m ->
                 if (isDarkComposer) m.wdwInnerShadow(shape = composerShape, radius = 6.dp, alpha = 0.22f)
                 else m
@@ -4842,12 +5726,13 @@ fun MessageInput(
                                 textFieldValue = TextFieldValue("")
                             }
                         },
+                        enabled = !isSavingEdit,
                         modifier = Modifier.size(24.dp)
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Cancel editing",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isSavingEdit) 0.25f else 0.6f),
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -4913,22 +5798,45 @@ fun MessageInput(
                 }
             }
 
-            // Emoji picker panel (above the input row)
+            // Curated searchable Wine & Cheers emoji picker (above the input row)
             AnimatedVisibility(visible = isEmojiPickerOpen) {
-                EmojiPickerPanel(
+                WdwEmojiPickerPanel(
+                    userKey = parity.currentUserKey,
                     onEmojiSelect = { emoji ->
-                        val cursorPos = textFieldValue.selection.start.coerceIn(0, textFieldValue.text.length)
-                        val before = textFieldValue.text.substring(0, cursorPos)
-                        val after = textFieldValue.text.substring(cursorPos)
+                        val start = textFieldValue.selection.min.coerceIn(0, textFieldValue.text.length)
+                        val end = textFieldValue.selection.max.coerceIn(start, textFieldValue.text.length)
+                        val before = textFieldValue.text.substring(0, start)
+                        val after = textFieldValue.text.substring(end)
                         val newText = before + emoji + after
-                        val newCursorPos = cursorPos + emoji.length
+                        val newCursorPos = start + emoji.length
                         updateComposerValue(
                             TextFieldValue(
                                 text = newText,
                                 selection = TextRange(newCursorPos)
                             )
                         )
-                    }
+                    },
+                    onBackspace = {
+                        val start = textFieldValue.selection.min.coerceIn(0, textFieldValue.text.length)
+                        val end = textFieldValue.selection.max.coerceIn(start, textFieldValue.text.length)
+                        if (start < end) {
+                            val nextText = textFieldValue.text.substring(0, start) + textFieldValue.text.substring(end)
+                            updateComposerValue(
+                                TextFieldValue(
+                                    text = nextText,
+                                    selection = TextRange(start),
+                                )
+                            )
+                        } else {
+                            val (nextText, nextCursor) = WdwEmojiCatalog.deleteLastGrapheme(textFieldValue.text, start)
+                            updateComposerValue(
+                                TextFieldValue(
+                                    text = nextText,
+                                    selection = TextRange(nextCursor),
+                                )
+                            )
+                        }
+                    },
                 )
             }
 
@@ -5125,42 +6033,143 @@ fun MessageInput(
                 }
             )
 
+            val handlePickedFiles: (List<org.w3c.files.File>) -> Unit = { files ->
+                if (files.size > 1) {
+                    parity.onSendMultiImages(textFieldValue.text, files, isThreadComposer)
+                } else {
+                    val single = files.firstOrNull()
+                    if (single != null && single.type.equals("image/svg+xml", ignoreCase = true)) {
+                        parity.onSendMultiImages("", files, isThreadComposer)
+                    } else {
+                        setFile(single)
+                    }
+                }
+            }
+
+            if (isRecordingThisComposer) {
+                VoiceRecorderBarHost()
+            } else {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = if (isCompactComposer) 4.dp else 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = {
-                        openImagePicker { file ->
-                            setFile(file)
+                if (!isEditing) {
+                    if (isCompactComposer) {
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Attach, share card, poll, or GIF",
+                                    tint = if (activeSelectedFile != null || isGifPanelOpen) wdwAccentColor()
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Attach file or photos") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        openMultiFilePicker(handlePickedFiles)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share Wine or Gathering") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onClosePickers()
+                                        parity.onOpenShareCardPicker(isThreadComposer)
+                                    },
+                                )
+                                if (canCreatePolls) {
+                                    DropdownMenuItem(
+                                        text = { Text("Create Live Poll") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onClosePickers()
+                                            parity.onOpenCreatePoll(isThreadComposer)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (isGifPanelOpen) "Close GIF picker" else "Send GIF") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onToggleGifPanel()
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { openMultiFilePicker(handlePickedFiles) }
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = "Attach file or photos",
+                                tint = if (activeSelectedFile != null) wdwAccentColor() else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        // Share Cellar Wine / Gathering card button
+                        IconButton(
+                            onClick = {
+                                onClosePickers()
+                                parity.onOpenShareCardPicker(isThreadComposer)
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = WdwIcons.WineBar,
+                                contentDescription = "Share a wine or gathering",
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        // Create Live Poll button (gated by create-poll capability)
+                        if (canCreatePolls) {
+                            IconButton(
+                                onClick = {
+                                    onClosePickers()
+                                    parity.onOpenCreatePoll(isThreadComposer)
+                                },
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .semantics {
+                                        contentDescription = "Create live poll"
+                                    },
+                            ) {
+                                Text(
+                                    text = "\uD83D\uDCCA",
+                                    fontSize = 16.sp,
+                                )
+                            }
+                        }
+                        // GIF button
+                        Surface(
+                            color = if (isGifPanelOpen) WdwOrangeButton else Color.Transparent,
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier
+                                .semantics {
+                                    contentDescription = if (isGifPanelOpen) "Close GIF picker" else "Open GIF picker"
+                                    role = Role.Button
+                                }
+                                .clickable { onToggleGifPanel() }
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Text(
+                                "GIF",
+                                color = if (isGifPanelOpen) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
                         }
                     }
-                ) {
-                    Icon(
-                        androidx.compose.material.icons.Icons.Default.Add,
-                        contentDescription = "Attach file",
-                        tint = if (activeSelectedFile != null) WdwOrange else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                }
-                // GIF button
-                Surface(
-                    color = if (isGifPanelOpen) Color(0xFFFF7F33) else Color.Transparent,
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .semantics {
-                            contentDescription = if (isGifPanelOpen) "Close GIF picker" else "Open GIF picker"
-                            role = Role.Button
-                        }
-                        .clickable { onToggleGifPanel() }
-                        .padding(horizontal = 4.dp)
-                ) {
-                    Text(
-                        "GIF",
-                        color = if (isGifPanelOpen) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                    )
                 }
 
                 val aiForContextMenu = LocalAi.current
@@ -5204,6 +6213,17 @@ fun MessageInput(
                             if (event.type != KeyEventType.KeyDown) {
                                 return@onPreviewKeyEvent false
                             }
+                            // ArrowUp on empty non-thread composer -> Quick-Edit last own editable text message
+                            if (event.key == Key.DirectionUp &&
+                                !isThreadComposer &&
+                                !isEditing &&
+                                textFieldValue.text.isEmpty() &&
+                                activeSelectedFile == null &&
+                                !isRecordingVoice &&
+                                replyingToUser == null
+                            ) {
+                                return@onPreviewKeyEvent parity.onStartQuickEditLastOwn()
+                            }
                             if (event.key == Key.Enter) {
                                 // If mention popup is showing,
                                 // Enter selects the top suggestion
@@ -5214,18 +6234,19 @@ fun MessageInput(
                                     return@onPreviewKeyEvent true
                                 }
                                 if (event.isShiftPressed) {
-                                    val cursorPos = textFieldValue.selection.start.coerceIn(0, textFieldValue.text.length)
-                                    val before = textFieldValue.text.substring(0, cursorPos)
-                                    val after = textFieldValue.text.substring(cursorPos)
+                                    val start = textFieldValue.selection.min.coerceIn(0, textFieldValue.text.length)
+                                    val end = textFieldValue.selection.max.coerceIn(start, textFieldValue.text.length)
+                                    val before = textFieldValue.text.substring(0, start)
+                                    val after = textFieldValue.text.substring(end)
                                     updateComposerValue(
                                         TextFieldValue(
                                             text = before + "\n" + after,
-                                            selection = TextRange(cursorPos + 1)
+                                            selection = TextRange(start + 1)
                                         )
                                     )
                                     true
                                 } else {
-                                    if (textFieldValue.text.isNotBlank() || activeSelectedFile != null) {
+                                    if ((textFieldValue.text.isNotBlank() || activeSelectedFile != null) && !isSavingEdit) {
                                         if (editingMessage != null) {
                                             onEditMessage(editingMessage.id, textFieldValue.text)
                                         } else {
@@ -5294,40 +6315,66 @@ fun MessageInput(
                     },
                 )
 
-                IconButton(
-                    onClick = {
-                        if (textFieldValue.text.isNotBlank() || activeSelectedFile != null) {
-                            if (editingMessage != null) {
-                                onEditMessage(editingMessage.id, textFieldValue.text)
-                            } else {
-                                hapticVibrate(HapticDuration.LIGHT, HapticCategory.INTERACTIONS)
-                                onSendMessage(textFieldValue.text, activeSelectedFile)
-                            }
-                            if (onDraftChange == null) {
-                                textFieldValue = TextFieldValue("")
-                            }
-                            if (onSelectedFileChange == null) {
-                                localSelectedFile = null
-                            }
+                // Voice Note Mic button when composer is empty & not editing; otherwise Send/Save button
+                val canSendNow = textFieldValue.text.isNotBlank() || activeSelectedFile != null
+                if (!canSendNow && !isEditing) {
+                    IconButton(
+                        onClick = {
                             onClosePickers()
+                            parity.onStartVoiceRecording(isThreadComposer)
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Record voice note"
+                            role = Role.Button
+                        },
+                    ) {
+                        Text("\uD83C\uDFA4", fontSize = 18.sp)
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            if (canSendNow && !isSavingEdit) {
+                                if (editingMessage != null) {
+                                    onEditMessage(editingMessage.id, textFieldValue.text)
+                                } else {
+                                    hapticVibrate(HapticDuration.LIGHT, HapticCategory.INTERACTIONS)
+                                    onSendMessage(textFieldValue.text, activeSelectedFile)
+                                }
+                                if (onDraftChange == null) {
+                                    textFieldValue = TextFieldValue("")
+                                }
+                                if (onSelectedFileChange == null) {
+                                    localSelectedFile = null
+                                }
+                                onClosePickers()
+                            }
+                        },
+                        enabled = canSendNow && !isSavingEdit
+                    ) {
+                        if (isSavingEdit) {
+                            CircularProgressIndicator(
+                                color = Color(0xFF4ea4e8),
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                if (isEditing) Icons.Default.Done else Icons.AutoMirrored.Filled.Send,
+                                contentDescription = if (isEditing) "Save" else "Send",
+                                tint = if (canSendNow) {
+                                    if (isEditing) Color(0xFF4ea4e8) else Color(0xFFFF7F33)
+                                } else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                            )
                         }
-                    },
-                    enabled = textFieldValue.text.isNotBlank() || activeSelectedFile != null
-                ) {
-                    Icon(
-                        if (isEditing) Icons.Default.Done else Icons.AutoMirrored.Filled.Send,
-                        contentDescription = if (isEditing) "Save" else "Send",
-                        tint = if (textFieldValue.text.isNotBlank() || activeSelectedFile != null) {
-                            if (isEditing) Color(0xFF4ea4e8) else Color(0xFFFF7F33)
-                        } else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                    )
+                    }
                 }
             }
+            }
 
-            // Emoji preview: show rendered emojis when text contains emoji chars
+            // Emoji preview: show rendered emojis when text contains emoji / symbol chars
             val hasEmoji = textFieldValue.text.any { char ->
                 val cp = char.code
-                cp > 0x1F00  // Rough heuristic: characters beyond Latin/ASCII are likely emoji or special chars
+                cp >= 0x2600
             }
             if (hasEmoji && textFieldValue.text.isNotBlank()) {
                 Row(
@@ -5345,76 +6392,8 @@ fun MessageInput(
             }
         }
     }
+    }
 }
-
-private val EMOJI_CATEGORIES = listOf(
-    "Smileys & People" to listOf(
-        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "🥲", "😊",
-        "😇", "🙂", "🙃", "😉", "😌", "😍", "🥰", "😘", "😗", "😚",
-        "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🫢", "🤫",
-        "🤔", "🫡", "🤐", "🤨", "😐", "😑", "😶", "🫥", "😏", "😒",
-        "🙄", "😬", "🤥", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕",
-        "🤢", "🤮", "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "🥸",
-        "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲", "😳",
-        "🥺", "🥹", "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣",
-        "😞", "😓", "😩", "😫", "🥱", "😤", "😡", "😠", "🤬", "😈",
-        "👿", "💀", "💩", "🤡", "👹", "👺", "👻", "👽", "👾", "🤖"
-    ),
-    "Gestures & Body" to listOf(
-        "👍", "👎", "👊", "✊", "🤛", "🤜", "👏", "🙌", "🫶", "🤝",
-        "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🤚", "✋", "🖖", "👌",
-        "🤌", "💪", "🦾", "🖕", "🫰", "🫵", "👈", "👉", "👆", "👇",
-        "☝️", "🫳", "🫴", "🤏", "🤜", "🤛", "✍️", "🙏", "💅", "🤳"
-    ),
-    "Animals & Nature" to listOf(
-        "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯",
-        "🦁", "🐮", "🐷", "🐸", "🐵", "🙈", "🙉", "🙊", "🐔", "🐧",
-        "🐦", "🦆", "🦅", "🦉", "🦇", "🐺", "🐴", "🦄", "🐝", "🦋",
-        "🐌", "🐞", "🐜", "🌸", "💐", "🌹", "🌺", "🌻", "🌼", "🌷",
-        "🌱", "🪴", "🌿", "🍀", "🍁", "🍂", "🍃", "🍄", "🌰"
-    ),
-    "Food & Drink" to listOf(
-        "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🫐", "🍈",
-        "🍒", "🍑", "🥭", "🍍", "🥥", "🥝", "🍅", "🥑", "🥦", "🌽",
-        "🌶️", "🥒", "🥕", "🍕", "🍔", "🍟", "🌭", "🍿", "🍳", "🥞",
-        "🍞", "🧀", "🥗", "🌮", "🌯", "🍜", "🍝", "🍣", "🍱", "🍛",
-        "☕", "🍵", "🧃", "🥤", "🍶", "🍺", "🍻", "🥂", "🍷", "🥃",
-        "🍸", "🍹", "🍾", "🍰", "🎂", "🍩", "🍪", "🍫", "🍬", "🍭"
-    ),
-    "Activities & Travel" to listOf(
-        "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🎱", "🏓", "🏸", "🥊",
-        "🎮", "🕹️", "🎰", "🎲", "🧩", "🎭", "🎨", "🎤", "🎧", "🎵",
-        "🚗", "🚕", "🚙", "🏎️", "🚑", "🚒", "✈️", "🚀", "🛸", "🚁",
-        "🏠", "🏢", "🏥", "🏨", "🏪", "🗼", "🗽", "🏰", "⛪", "🗿"
-    ),
-    "Hearts & Love" to listOf(
-        "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", "💔",
-        "❤️‍🔥", "❤️‍🩹", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💟"
-    ),
-    "Symbols & Objects" to listOf(
-        "✅", "❌", "⭕", "❗", "❓", "⚡", "💡", "🔥", "⭐", "✨",
-        "🌟", "💫", "🎉", "🎊", "🎈", "🎁", "🏆", "🥇", "🥈", "🥉",
-        "🎯", "💬", "👀", "💯", "💢", "💥", "💤", "🚀", "📌", "🔔",
-        "🔒", "🔑", "🔎", "📎", "✏️", "📝", "📅", "📊", "⏰", "🗓️",
-        "🏁", "🚩", "🎌", "🏳️‍🌈"
-    )
-)
-
-private val EMOJI_SKIN_TONES = listOf(
-    "" to Color(0xFFFFD93D),              // Default yellow
-    "\uD83C\uDFFB" to Color(0xFFF5D0A9),  // Light
-    "\uD83C\uDFFC" to Color(0xFFE4B88A),  // Medium-Light
-    "\uD83C\uDFFD" to Color(0xFFC99A6B),  // Medium
-    "\uD83C\uDFFE" to Color(0xFFA57145),  // Medium-Dark
-    "\uD83C\uDFFF" to Color(0xFF6B4226)   // Dark
-)
-
-private val SKIN_TONE_SUPPORTED_EMOJIS = setOf(
-    "👍", "👎", "👊", "✊", "🤛", "🤜", "👏", "🙌", "🤝",
-    "✌️", "🤞", "🤟", "🤘", "🤙", "👋", "🤚", "✋", "🖖", "👌",
-    "🤌", "💪", "🖕", "🫰", "🫵", "👈", "👉", "👆", "👇",
-    "☝️", "🫳", "🫴", "🤏", "✍️", "🙏", "💅", "🤳"
-)
 
 @Composable
 private fun MessageTranslateButtonHost(
@@ -5790,159 +6769,22 @@ private fun AiRewriteButtonHost(
     }
 }
 
-@Composable
-private fun EmojiPickerPanel(onEmojiSelect: (String) -> Unit) {
-    var searchQuery by remember { mutableStateOf("") }
-
-    val filteredCategories = remember(searchQuery) {
-        if (searchQuery.isBlank()) {
-            EMOJI_CATEGORIES
-        } else {
-            EMOJI_CATEGORIES.filter { (category, _) ->
-                category.contains(searchQuery, ignoreCase = true)
-            }
-        }
-    }
-
-    val chunkedCategories = remember(filteredCategories) {
-        filteredCategories.map { (category, emojis) -> category to emojis.chunked(9) }
-    }
-
-    val skinTones = EMOJI_SKIN_TONES
-    var selectedSkinTone by remember { mutableStateOf("") }
-    val skinToneEmojis = SKIN_TONE_SUPPORTED_EMOJIS
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 280.dp)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        Column(modifier = Modifier.padding(8.dp)) {
-            // Skin tone selector row
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Skin:", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), fontSize = 10.sp)
-                skinTones.forEach { (modifier, color) ->
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .then(
-                                if (selectedSkinTone == modifier)
-                                    Modifier.padding(1.dp)
-                                        .clip(CircleShape)
-                                        .background(color)
-                                else Modifier
-                            )
-                            .clickable { selectedSkinTone = modifier }
-                            .then(
-                                if (selectedSkinTone == modifier)
-                                    Modifier.padding(2.dp)
-                                else Modifier
-                            )
-                    ) {
-                        if (selectedSkinTone == modifier) {
-                            Box(
-                                modifier = Modifier.fillMaxSize()
-                                    .padding(1.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.4f))
-                            )
-                        }
-                    }
-                }
-            }
-            // Category search
-            TextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search category...", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f), fontSize = 12.sp) },
-                modifier = Modifier.fillMaxWidth().height(40.dp),
-                textStyle = TextStyle(fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface),
-                singleLine = true,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent
-                ),
-                shape = RoundedCornerShape(8.dp),
-                leadingIcon = {
-                    Icon(
-                        Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            )
-            Spacer(Modifier.height(4.dp))
-
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                chunkedCategories.forEach { (category, rows) ->
-                    item(key = "emoji_header_$category", contentType = "emoji_header") {
-                        Text(
-                            category,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                    }
-                    itemsIndexed(
-                        items = rows,
-                        key = { rowIndex, _ -> "emoji_row_${category}_$rowIndex" },
-                        contentType = { _, _ -> "emoji_row" },
-                    ) { _, rowEmojis ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            rowEmojis.forEach { emoji ->
-                                val displayEmoji =
-                                    if (selectedSkinTone.isNotEmpty() && emoji in skinToneEmojis) {
-                                        emoji + selectedSkinTone
-                                    } else emoji
-                                Surface(
-                                    onClick = { onEmojiSelect(displayEmoji) },
-                                    color = Color.Transparent,
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.weight(1f).height(36.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(displayEmoji, fontSize = 20.sp)
-                                    }
-                                }
-                            }
-                            repeat(9 - rowEmojis.size) {
-                                Spacer(modifier = Modifier.weight(1f).height(36.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun openImagePicker(onImagePicked: (org.w3c.files.File?) -> Unit) {
+private fun openMultiFilePicker(onFilesPicked: (List<org.w3c.files.File>) -> Unit) {
     val input = kotlinx.browser.document.createElement("input") as
             org.w3c.dom.HTMLInputElement
     input.apply {
         type = "file"
         accept = "*/*"
+        multiple = true
         onchange = {
-            val file = files?.item(0)
-            onImagePicked(file)
+            val fileList = files
+            val picked = mutableListOf<org.w3c.files.File>()
+            if (fileList != null) {
+                for (i in 0 until fileList.length) {
+                    fileList.item(i)?.let { picked.add(it) }
+                }
+            }
+            onFilesPicked(picked)
         }
     }
     input.click()
@@ -5950,7 +6792,7 @@ private fun openImagePicker(onImagePicked: (org.w3c.files.File?) -> Unit) {
 
 private fun openSafeUrl(url: String) {
     val trimmed = url.trim()
-    if (net.winedownwednesday.web.isSafeExternalUrl(trimmed)) {
+    if (isSafeChatHttpsUrl(trimmed)) {
         kotlinx.browser.window.open(trimmed, "_blank", "noopener,noreferrer")
     }
 }
@@ -6105,15 +6947,9 @@ private fun formatFileSize(bytes: Long): String {
 
 @Composable
 fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
-    // Extract domain from URL
-    val domain = remember(attachment.titleLink) {
-        try {
-            val url = attachment.titleLink.ifEmpty { attachment.thumbUrl }
-            url.removePrefix("https://").removePrefix("http://").removePrefix("www.")
-                .substringBefore("/").substringBefore("?")
-        } catch (_: Throwable) {
-            ""
-        }
+    // Extract safe HTTPS host (rejects userinfo spoofing like https://trusted.com@evil.com)
+    val domain = remember(attachment.titleLink, attachment.thumbUrl) {
+        extractSafeHttpsHost(attachment.titleLink.ifEmpty { attachment.thumbUrl })
     }
 
     Surface(
@@ -6199,45 +7035,6 @@ fun LinkPreviewCard(attachment: ChatAttachment, modifier: Modifier = Modifier) {
                     }
                 }
             }
-        }
-    }
-}
-
-private fun parseAttachments(jsonString: String): List<ChatAttachment> {
-    if (jsonString.isBlank() || jsonString == "[]") return emptyList()
-
-    val objects = runCatching {
-        JsonInstanceProvider.json.decodeFromString<List<JsonObject>>(jsonString)
-    }.getOrElse { return emptyList() }
-
-    return objects.mapNotNull { obj ->
-        fun str(key: String): String =
-            (obj[key] as? JsonPrimitive)?.contentOrNull ?: ""
-
-        val type = str("type")
-        val title = str("title")
-        val text = str("text")
-        val titleLink = str("title_link").ifEmpty { str("og_scrape_url") }
-        val thumbUrl = str("thumb_url")
-        val imageUrl = str("image_url")
-        val assetUrl = str("asset_url")
-        val fileSize = (obj["file_size"] as? JsonPrimitive)?.longOrNull ?: 0L
-        val mimeType = str("mime_type")
-
-        if (type.isNotEmpty() || title.isNotEmpty()) {
-            ChatAttachment(
-                type = type,
-                title = title,
-                text = text,
-                titleLink = titleLink,
-                thumbUrl = thumbUrl,
-                imageUrl = imageUrl.ifEmpty { if (type != "file") assetUrl else "" },
-                fileUrl = if (type == "file") assetUrl else "",
-                fileSize = fileSize,
-                mimeType = mimeType
-            )
-        } else {
-            null
         }
     }
 }
@@ -6459,16 +7256,20 @@ fun ThreadPanel(
 
     val threadFlags = LocalFeatureFlags.current
     val todayDateKey = LocalTodayDateKey.current
+    val parity = LocalChatParity.current
+    val accent = wdwAccentColor()
+    val jumpTargetMsgId by parity.jumpScrollTargetMessageIdFlow.collectAsStateWithLifecycle()
+    val highlightedMsgId by parity.highlightedMessageIdFlow.collectAsStateWithLifecycle()
     val closePickers = {
         setThreadEmojiPickerOpen(false)
         setThreadGifPanelOpen(false)
     }
 
     threadLightboxUrl?.let { imgUrl ->
-        ImageLightboxDialog(
-            imageUrl = imgUrl,
-            onDismiss = { setThreadLightboxUrl(null) }
-        )
+        LaunchedEffect(imgUrl) {
+            parity.onOpenLightbox(listOf(LightboxPhotoItem(url = imgUrl)), 0)
+            setThreadLightboxUrl(null)
+        }
     }
 
     Card(
@@ -6492,27 +7293,112 @@ fun ThreadPanel(
                 }
             )
 
-            // Parent message preview
+            // Parent message preview (rich parity: renders cards, polls, voice notes, photos, files)
+            val parentAttachments = remember(parentMessage.attachments) {
+                parseChatAttachments(parentMessage.attachments)
+            }
+            val parentPoll = remember(parentMessage.poll) {
+                parseChatPollJson(parentMessage.poll.orEmpty())
+            }
+            val parentPhotos = remember(parentAttachments, parentMessage.userName, parentMessage.createdAt) {
+                parentAttachments.filter { it.isPhotoOrGif }.mapNotNull { att ->
+                    val full = att.imageUrl.ifEmpty { att.thumbUrl }
+                    if (full.isEmpty()) null
+                    else LightboxPhotoItem(
+                        url = full,
+                        thumbUrl = att.thumbUrl.ifEmpty { full },
+                        senderName = parentMessage.userName,
+                        createdAt = parentMessage.createdAt,
+                        isGif = att.isGif,
+                    )
+                }
+            }
+            val parentWines = remember(parentAttachments) {
+                parentAttachments.mapNotNull { it.sharedWine }
+            }
+            val parentEvents = remember(parentAttachments) {
+                parentAttachments.mapNotNull { it.sharedEvent }
+            }
+            val parentVoices = remember(parentAttachments) {
+                parentAttachments.mapNotNull { it.voiceNote }
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .heightIn(max = 220.dp),
                 shape = RoundedCornerShape(8.dp)
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
                         parentMessage.userName,
-                        color = Color(0xFFFF7F33),
+                        color = accent,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        parentMessage.text,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (parentPhotos.isNotEmpty() && !parentMessage.isDeleted) {
+                        WdwPhotoMosaicGrid(
+                            photos = parentPhotos,
+                            isMediaOnlyMessage = true,
+                            onOpenLightbox = parity.onOpenLightbox,
+                        )
+                    }
+                    if (!parentMessage.isDeleted) {
+                        parentWines.forEach { wine ->
+                            WdwSharedWineBubbleCard(
+                                data = wine,
+                                onClick = { parity.onNavigateToWineById(wine.wineId) },
+                            )
+                        }
+                        parentEvents.forEach { ev ->
+                            WdwSharedEventBubbleCard(
+                                data = ev,
+                                onClick = { parity.onNavigateToEventById(ev.eventId) },
+                            )
+                        }
+                        parentVoices.forEachIndexed { vIdx, voice ->
+                            VoiceNoteBubbleHost(
+                                attachmentKey = "${parentMessage.id}_voice_$vIdx",
+                                voiceNote = voice,
+                                isMe = false,
+                            )
+                        }
+                        if (parentPoll != null) {
+                            PollCardHost(
+                                messageId = parentMessage.id,
+                                poll = parentPoll,
+                                currentUserId = currentUserId,
+                            )
+                        }
+                    }
+                    if (parentMessage.text.isNotBlank()) {
+                        Text(
+                            parentMessage.text,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!parentMessage.isDeleted) {
+                        parentAttachments.forEach { att ->
+                            if (att.type == "file" && att.fileUrl.isNotEmpty()) {
+                                FileAttachmentCard(attachment = att)
+                            } else if (att.sharedWine == null && att.sharedEvent == null && att.voiceNote == null &&
+                                !att.isPhotoOrGif && (att.type == "og_scrape" || att.titleLink.isNotEmpty())
+                            ) {
+                                LinkPreviewCard(attachment = att)
+                            }
+                        }
+                    }
                     val parentFormattedTime = remember(
                         parentMessage.createdAt,
                         threadFlags.chatTimestamps,
@@ -6527,7 +7413,6 @@ fun ThreadPanel(
                         parentFormattedTime,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                         fontSize = 10.sp,
-                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
@@ -6602,11 +7487,17 @@ fun ThreadPanel(
                 }
             }
 
+            val firstReplyId = replies.firstOrNull()?.id
             val latestReplyId = replies.lastOrNull()?.id
             LaunchedEffect(parentMessage.id, replies.size, latestReplyId) {
                 if (replies.isEmpty()) {
                     lastSeenThreadCount = 0
                     lastSeenReplyId = null
+                    return@LaunchedEffect
+                }
+                if (jumpTargetMsgId != null && replies.any { it.id == jumpTargetMsgId }) {
+                    lastSeenThreadCount = replies.size
+                    lastSeenReplyId = latestReplyId
                     return@LaunchedEffect
                 }
                 if (!hasDoneInitialThreadScroll) {
@@ -6622,6 +7513,17 @@ fun ThreadPanel(
                 }
                 lastSeenThreadCount = replies.size
                 lastSeenReplyId = latestReplyId
+            }
+
+            // Jump-to-Reply scroll when cross-channel search or pinned message targets a thread reply
+            LaunchedEffect(jumpTargetMsgId, firstReplyId, latestReplyId, replies.size) {
+                val targetId = jumpTargetMsgId ?: return@LaunchedEffect
+                val targetIdx = replies.indexOfFirst { it.id == targetId }
+                if (targetIdx >= 0) {
+                    hasDoneInitialThreadScroll = true
+                    repliesListState.animateScrollToItem(targetIdx)
+                    parity.onClearJumpScrollTarget()
+                }
             }
 
             if (isLoadingReplies && replies.isEmpty()) {
@@ -6663,11 +7565,44 @@ fun ThreadPanel(
                 ) { reply ->
                     val isMe = reply.userId == currentUserId
                     val replyAttachments = remember(reply.attachments) {
-                        parseAttachments(reply.attachments)
+                        parseChatAttachments(reply.attachments)
                     }
+                    val replyPoll = remember(reply.poll) {
+                        parseChatPollJson(reply.poll.orEmpty())
+                    }
+                    val replyPhotos = remember(replyAttachments, reply.userName, reply.createdAt) {
+                        replyAttachments.filter { it.isPhotoOrGif }.mapNotNull { att ->
+                            val full = att.imageUrl.ifEmpty { att.thumbUrl }
+                            if (full.isEmpty()) null
+                            else LightboxPhotoItem(
+                                url = full,
+                                thumbUrl = att.thumbUrl.ifEmpty { full },
+                                senderName = reply.userName,
+                                createdAt = reply.createdAt,
+                                isGif = att.isGif,
+                            )
+                        }
+                    }
+                    val replyWines = remember(replyAttachments) { replyAttachments.mapNotNull { it.sharedWine } }
+                    val replyEvents = remember(replyAttachments) { replyAttachments.mapNotNull { it.sharedEvent } }
+                    val replyVoices = remember(replyAttachments) { replyAttachments.mapNotNull { it.voiceNote } }
+                    val replyReactions = remember(reply.id, reply.reactions) {
+                        WdwReactionCodec.mergeDisplayReactions(WdwReactionCodec.parseReactionsJson(reply.reactions))
+                    }
+                    val isCardOnlyReply = reply.text.isBlank() && (replyPoll != null || replyWines.isNotEmpty() || replyEvents.isNotEmpty())
+                    val isReplyHighlighted = highlightedMsgId == reply.id
+                    val replyOnOrangeBubble = isMe && !isCardOnlyReply
+                    val safeReplyImg = remember(reply.userImage) { sanitizeChatHttpsUrl(reply.userImage) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (isReplyHighlighted) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(accent.copy(alpha = 0.18f))
+                                } else Modifier
+                            )
                             .padding(vertical = 4.dp),
                         horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
                     ) {
@@ -6676,13 +7611,13 @@ fun ThreadPanel(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .clip(CircleShape)
-                                    .background(WdwOrange),
+                                    .background(WdwOrangeButton),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (reply.userImage.isNotEmpty()) {
+                                if (safeReplyImg.isNotEmpty()) {
                                     val ctx = LocalPlatformContext.current
-                                    val req = remember(reply.userImage, ctx) {
-                                        wdwImageRequest(ctx, reply.userImage, 128, 128, Scale.FILL, "avatar128")
+                                    val req = remember(safeReplyImg, ctx) {
+                                        wdwImageRequest(ctx, safeReplyImg, 128, 128, Scale.FILL, "avatar128")
                                     }
                                     AsyncImage(
                                         model = req,
@@ -6703,71 +7638,73 @@ fun ThreadPanel(
                         }
                         Column(
                             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
-                            modifier = Modifier.widthIn(max = 280.dp)
+                            modifier = Modifier.widthIn(max = 310.dp)
                         ) {
                             if (!isMe) {
-                                Text(reply.userName, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), fontSize = 10.sp)
+                                Text(
+                                    reply.userName,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             Surface(
-                                color = if (isMe) WdwOrange else MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(12.dp)
+                                color = when {
+                                    isCardOnlyReply -> Color.Transparent
+                                    isMe -> WdwOrange
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.wdwObserveDoubleClick(
+                                    enabled = !reply.isDeleted && !reply.id.startsWith("local-") && replyPoll == null && !isCardOnlyReply,
+                                    key = reply.id,
+                                    onDoubleClick = {
+                                        hapticVibrate(HapticDuration.TICK, HapticCategory.REACTIONS)
+                                        parity.onToggleReaction(reply.id, WdwReactionCodec.CHEERS_KEY)
+                                    },
+                                ),
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(
+                                        horizontal = if (isCardOnlyReply) 0.dp else 10.dp,
+                                        vertical = if (isCardOnlyReply) 0.dp else 6.dp,
+                                    ),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    if (replyAttachments.isNotEmpty() && !reply.isDeleted) {
-                                        replyAttachments.forEach { attachment ->
-                                            if (attachment.type == "image" ||
-                                                attachment.type == "giphy" ||
-                                                (attachment.imageUrl.isNotEmpty() && attachment.title.isEmpty())
-                                            ) {
-                                                val fullImageSource = attachment.imageUrl.ifEmpty {
-                                                    attachment.thumbUrl
-                                                }
-                                                val previewSource = attachment.thumbUrl.ifEmpty {
-                                                    fullImageSource
-                                                }
-                                                val isGif = fullImageSource.contains("tenor", ignoreCase = true) ||
-                                                    fullImageSource.endsWith(".gif", ignoreCase = true) ||
-                                                    attachment.type == "giphy"
-                                                if (previewSource.isNotEmpty()) {
-                                                    val ctx = LocalPlatformContext.current
-                                                    val req = remember(previewSource, ctx) {
-                                                        wdwImageRequest(ctx, previewSource, 480, 480, Scale.FIT, "threadMedia480")
-                                                    }
-                                                    Box {
-                                                        AsyncImage(
-                                                            model = req,
-                                                            contentDescription = if (isGif) "GIF" else "Attached Image",
-                                                            modifier = Modifier
-                                                                .widthIn(max = 220.dp)
-                                                                .heightIn(max = 180.dp)
-                                                                .clip(RoundedCornerShape(8.dp))
-                                                                .clickable { setThreadLightboxUrl(fullImageSource) },
-                                                            contentScale = ContentScale.Fit
-                                                        )
-                                                        if (isGif) {
-                                                            Surface(
-                                                                color = Color.Black.copy(alpha = 0.7f),
-                                                                shape = RoundedCornerShape(4.dp),
-                                                                modifier = Modifier
-                                                                    .align(Alignment.BottomEnd)
-                                                                    .padding(4.dp)
-                                                                    .clickable { setThreadLightboxUrl(fullImageSource) }
-                                                            ) {
-                                                                Text(
-                                                                    "GIF ▶",
-                                                                    color = Color.White,
-                                                                    fontSize = 9.sp,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                    if (!reply.isDeleted) {
+                                        if (replyPhotos.isNotEmpty()) {
+                                            WdwPhotoMosaicGrid(
+                                                photos = replyPhotos,
+                                                isMediaOnlyMessage = reply.text.isBlank(),
+                                                onOpenLightbox = parity.onOpenLightbox,
+                                            )
+                                        }
+                                        replyWines.forEach { wine ->
+                                            WdwSharedWineBubbleCard(
+                                                data = wine,
+                                                onClick = { parity.onNavigateToWineById(wine.wineId) },
+                                            )
+                                        }
+                                        replyEvents.forEach { ev ->
+                                            WdwSharedEventBubbleCard(
+                                                data = ev,
+                                                onClick = { parity.onNavigateToEventById(ev.eventId) },
+                                            )
+                                        }
+                                        replyVoices.forEachIndexed { vIdx, voice ->
+                                            VoiceNoteBubbleHost(
+                                                attachmentKey = "thread_${reply.id}_$vIdx",
+                                                voiceNote = voice,
+                                                isMe = isMe,
+                                            )
+                                        }
+                                        if (replyPoll != null) {
+                                            PollCardHost(
+                                                messageId = reply.id,
+                                                poll = replyPoll,
+                                                currentUserId = currentUserId,
+                                            )
                                         }
                                     }
                                     if (reply.isDeleted) {
@@ -6787,10 +7724,62 @@ fun ThreadPanel(
                                     }
                                     if (replyAttachments.isNotEmpty() && !reply.isDeleted) {
                                         replyAttachments.forEach { attachment ->
-                                            if (attachment.type == "file" && attachment.fileUrl.isNotEmpty()) {
+                                            if (attachment.sharedWine != null || attachment.sharedEvent != null || attachment.voiceNote != null) {
+                                                // Rendered above
+                                            } else if (attachment.type == "file" && attachment.fileUrl.isNotEmpty()) {
                                                 FileAttachmentCard(attachment = attachment)
-                                            } else if (attachment.type == "og_scrape" || attachment.title.isNotEmpty()) {
+                                            } else if (!attachment.isPhotoOrGif &&
+                                                (attachment.type == "og_scrape" || attachment.titleLink.isNotEmpty())
+                                            ) {
                                                 LinkPreviewCard(attachment = attachment)
+                                            }
+                                        }
+                                    }
+                                    if (replyReactions.isNotEmpty() && !reply.isDeleted) {
+                                        FlexBox(
+                                            config = {
+                                                direction(FlexDirection.Row)
+                                                wrap(FlexWrap.Wrap)
+                                                rowGap(4.dp)
+                                                columnGap(4.dp)
+                                            },
+                                            modifier = Modifier.widthIn(max = 260.dp),
+                                        ) {
+                                            replyReactions.forEach { r ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(
+                                                            when {
+                                                                replyOnOrangeBubble && r.own -> Color.White.copy(alpha = 0.26f)
+                                                                replyOnOrangeBubble -> Color.Black.copy(alpha = 0.16f)
+                                                                r.own -> accent.copy(alpha = 0.18f)
+                                                                else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                                            }
+                                                        )
+                                                        .semantics {
+                                                            role = Role.Button
+                                                            contentDescription = "Toggle ${r.type} reaction (${r.count})"
+                                                        }
+                                                        .clickable {
+                                                            parity.onToggleReaction(reply.id, r.type)
+                                                        }
+                                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    Text(WdwReactionCodec.resolveDisplayEmoji(r.type), fontSize = 11.sp)
+                                                    Text(
+                                                        text = "${r.count}",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = if (r.own) FontWeight.Bold else FontWeight.Normal,
+                                                        color = when {
+                                                            replyOnOrangeBubble -> Color.White
+                                                            r.own -> accent
+                                                            else -> MaterialTheme.colorScheme.onSurface
+                                                        },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -6892,6 +7881,7 @@ fun ThreadPanel(
                         },
                         isGroupChannel = isGroupChannel,
                         composerFieldModifier = composerFieldModifier,
+                        isThreadComposer = true,
                     )
                 }
             }
@@ -7421,11 +8411,11 @@ fun UserProfilePopover(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         // Block / Unblock
+                        val errorColor = MaterialTheme.colorScheme.error
+                        val accentColor = wdwAccentColor()
                         Surface(
-                            color = if (isModerationLoading) MaterialTheme.colorScheme.surfaceVariant
-                                else if (isBlocked) Color(0xFF3a3a3a) else Color(0xFFe54545).copy(
-                                alpha = 0.15f
-                            ),
+                            color = if (isModerationLoading || isBlocked) MaterialTheme.colorScheme.surfaceVariant
+                                else errorColor.copy(alpha = 0.15f),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f).clickable(
                                 enabled = !isModerationLoading
@@ -7446,7 +8436,7 @@ fun UserProfilePopover(
                                     Icon(
                                         WdwIcons.Block,
                                         contentDescription = if (isBlocked) "Unblock" else "Block",
-                                        tint = if (isBlocked) MaterialTheme.colorScheme.onSurface else Color(0xFFe54545),
+                                        tint = if (isBlocked) MaterialTheme.colorScheme.onSurface else errorColor,
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
@@ -7454,7 +8444,7 @@ fun UserProfilePopover(
                                 Text(
                                     text = if (isBlocked) "Unblock" else "Block",
                                     color = if (isModerationLoading) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                                        else if (isBlocked) MaterialTheme.colorScheme.onSurface else Color(0xFFe54545),
+                                        else if (isBlocked) MaterialTheme.colorScheme.onSurface else errorColor,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -7462,7 +8452,7 @@ fun UserProfilePopover(
                         }
                         Surface(
                             color = if (isModerationLoading) MaterialTheme.colorScheme.surfaceVariant
-                                else Color(0xFFFF7F33).copy(alpha = 0.15f),
+                                else accentColor.copy(alpha = 0.15f),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f).clickable(
                                 enabled = !isModerationLoading
@@ -7476,13 +8466,13 @@ fun UserProfilePopover(
                                 Icon(
                                     WdwIcons.Flag,
                                     contentDescription = "Report",
-                                    tint = Color(0xFFFF7F33),
+                                    tint = accentColor,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "Report",
-                                    color = Color(0xFFFF7F33),
+                                    color = accentColor,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -7691,55 +8681,6 @@ fun ReportUserDialog(
 }
 
 @Composable
-fun ImageLightboxDialog(
-    imageUrl: String,
-    onDismiss: () -> Unit
-) {
-    Dialog(onDismissRequest = onDismiss) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.9f))
-                .clickable { onDismiss() },
-            contentAlignment = Alignment.Center
-        ) {
-            val ctx = LocalPlatformContext.current
-            val lightboxReq = remember(imageUrl, ctx) {
-                wdwImageRequest(ctx, imageUrl, 1400, 1400, Scale.FIT, "chatLightbox1400")
-            }
-            AsyncImage(
-                model = lightboxReq,
-                contentDescription = "Full-size image",
-                modifier = Modifier
-                    .fillMaxWidth(0.9f)
-                    .fillMaxHeight(0.85f)
-                    .clickable { /* prevent dismiss when clicking the image */ },
-                contentScale = ContentScale.Fit
-            )
-            // Close button
-            Surface(
-                color = Color.Black.copy(alpha = 0.6f),
-                shape = CircleShape,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(16.dp)
-                    .size(40.dp)
-                    .clickable { onDismiss() }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun ForwardMessageDialog(
     message: JsChatMessage,
     channels: List<JsChatChannel>,
@@ -7845,123 +8786,6 @@ fun ForwardMessageDialog(
                             .padding(end = 2.dp),
                         style    = wdwScrollbarStyle()
                     )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Channel Info Panel — shows members and channel details
- */
-@Composable
-fun ChannelInfoPanel(
-    channelName: String,
-    members: List<JsChannelMember>,
-    onDismiss: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        channelName,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-                    Text(
-                        "${members.size} members",
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                        fontSize = 11.sp
-                    )
-                }
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = "Close",
-                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.size(18.dp).clickable { onDismiss() }
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
-                items(
-                    items = members,
-                    key = { it.userId },
-                    contentType = { "channel_member" }
-                ) { member ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box {
-                            if (member.userImage.isNotEmpty()) {
-                                val ctx = LocalPlatformContext.current
-                                val req = remember(member.userImage, ctx) {
-                                    wdwImageRequest(ctx, member.userImage, 128, 128, Scale.FILL, "avatar128")
-                                }
-                                AsyncImage(
-                                    model = req,
-                                    contentDescription = member.userName,
-                                    modifier = Modifier.size(28.dp).clip(CircleShape),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(WdwOrange),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        member.userName.take(1).uppercase(),
-                                        color = Color.White,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                            // Online indicator
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (member.online) Color(0xFF4CAF50) else
-                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                                    )
-                                    .align(Alignment.BottomEnd)
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            member.userName,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 13.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (member.role == "owner" || member.role == "admin") {
-                            Surface(
-                                color = Color(0xFFFF7F33).copy(alpha = 0.2f),
-                                shape = RoundedCornerShape(4.dp)
-                            ) {
-                                Text(
-                                    member.role,
-                                    color = Color(0xFFFF7F33),
-                                    fontSize = 9.sp,
-                                    modifier = Modifier
-                                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }

@@ -23,6 +23,59 @@ window.wdwStreamBridge = {
     _streamImportRetryCount: 0,
     _connectingClient: null,
     _lastRefreshAt: 0,
+    _jumpedChannels: new Set(),
+    _pollSnapshots: new Map(),
+    _pinnedIdsByChannel: new Map(),
+    // Voice note single-active HTMLAudioElement playback manager
+    _audioEl: null,
+    _activeAudioKey: null,
+    _activeAudioDurationHint: 0,
+    _audioRate: 1.0,
+    _audioStateCallback: null,
+    _pendingSeek: null,
+    // Voice note MediaRecorder + AnalyserNode state
+    _recorderGeneration: 0,
+    _pendingStopReject: null,
+    _recorder: null,
+    _recorderStream: null,
+    _recorderChunks: [],
+    _recorderSamples: [],
+    _recorderAudioCtx: null,
+    _recorderMeterTimer: null,
+    _recorderStartedAt: 0,
+    _recorderMimeType: '',
+    _recorderExtension: 'm4a',
+
+    _asString: function(v) {
+        if (typeof v === 'string') return v;
+        if (v === null || v === undefined) return '';
+        if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+        return '';
+    },
+
+    _safeIso: function(v) {
+        if (!v) return '';
+        try {
+            const d = v instanceof Date ? v : new Date(v);
+            return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+        } catch (_) {
+            return '';
+        }
+    },
+
+    /**
+     * Read-only lookup for an already-initialized active channel.
+     * Never instantiates phantom empty channels inside client.activeChannels.
+     */
+    _findActiveChannel: function(channelId) {
+        if (!this.client || !channelId) return null;
+        const cid = 'messaging:' + channelId;
+        const ch = (this.client.activeChannels && this.client.activeChannels[cid]) ||
+            (this.currentChannel && this.currentChannel.id === channelId ? this.currentChannel : null);
+        if (!ch) return null;
+        if (ch.initialized || (ch.data && Object.keys(ch.data).length > 0)) return ch;
+        return null;
+    },
 
     /**
      * Resolves a Stream channel by ID without relying on mutable currentChannel.
@@ -33,6 +86,45 @@ window.wdwStreamBridge = {
         return (this.client.activeChannels && this.client.activeChannels[cid]) ||
             (this.currentChannel && this.currentChannel.id === channelId ? this.currentChannel : null) ||
             this.client.channel('messaging', channelId);
+    },
+
+    _syncPollSnapshot: function(rawPoll) {
+        const mapped = this._mapPoll(rawPoll);
+        if (!mapped || !mapped.id) return null;
+        this._pollSnapshots.set(mapped.id, mapped);
+        if (this.client && this.client.activeChannels) {
+            const channels = Object.values(this.client.activeChannels);
+            for (const ch of channels) {
+                const msgs = ch?.state?.messages;
+                if (Array.isArray(msgs)) {
+                    for (const m of msgs) {
+                        if (m && (m.poll_id === mapped.id || m.poll?.id === mapped.id)) {
+                            m.poll = rawPoll;
+                        }
+                    }
+                }
+            }
+        }
+        return mapped;
+    },
+
+    _allowedImageMimes: new Set([
+        'image/jpeg',
+        'image/jpg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+        'image/heic',
+        'image/heif',
+    ]),
+
+    _isAllowedRasterImageFile: function(file) {
+        if (!file) return false;
+        const mime = this._asString(file.type).trim().toLowerCase();
+        if (!this._allowedImageMimes.has(mime)) return false;
+        const maxBytes = 15 * 1024 * 1024;
+        if (typeof file.size === 'number' && file.size > maxBytes) return false;
+        return true;
     },
 
     /**
@@ -135,9 +227,11 @@ window.wdwStreamBridge = {
                     this.initialized = false;
                     this._connectedToken = null;
                     this._fullHistoryLoaded.clear();
+                    this._jumpedChannels.clear();
                 }
 
                 this._fullHistoryLoaded.clear();
+                this._jumpedChannels.clear();
                 // Instantiate a fresh StreamChat client per connection rather than
                 // StreamChat.getInstance() singleton so delayed tokenManager.reset()
                 // timers and stale WS _reconnect loops from prior sessions can never
@@ -225,18 +319,43 @@ window.wdwStreamBridge = {
                 // Clean up any previous listener before attaching a new one
                 this._cleanupListener();
                 this._unsubscribe = this.client.on((event) => {
+                    if (event.poll && event.poll.id) {
+                        this._syncPollSnapshot(event.poll);
+                    }
+                    const chId = event.cid
+                        ? event.cid.replace('messaging:', '')
+                        : (event.channel_id || '');
+                    const msgId = this._asString(event.message?.id || event.poll_vote?.message_id);
+                    let pinnedChanged = false;
+                    if (event.type === 'message.updated' && event.message && msgId) {
+                        const isPinnedNow = Boolean(event.message.pinned || event.message.pinned_at);
+                        const knownPins = chId ? this._pinnedIdsByChannel.get(chId) : null;
+                        if (knownPins) {
+                            const wasPinned = knownPins.has(msgId);
+                            pinnedChanged = wasPinned !== isPinnedNow;
+                            if (isPinnedNow) knownPins.add(msgId);
+                            else knownPins.delete(msgId);
+                        } else {
+                            // Channel pinned list not yet loaded: only trigger refresh when pinned=true
+                            pinnedChanged = isPinnedNow;
+                        }
+                    }
                     const mappedEvent = {
-                        type: event.type,
-                        userId: event.user?.id || '',
-                        userName: event.user?.name || event.user?.id || '',
-                        channelId: event.cid
-                            ? event.cid.replace('messaging:', '')
-                            : (event.channel_id || ''),
-                        parentId: event.message?.parent_id || null
+                        type: this._asString(event.type),
+                        userId: this._asString(event.user?.id || event.poll_vote?.user_id),
+                        userName: this._asString(event.user?.name || event.user?.id),
+                        channelId: this._asString(chId),
+                        parentId: event.message?.parent_id ? this._asString(event.message.parent_id) : null,
+                        messageId: msgId,
+                        pollId: this._asString(event.poll?.id || event.poll_vote?.poll_id),
+                        pinnedChanged: pinnedChanged,
                     };
 
                     if (event.type === 'connection.recovered') {
                         this._fullHistoryLoaded.clear();
+                        this._jumpedChannels.clear();
+                        this._pollSnapshots.clear();
+                        this._pinnedIdsByChannel.clear();
                         this.messageCallbacks.forEach(cb => cb(mappedEvent));
                     } else if (event.type === 'connection.changed') {
                         mappedEvent.type = event.online === false ? 'connection.offline' : 'connection.online';
@@ -246,15 +365,28 @@ window.wdwStreamBridge = {
                     } else if (event.type === 'channel.truncated') {
                         if (mappedEvent.channelId) {
                             this._fullHistoryLoaded.delete(mappedEvent.channelId);
+                            this._jumpedChannels.delete(mappedEvent.channelId);
                         }
                         this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                    } else if (event.type === 'message.new' || event.type === 'message.deleted' || event.type === 'message.updated') {
-                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                    } else if (event.type === 'message.read') {
-                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                    } else if (event.type === 'reaction.new' || event.type === 'reaction.deleted' || event.type === 'reaction.updated') {
-                        this.messageCallbacks.forEach(cb => cb(mappedEvent));
-                    } else if (event.type === 'typing.start' || event.type === 'typing.stop') {
+                    } else if (
+                        event.type === 'message.new' ||
+                        event.type === 'message.deleted' ||
+                        event.type === 'message.updated' ||
+                        event.type === 'message.read' ||
+                        event.type === 'reaction.new' ||
+                        event.type === 'reaction.deleted' ||
+                        event.type === 'reaction.updated' ||
+                        event.type === 'typing.start' ||
+                        event.type === 'typing.stop' ||
+                        event.type === 'poll.vote_casted' ||
+                        event.type === 'poll.vote_changed' ||
+                        event.type === 'poll.vote_removed' ||
+                        event.type === 'poll.updated' ||
+                        event.type === 'poll.closed' ||
+                        event.type === 'channel.updated' ||
+                        event.type === 'user.presence.changed' ||
+                        event.type === 'notification.channel_mutes_updated'
+                    ) {
                         this.messageCallbacks.forEach(cb => cb(mappedEvent));
                     }
                 });
@@ -265,6 +397,85 @@ window.wdwStreamBridge = {
                 throw error;
             }
         });
+    },
+
+    /**
+     * Maps a Stream Poll object to a canonical serializable shape.
+     * Treats poll.own_votes as authoritative server state.
+     */
+    _mapPoll: function(poll) {
+        if (!poll || !poll.id) return null;
+        const mapVote = (v) => ({
+            id: this._asString(v?.id),
+            option_id: this._asString(v?.option_id),
+            answer_text: this._asString(v?.answer_text),
+            user_id: this._asString(v?.user_id || v?.user?.id),
+            user_name: this._asString(v?.user?.name || v?.user?.id),
+            created_at: this._safeIso(v?.created_at),
+        });
+        return {
+            id: this._asString(poll.id),
+            name: this._asString(poll.name),
+            description: this._asString(poll.description),
+            options: Array.isArray(poll.options)
+                ? poll.options
+                    .map(o => ({ id: this._asString(o?.id), text: this._asString(o?.text) }))
+                    .filter(o => o.id)
+                : [],
+            vote_counts_by_option: poll.vote_counts_by_option || {},
+            vote_count: typeof poll.vote_count === 'number' ? poll.vote_count : 0,
+            own_votes: Array.isArray(poll.own_votes) ? poll.own_votes.map(mapVote) : [],
+            latest_answers: Array.isArray(poll.latest_answers) ? poll.latest_answers.map(mapVote) : [],
+            answers_count: typeof poll.answers_count === 'number' ? poll.answers_count : 0,
+            enforce_unique_vote: Boolean(poll.enforce_unique_vote),
+            max_votes_allowed: typeof poll.max_votes_allowed === 'number' ? poll.max_votes_allowed : null,
+            voting_visibility: this._asString(poll.voting_visibility) || 'public',
+            allow_answers: Boolean(poll.allow_answers),
+            allow_user_suggested_options: Boolean(poll.allow_user_suggested_options),
+            is_closed: Boolean(poll.is_closed),
+            created_by_id: this._asString(poll.created_by_id || poll.created_by?.id),
+        };
+    },
+
+    /**
+     * Formats human-readable last-message previews for channel list rows across all attachment types.
+     * Strictly returns a JS string (never a non-string primitive/object that traps Kotlin/Wasm).
+     */
+    _formatLastMessagePreview: function(m) {
+        if (!m) return '';
+        if (m.type === 'deleted') return 'Message deleted';
+        if (m.poll || m.poll_id) {
+            const q = this._asString(m.poll && m.poll.name) || 'Poll';
+            return '\uD83D\uDCCA Poll: ' + q;
+        }
+        const trimmedText = typeof m.text === 'string' ? m.text.trim() : '';
+        if (trimmedText) return trimmedText;
+        const atts = Array.isArray(m.attachments) ? m.attachments : [];
+        if (atts.length === 0) return '';
+        const voice = atts.find(a => a && a.type === 'voiceRecording');
+        if (voice) {
+            const dur = typeof voice.duration === 'number' && Number.isFinite(voice.duration) && voice.duration > 0
+                ? Math.round(voice.duration)
+                : 0;
+            if (dur > 0) {
+                const mins = Math.floor(dur / 60);
+                const secs = dur % 60;
+                return '\uD83C\uDFA4 Voice note (' + mins + ':' + (secs < 10 ? '0' + secs : String(secs)) + ')';
+            }
+            return '\uD83C\uDFA4 Voice note';
+        }
+        const wine = atts.find(a => a && a.type === 'wdw_wine');
+        if (wine) return '\uD83C\uDF77 ' + (this._asString(wine.name) || this._asString(wine.title) || 'Shared wine');
+        const ev = atts.find(a => a && a.type === 'wdw_event');
+        if (ev) return '\uD83D\uDCC5 ' + (this._asString(ev.name) || this._asString(ev.title) || 'Shared gathering');
+        const giphy = atts.find(a => a && a.type === 'giphy');
+        if (giphy) return 'GIF';
+        const imgs = atts.filter(a => a && (a.type === 'image' || (a.image_url && !a.title && a.type !== 'file')));
+        if (imgs.length === 1) return '\uD83D\uDCF7 Photo';
+        if (imgs.length > 1) return '\uD83D\uDCF7 ' + imgs.length + ' photos';
+        const fileAtt = atts.find(a => a && a.type === 'file');
+        if (fileAtt) return '\uD83D\uDCCE ' + (this._asString(fileAtt.title) || 'File');
+        return this._asString(atts[0]?.title) || this._asString(atts[0]?.fallback) || '';
     },
 
     /**
@@ -279,17 +490,19 @@ window.wdwStreamBridge = {
                 reactions[type] = { count, own: ownReaction };
             }
         }
+        const ownReactionTypes = Array.isArray(m.own_reactions)
+            ? m.own_reactions.map(r => r && this._asString(r.type)).filter(Boolean)
+            : [];
 
         const isMessageDeleted = m.type === 'deleted';
         let readStatus = "sent";
-        
-        if (channel && channel.state && channel.state.read) {
-            const msgTime = new Date(m.created_at).getTime();
+        const msgTime = m.created_at ? new Date(m.created_at).getTime() : NaN;
+        if (channel && channel.state && channel.state.read && !Number.isNaN(msgTime)) {
             let isReadByOther = false;
             for (const [userId, readState] of Object.entries(channel.state.read)) {
-                if (userId !== m.user?.id) {
+                if (userId !== m.user?.id && readState && readState.last_read) {
                     const readTime = new Date(readState.last_read).getTime();
-                    if (readTime >= msgTime) {
+                    if (!Number.isNaN(readTime) && readTime >= msgTime) {
                         isReadByOther = true;
                         break;
                     }
@@ -297,25 +510,36 @@ window.wdwStreamBridge = {
             }
             readStatus = isReadByOther ? "read" : "delivered";
         }
-        
+
+        const rawPollId = this._asString(m.poll_id || m.poll?.id);
+        // Prefer latest live poll snapshot over potentially stale channel.state.messages[i].poll
+        const cachedPoll = rawPollId ? this._pollSnapshots.get(rawPollId) : null;
+        const mappedPoll = cachedPoll || (m.poll ? this._mapPoll(m.poll) : null);
+
         return {
-            id: m.id,
-            text: isMessageDeleted ? 'This message was deleted.' : (m.text || ''),
-            userId: m.user?.id || '',
-            userName: m.user?.name || m.user?.id || '',
+            id: this._asString(m.id),
+            text: isMessageDeleted ? 'This message was deleted.' : this._asString(m.text),
+            userId: this._asString(m.user?.id),
+            userName: this._asString(m.user?.name || m.user?.id),
             userImage: this._sanitizeImageUrl(m.user?.image),
-            createdAt: new Date(m.created_at).toISOString(),
-            parentId: m.parent_id || '',
-            replyCount: m.reply_count || 0,
-            quotedText: m.quoted_message?.text || '',
-            quotedUserName: m.quoted_message?.user?.name || m.quoted_message?.user?.id || '',
+            createdAt: this._safeIso(m.created_at),
+            parentId: this._asString(m.parent_id),
+            replyCount: typeof m.reply_count === 'number' ? m.reply_count : 0,
+            quotedMessageId: this._asString(m.quoted_message_id || m.quoted_message?.id),
+            quotedText: this._asString(m.quoted_message?.text),
+            quotedUserName: this._asString(m.quoted_message?.user?.name || m.quoted_message?.user?.id),
             reactions: JSON.stringify(reactions),
-            attachments: JSON.stringify(m.attachments || []),
+            ownReactions: JSON.stringify(ownReactionTypes),
+            attachments: JSON.stringify(Array.isArray(m.attachments) ? m.attachments : []),
             isDeleted: isMessageDeleted,
+            isSystem: m.type === 'system',
             readStatus: readStatus,
             isMentioned: Array.isArray(m.mentioned_users) && !!this.client && m.mentioned_users.some(u => u.id === this.client.userID),
-            userOnline: m.user?.online || false,
-            pinned: !!m.pinned_at
+            userOnline: Boolean(m.user?.online),
+            pinned: Boolean(m.pinned_at),
+            pinnedAt: this._safeIso(m.pinned_at),
+            pollId: rawPollId || (mappedPoll ? mappedPoll.id : ''),
+            poll: mappedPoll ? JSON.stringify(mappedPoll) : '',
         };
     },
 
@@ -394,14 +618,41 @@ window.wdwStreamBridge = {
     _botUserIds: ['vino-bot'],
 
     /**
-     * Returns a usable image URL or empty string.
-     * Filters out URLs known to cause CORS errors or 403s.
+     * Strict HTTPS-only validator for untrusted chat media/audio/links.
+     * Rejects embedded userinfo (`@`), backslashes, control/BiDi chars,
+     * empty/trailing-dot/loopback hosts, and URLs > 2048 chars.
+     */
+    _isSafeHttpsUrl: function(url) {
+        if (typeof url !== 'string') return false;
+        const trimmed = url.trim();
+        if (!trimmed || trimmed.length > 2048) return false;
+        if (/[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\\]/.test(trimmed)) return false;
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol !== 'https:') return false;
+            if (parsed.username || parsed.password) return false;
+            const host = (parsed.hostname || '').toLowerCase();
+            if (!host || !host.includes('.') || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
+                return false;
+            }
+            if (host === '127.0.0.1' || host === '0.0.0.0' || host.endsWith('.localhost')) {
+                return false;
+            }
+            return true;
+        } catch (_) {
+            return false;
+        }
+    },
+
+    /**
+     * Returns a usable HTTPS image URL or empty string.
+     * Filters out non-HTTPS schemes and URLs known to cause CORS errors or 403s.
      */
     _sanitizeImageUrl: function(url) {
-        if (!url) return '';
+        if (!url || !this._isSafeHttpsUrl(url)) return '';
         // Google's default profile icon blocks CORS from other origins
         if (url.includes('google.com/images/branding/')) return '';
-        return url;
+        return url.trim();
     },
 
     /**
@@ -471,17 +722,63 @@ window.wdwStreamBridge = {
             }
         }
 
+        const lastMsg = c.state?.messages?.[c.state.messages.length - 1] || null;
+
+        let isMuted = false;
+        try {
+            if (typeof c.muteStatus === 'function') {
+                isMuted = Boolean(c.muteStatus()?.muted);
+            }
+        } catch (_) {
+            const now = Date.now();
+            const mutedList = this.client?.mutedChannels || [];
+            isMuted = mutedList.some(mc => {
+                if (mc?.channel?.cid !== c.cid) return false;
+                if (!mc.expires) return true;
+                const expMs = new Date(mc.expires).getTime();
+                return Number.isNaN(expMs) || expMs > now;
+            });
+        }
+
+        const ownCaps = Array.isArray(c.data?.own_capabilities) ? c.data.own_capabilities : [];
+        const readStates = [];
+        let ownLastReadAt = '';
+        let ownLastReadMessageId = '';
+        if (c.state && c.state.read) {
+            for (const [uid, rs] of Object.entries(c.state.read)) {
+                if (!rs || !rs.last_read) continue;
+                const iso = this._safeIso(rs.last_read);
+                if (!iso) continue;
+                if (uid === currentUserId) {
+                    ownLastReadAt = iso;
+                    ownLastReadMessageId = this._asString(rs.last_read_message_id);
+                } else {
+                    readStates.push({
+                        userId: this._asString(uid),
+                        userName: this._asString(rs.user?.name || rs.user?.id || uid),
+                        userImage: this._sanitizeImageUrl(rs.user?.image),
+                        lastRead: iso,
+                    });
+                }
+            }
+        }
+
         return {
-            id: c.id,
-            cid: c.cid,
-            name: channelName,
+            id: this._asString(c.id),
+            cid: this._asString(c.cid),
+            name: this._asString(channelName),
             image: channelImage,
-            lastMessage: c.state.messages[c.state.messages.length - 1]?.text || '',
-            lastMessageUserId: c.state.messages[c.state.messages.length - 1]?.user?.id || '',
-            unreadCount: c.countUnread(),
+            lastMessage: this._formatLastMessagePreview(lastMsg),
+            lastMessageUserId: this._asString(lastMsg?.user?.id),
+            unreadCount: typeof c.countUnread === 'function' ? c.countUnread() : 0,
             isDirectMessage: isDM,
-            otherUserOnline: otherUserOnline,
-            otherUserId: otherUserId
+            otherUserOnline: Boolean(otherUserOnline),
+            otherUserId: this._asString(otherUserId),
+            muted: isMuted,
+            ownCapabilities: JSON.stringify(ownCaps),
+            readStates: JSON.stringify(readStates),
+            ownLastReadAt: ownLastReadAt,
+            ownLastReadMessageId: ownLastReadMessageId,
         };
     },
 
@@ -528,18 +825,24 @@ window.wdwStreamBridge = {
             }
 
             const needsFullHistory = !this._fullHistoryLoaded.has(channelId);
+            const wasJumped = this._jumpedChannels.has(channelId);
             if (!channel.initialized) {
                 await channel.watch({ messages: { limit: 50 } });
                 if (this.client !== client || !this.initialized) {
                     throw new Error("Stream client disconnected");
                 }
                 this._fullHistoryLoaded.add(channelId);
-            } else if (forceRefresh || needsFullHistory) {
-                await channel.query({ messages: { limit: 50 } });
+                this._jumpedChannels.delete(channelId);
+            } else if (forceRefresh || needsFullHistory || wasJumped) {
+                if (wasJumped && channel.state && typeof channel.state.clearMessages === 'function') {
+                    channel.state.clearMessages();
+                }
+                await channel.query({ messages: { limit: 50 } }, 'latest');
                 if (this.client !== client || !this.initialized) {
                     throw new Error("Stream client disconnected");
                 }
                 this._fullHistoryLoaded.add(channelId);
+                this._jumpedChannels.delete(channelId);
             }
 
             if (this.client !== client || !this.initialized) {
@@ -580,11 +883,18 @@ window.wdwStreamBridge = {
      * Uploads an image and sends a message with it attached
      */
     sendImageMessage: async function(channelId, text, file, parentId = null) {
-        if (!this.client || !file) return null;
+        const client = this.client;
+        const gen = this._connectGeneration;
+        if (!client || !this.initialized || !this._isAllowedRasterImageFile(file)) return null;
         try {
-            const channel = this.client.channel('messaging', channelId);
+            const channel = this._resolveChannel(channelId);
+            if (!channel) return null;
             const response = await channel.sendImage(file);
-            const imageUrl = response.file;
+            if (this.client !== client || this._connectGeneration !== gen || !this.initialized) {
+                return null;
+            }
+            const imageUrl = response?.file;
+            if (!imageUrl || !this._isSafeHttpsUrl(imageUrl)) return null;
             const mentionedUsers = text ? this._extractMentions(text, channel) : [];
             
             const payload = {
@@ -592,7 +902,7 @@ window.wdwStreamBridge = {
                 attachments: [{
                     type: 'image',
                     image_url: imageUrl,
-                    fallback: file.name
+                    fallback: this._asString(file.name) || 'image'
                 }]
             };
             if (mentionedUsers.length > 0) {
@@ -615,11 +925,22 @@ window.wdwStreamBridge = {
      * Uploads a file (PDF, doc, etc.) and sends a message with it attached
      */
     sendFileMessage: async function(channelId, text, file, parentId = null) {
-        if (!this.client || !file) return null;
+        const client = this.client;
+        const gen = this._connectGeneration;
+        if (!client || !this.initialized || !file) return null;
+        const maxBytes = 25 * 1024 * 1024;
+        if (typeof file.size === 'number' && file.size > maxBytes) return null;
+        const lowerMime = this._asString(file.type).trim().toLowerCase();
+        if (lowerMime === 'image/svg+xml' || lowerMime === 'text/html') return null;
         try {
-            const channel = this.client.channel('messaging', channelId);
+            const channel = this._resolveChannel(channelId);
+            if (!channel) return null;
             const response = await channel.sendFile(file);
-            const fileUrl = response.file;
+            if (this.client !== client || this._connectGeneration !== gen || !this.initialized) {
+                return null;
+            }
+            const fileUrl = response?.file;
+            if (!fileUrl || !this._isSafeHttpsUrl(fileUrl)) return null;
             const mentionedUsers = text ? this._extractMentions(text, channel) : [];
             
             const payload = {
@@ -627,8 +948,8 @@ window.wdwStreamBridge = {
                 attachments: [{
                     type: 'file',
                     asset_url: fileUrl,
-                    title: file.name,
-                    file_size: file.size,
+                    title: this._asString(file.name) || 'file',
+                    file_size: file.size || 0,
                     mime_type: file.type || 'application/octet-stream'
                 }]
             };
@@ -1034,8 +1355,16 @@ window.wdwStreamBridge = {
                 ? this.currentChannel
                 : (this.client.activeChannels && this.client.activeChannels[cid]) ||
                     this.client.channel('messaging', channelId);
-            const response = await channel.getPinnedMessages({ limit: 50 });
-            const pinned = (response && response.messages) || [];
+            const response = await channel.getPinnedMessages({ limit: 50 }, [{ pinned_at: -1 }]);
+            const pinned = ((response && response.messages) || []).slice().sort((a, b) => {
+                const ta = a && a.pinned_at ? new Date(a.pinned_at).getTime() : 0;
+                const tb = b && b.pinned_at ? new Date(b.pinned_at).getTime() : 0;
+                return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+            });
+            this._pinnedIdsByChannel.set(
+                channelId,
+                new Set(pinned.map(m => m && this._asString(m.id)).filter(Boolean)),
+            );
             return pinned.map(m => this._mapMessage(m, channel));
         } catch (error) {
             console.error("StreamBridge: Error getting pinned messages:", error);
@@ -1047,18 +1376,19 @@ window.wdwStreamBridge = {
      * Sends a message with a GIF attachment
      */
     sendGiphyMessage: async function(channelId, gifUrl, gifTitle, parentId = null) {
-        if (!this.client) return null;
+        if (!this.client || !this._isSafeHttpsUrl(gifUrl)) return null;
         try {
+            const safeUrl = gifUrl.trim();
             const channel = this.client.channel('messaging', channelId);
             const payload = {
                 text: '',
                 attachments: [{
                     type: 'giphy',
-                    image_url: gifUrl,
-                    thumb_url: gifUrl,
+                    image_url: safeUrl,
+                    thumb_url: safeUrl,
                     title: gifTitle || 'GIF',
-                    title_link: gifUrl,
-                    giphy: { original: { url: gifUrl } }
+                    title_link: safeUrl,
+                    giphy: { original: { url: safeUrl } }
                 }]
             };
             if (parentId) {
@@ -1098,12 +1428,12 @@ window.wdwStreamBridge = {
                 members = Object.values(channel.state.members || {});
             }
             return members.map(m => ({
-                userId: m.user?.id || m.user_id || '',
-                userName: m.user?.name || m.user?.id || m.user_id || '',
+                userId: this._asString(m.user?.id || m.user_id),
+                userName: this._asString(m.user?.name || m.user?.id || m.user_id),
                 userImage: this._sanitizeImageUrl(m.user?.image),
-                role: m.role || 'member',
-                online: m.user?.online || false,
-                lastActive: m.user?.last_active ? new Date(m.user.last_active).toISOString() : ''
+                role: this._asString(m.role) || 'member',
+                online: Boolean(m.user?.online),
+                lastActive: this._safeIso(m.user?.last_active)
             }));
         } catch (error) {
             console.error("StreamBridge: Error getting channel members:", error);
@@ -1187,9 +1517,987 @@ window.wdwStreamBridge = {
     },
 
     /**
+     * Uploads up to 6 raster images (excluding SVG) and sends them together in one multi-photo message.
+     * Separates thread parentId from quotedMessageId and cleans up orphaned uploads on abort.
+     */
+    sendImageMessages: async function(channelId, text, files, parentId = null, quotedMessageId = null) {
+        const client = this.client;
+        const gen = this._connectGeneration;
+        if (!client || !this.initialized || !files || files.length === 0) return null;
+        const uploadedUrls = [];
+        let channel = null;
+        try {
+            channel = this._resolveChannel(channelId);
+            if (!channel) return null;
+            const validFiles = [];
+            for (let i = 0; i < files.length && validFiles.length < 6; i++) {
+                if (this._isAllowedRasterImageFile(files[i])) {
+                    validFiles.push(files[i]);
+                }
+            }
+            if (validFiles.length === 0) return null;
+            const attachments = [];
+            for (let i = 0; i < validFiles.length; i++) {
+                const f = validFiles[i];
+                const resp = await channel.sendImage(f);
+                if (this.client !== client || this._connectGeneration !== gen || !this.initialized) {
+                    throw new Error("Stream client disconnected during upload");
+                }
+                if (resp && resp.file && this._isSafeHttpsUrl(resp.file)) {
+                    uploadedUrls.push(resp.file);
+                    attachments.push({
+                        type: 'image',
+                        image_url: resp.file,
+                        fallback: this._asString(f.name) || 'image',
+                    });
+                }
+            }
+            if (attachments.length === 0) return null;
+            const mentionedUsers = text ? this._extractMentions(text, channel) : [];
+            const payload = {
+                text: text || '',
+                attachments,
+            };
+            if (mentionedUsers.length > 0) {
+                payload.mentioned_users = mentionedUsers;
+            }
+            if (parentId) {
+                payload.parent_id = parentId;
+                payload.show_in_channel = true;
+            }
+            if (quotedMessageId) {
+                payload.quoted_message_id = quotedMessageId;
+            }
+            const msgResponse = await channel.sendMessage(payload);
+            return this._mapMessage(msgResponse.message, channel);
+        } catch (error) {
+            if (channel && typeof channel.deleteImage === 'function' && uploadedUrls.length > 0) {
+                uploadedUrls.forEach(u => {
+                    try { Promise.resolve(channel.deleteImage(u)).catch(() => {}); } catch (_) {}
+                });
+            }
+            console.error("StreamBridge: Error sending multi-image message:", error);
+            return null;
+        }
+    },
+
+    /**
+     * Sends a custom cross-platform attachment card (e.g. wdw_wine, wdw_event)
+     * without clearing composer state. Preserves thread parent_id and quoted_message_id.
+     */
+    sendCustomAttachmentMessage: async function(channelId, attachmentJson, parentId = null, quotedMessageId = null) {
+        const client = this.client;
+        const gen = this._connectGeneration;
+        if (!client || !this.initialized || !attachmentJson) return null;
+        try {
+            const parsed = JSON.parse(attachmentJson);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+            if (parsed.type !== 'wdw_wine' && parsed.type !== 'wdw_event') return null;
+            // Enforce rule: never emit title_link or og_scrape_url on custom cards
+            delete parsed.title_link;
+            delete parsed.og_scrape_url;
+            if (parsed.image_url !== undefined) {
+                parsed.image_url = this._sanitizeImageUrl(parsed.image_url);
+            }
+            const channel = this._resolveChannel(channelId);
+            if (!channel) return null;
+            const payload = {
+                text: '',
+                attachments: [parsed],
+            };
+            if (parentId) {
+                payload.parent_id = parentId;
+                payload.show_in_channel = true;
+            }
+            if (quotedMessageId) {
+                payload.quoted_message_id = quotedMessageId;
+            }
+            const response = await channel.sendMessage(payload);
+            if (this.client !== client || this._connectGeneration !== gen) return null;
+            return this._mapMessage(response.message, channel);
+        } catch (error) {
+            console.error("StreamBridge: Error sending custom card:", error);
+            return null;
+        }
+    },
+
+    // ─── Native Stream Live Polls ─────────────────────────────────────────────
+
+    createPollMessage: async function(channelId, pollConfigJson, parentId = null, quotedMessageId = null) {
+        const client = this.client;
+        const gen = this._connectGeneration;
+        if (!client || !this.initialized || !pollConfigJson) {
+            throw new Error("Stream client not connected");
+        }
+        const config = JSON.parse(pollConfigJson);
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            throw new Error("Invalid poll configuration");
+        }
+        const channel = this._resolveChannel(channelId);
+        if (!channel) {
+            throw new Error("Invalid channel ID");
+        }
+        const created = await client.createPoll(config);
+        if (this.client !== client || this._connectGeneration !== gen || !this.initialized) {
+            throw new Error("Stream client disconnected");
+        }
+        const rawPoll = created?.poll || created;
+        const pollId = this._asString(rawPoll?.id);
+        if (!pollId) {
+            throw new Error("Failed to create poll");
+        }
+        this._syncPollSnapshot(rawPoll);
+        const payload = {
+            text: '',
+            poll_id: pollId,
+        };
+        if (parentId) {
+            payload.parent_id = parentId;
+            payload.show_in_channel = true;
+        }
+        if (quotedMessageId) {
+            payload.quoted_message_id = quotedMessageId;
+        }
+        let msgResp;
+        try {
+            msgResp = await channel.sendMessage(payload);
+        } catch (sendErr) {
+            // Avoid leaving orphaned polls when channel.sendMessage rejects (e.g. polls disabled on channel)
+            this._pollSnapshots.delete(pollId);
+            if (typeof client.deletePoll === 'function') {
+                try { await client.deletePoll(pollId); } catch (_) {}
+            }
+            throw sendErr;
+        }
+        return this._mapMessage(msgResp.message, channel);
+    },
+
+    castPollVote: async function(messageId, pollId, optionId) {
+        if (!this.client || !messageId || !pollId || !optionId) return '';
+        try {
+            await this.client.castPollVote(messageId, pollId, { option_id: optionId });
+            const fresh = await this.client.getPoll(pollId);
+            const mapped = this._syncPollSnapshot(fresh?.poll || fresh);
+            return mapped ? JSON.stringify(mapped) : '';
+        } catch (error) {
+            console.error("StreamBridge: Error casting poll vote:", error);
+            return '';
+        }
+    },
+
+    removePollVote: async function(messageId, pollId, voteId) {
+        if (!this.client || !messageId || !pollId || !voteId) return '';
+        try {
+            await this.client.removePollVote(messageId, pollId, voteId);
+            const fresh = await this.client.getPoll(pollId);
+            const mapped = this._syncPollSnapshot(fresh?.poll || fresh);
+            return mapped ? JSON.stringify(mapped) : '';
+        } catch (error) {
+            console.error("StreamBridge: Error removing poll vote:", error);
+            return '';
+        }
+    },
+
+    createPollOption: async function(pollId, text) {
+        if (!this.client || !pollId || !text) return '';
+        try {
+            await this.client.createPollOption(pollId, { text: String(text).trim() });
+            const fresh = await this.client.getPoll(pollId);
+            const mapped = this._syncPollSnapshot(fresh?.poll || fresh);
+            return mapped ? JSON.stringify(mapped) : '';
+        } catch (error) {
+            console.error("StreamBridge: Error adding poll option:", error);
+            return '';
+        }
+    },
+
+    addPollAnswer: async function(messageId, pollId, answerText) {
+        if (!this.client || !messageId || !pollId || !answerText) return '';
+        try {
+            await this.client.addPollAnswer(messageId, pollId, String(answerText).trim());
+            const fresh = await this.client.getPoll(pollId);
+            const mapped = this._syncPollSnapshot(fresh?.poll || fresh);
+            return mapped ? JSON.stringify(mapped) : '';
+        } catch (error) {
+            console.error("StreamBridge: Error adding poll answer:", error);
+            return '';
+        }
+    },
+
+    closePoll: async function(pollId) {
+        if (!this.client || !pollId) return '';
+        try {
+            await this.client.closePoll(pollId);
+            const fresh = await this.client.getPoll(pollId);
+            const mapped = this._syncPollSnapshot(fresh?.poll || fresh);
+            return mapped ? JSON.stringify(mapped) : '';
+        } catch (error) {
+            console.error("StreamBridge: Error closing poll:", error);
+            return '';
+        }
+    },
+
+    getPoll: async function(pollId) {
+        if (!this.client || !pollId) return '';
+        try {
+            const fresh = await this.client.getPoll(pollId);
+            const mapped = this._syncPollSnapshot(fresh?.poll || fresh);
+            return mapped ? JSON.stringify(mapped) : '';
+        } catch (error) {
+            console.error("StreamBridge: Error getting poll:", error);
+            return '';
+        }
+    },
+
+    // ─── Channel Mute, Snapshot, Media, Search & Jump-to-Message ──────────────
+
+    muteChannel: async function(channelId) {
+        const channel = this._resolveChannel(channelId);
+        if (!channel) return false;
+        try {
+            await channel.mute();
+            // Optimistically sync client.mutedChannels so immediate snapshot/query reads stay consistent before WS event
+            if (this.client && Array.isArray(this.client.mutedChannels)) {
+                const exists = this.client.mutedChannels.some(mc => mc?.channel?.cid === channel.cid);
+                if (!exists) {
+                    this.client.mutedChannels.push({
+                        channel: { cid: channel.cid },
+                        created_at: new Date().toISOString(),
+                        expires: null,
+                    });
+                }
+            }
+            return true;
+        } catch (error) {
+            console.error("StreamBridge: Error muting channel:", error);
+            return false;
+        }
+    },
+
+    unmuteChannel: async function(channelId) {
+        const channel = this._resolveChannel(channelId);
+        if (!channel) return false;
+        try {
+            await channel.unmute();
+            if (this.client && Array.isArray(this.client.mutedChannels)) {
+                this.client.mutedChannels = this.client.mutedChannels.filter(
+                    mc => mc?.channel?.cid !== channel.cid,
+                );
+            }
+            return true;
+        } catch (error) {
+            console.error("StreamBridge: Error unmuting channel:", error);
+            return false;
+        }
+    },
+
+    getChannelSnapshot: function(channelId) {
+        const channel = this._findActiveChannel(channelId);
+        if (!channel || !channel.data) return null;
+        return this._mapChannelData(channel);
+    },
+
+    getChannelMedia: function(channelId) {
+        const channel = this._findActiveChannel(channelId);
+        if (!channel || !channel.state || !Array.isArray(channel.state.messages)) return [];
+        const items = [];
+        // Newest-first from channel messages (independent of active thread)
+        const msgs = channel.state.messages;
+        for (let i = msgs.length - 1; i >= 0; i--) {
+            const m = msgs[i];
+            if (!m || m.type === 'deleted' || !Array.isArray(m.attachments)) continue;
+            const uid = this._asString(m.user?.id);
+            const sender = this._asString(m.user?.name || m.user?.id);
+            const createdAt = this._safeIso(m.created_at);
+            for (const att of m.attachments) {
+                if (!att) continue;
+                if (att.type === 'wdw_wine' || att.type === 'wdw_event' || att.type === 'voiceRecording' || att.type === 'file') {
+                    continue;
+                }
+                const fullUrl = this._sanitizeImageUrl(att.image_url || att.thumb_url || '');
+                const thumbUrl = this._sanitizeImageUrl(att.thumb_url || att.image_url || '');
+                if (!fullUrl) continue;
+                const isGif = att.type === 'giphy' ||
+                    fullUrl.toLowerCase().includes('tenor') ||
+                    fullUrl.toLowerCase().endsWith('.gif');
+                if (att.type === 'image' || att.type === 'giphy' || (!att.title && fullUrl)) {
+                    items.push({
+                        url: fullUrl,
+                        thumbUrl: thumbUrl || fullUrl,
+                        messageId: this._asString(m.id),
+                        userId: uid,
+                        senderName: sender,
+                        createdAt: createdAt,
+                        isGif: isGif,
+                    });
+                }
+            }
+        }
+        return items;
+    },
+
+    searchMessages: async function(query) {
+        const client = this.client;
+        if (!client || !this.initialized) {
+            throw new Error("Stream client not connected");
+        }
+        const trimmed = String(query || '').trim();
+        if (!trimmed) return [];
+        const isTestUser = client.user?.isTestUser === true;
+        const excludedCommunity = isTestUser ? 'wdw-community' : 'wdw-community-test';
+        // Stream /search rejects $ne in client-token filter_conditions (HTTP 400);
+        // keep channelFilter to allowed operators and enforce test/prod isolation client-side below.
+        const channelFilter = {
+            type: 'messaging',
+            members: { $in: [client.userID] },
+        };
+        const response = await client.search(channelFilter, trimmed, { limit: 40 });
+        if (this.client !== client || !this.initialized) {
+            throw new Error("Stream client disconnected");
+        }
+        const results = Array.isArray(response?.results) ? response.results : [];
+        return results
+            .map(r => r && r.message)
+            .filter(m => {
+                if (!m || m.type === 'deleted') return false;
+                const uid = this._asString(m.user?.id);
+                if (uid.startsWith('deleted-user-')) return false;
+                if (uid && !this._botUserIds.includes(uid) && m.user && typeof m.user.isTestUser === 'boolean') {
+                    if (m.user.isTestUser !== isTestUser) return false;
+                }
+                const chId = this._asString(m.channel?.id || (m.cid ? m.cid.replace('messaging:', '') : ''));
+                if (chId === excludedCommunity) return false;
+                return true;
+            })
+            .slice(0, 25)
+            .map(m => {
+                const chId = this._asString(m.channel?.id || (m.cid ? m.cid.replace('messaging:', '') : ''));
+                const resolvedCh = chId ? this._findActiveChannel(chId) : null;
+                const mappedCh = resolvedCh && resolvedCh.data ? this._mapChannelData(resolvedCh) : null;
+                return {
+                    messageId: this._asString(m.id),
+                    channelId: chId,
+                    channelName: mappedCh?.name || this._asString(m.channel?.name) || chId || 'Chat',
+                    parentId: this._asString(m.parent_id),
+                    text: this._asString(m.text) || this._formatLastMessagePreview(m),
+                    userId: this._asString(m.user?.id),
+                    userName: this._asString(m.user?.name || m.user?.id),
+                    userImage: this._sanitizeImageUrl(m.user?.image),
+                    createdAt: this._safeIso(m.created_at),
+                };
+            });
+    },
+
+    getMessagesAround: async function(channelId, messageId, limit = 25) {
+        const client = this.client;
+        if (!client || !this.initialized) {
+            throw new Error("Stream client not connected");
+        }
+        const channel = this._resolveChannel(channelId);
+        if (!channel) throw new Error("Invalid channel ID");
+
+        // Snapshot latest known message before id_around query
+        const prevMsgs = Array.isArray(channel.state?.messages) ? channel.state.messages : [];
+        const prevLatestMsg = prevMsgs.length > 0 ? prevMsgs[prevMsgs.length - 1] : null;
+        const prevLatestId = this._asString(prevLatestMsg?.id);
+        const prevLatestAtMs = prevLatestMsg?.created_at
+            ? new Date(prevLatestMsg.created_at).getTime()
+            : 0;
+
+        // Pass 'new' messageSet target so Stream SDK v9 never merges disjoint old pages into messageSets[0] (isLatest)
+        const resp = await channel.query(
+            { messages: { id_around: messageId, limit: limit || 25 } },
+            'new',
+        );
+        if (this.client !== client || !this.initialized) {
+            throw new Error("Stream client disconnected");
+        }
+        this.currentChannel = channel;
+        const pageMsgs = Array.isArray(resp?.messages)
+            ? resp.messages
+            : (channel.state?.messages || []);
+        const lastReturned = pageMsgs.length > 0 ? pageMsgs[pageMsgs.length - 1] : null;
+        const lastReturnedTime = lastReturned?.created_at
+            ? new Date(lastReturned.created_at).getTime()
+            : 0;
+        const postLastMsgAtRaw = resp?.channel?.last_message_at || channel.data?.last_message_at;
+        const postLastMsgAtMs = postLastMsgAtRaw ? new Date(postLastMsgAtRaw).getTime() : 0;
+        const lastMsgAtMs = Math.max(
+            Number.isNaN(postLastMsgAtMs) ? 0 : postLastMsgAtMs,
+            Number.isNaN(prevLatestAtMs) ? 0 : prevLatestAtMs,
+        );
+        const latestStateArr = Array.isArray(channel.state?.latestMessages)
+            ? channel.state.latestMessages
+            : [];
+        const latestStateId = latestStateArr.length > 0
+            ? this._asString(latestStateArr[latestStateArr.length - 1]?.id)
+            : '';
+
+        let hasMoreNewer = false;
+        if (lastReturned) {
+            const lastReturnedId = this._asString(lastReturned.id);
+            if (prevLatestId && lastReturnedId !== prevLatestId && lastMsgAtMs > lastReturnedTime + 500) {
+                hasMoreNewer = true;
+            } else if (latestStateId && lastReturnedId !== latestStateId) {
+                hasMoreNewer = true;
+            } else if (lastMsgAtMs > 0 && lastMsgAtMs > lastReturnedTime + 1500) {
+                hasMoreNewer = true;
+            }
+        }
+        if (hasMoreNewer) {
+            this._jumpedChannels.add(channelId);
+        } else {
+            this._jumpedChannels.delete(channelId);
+        }
+        return {
+            messages: pageMsgs.map(m => this._mapMessage(m, channel)),
+            hasMoreNewer: hasMoreNewer,
+        };
+    },
+
+    loadLatestMessages: async function(channelId) {
+        const client = this.client;
+        if (!client || !this.initialized) {
+            throw new Error("Stream client not connected");
+        }
+        const channel = this._resolveChannel(channelId);
+        if (!channel) throw new Error("Invalid channel ID");
+        if (channel.state && typeof channel.state.clearMessages === 'function') {
+            channel.state.clearMessages();
+        }
+        if (!channel.initialized && typeof channel.watch === 'function') {
+            await channel.watch({ messages: { limit: 50 } });
+        } else {
+            await channel.query({ messages: { limit: 50 } }, 'latest');
+        }
+        if (this.client !== client || !this.initialized) {
+            throw new Error("Stream client disconnected");
+        }
+        this._jumpedChannels.delete(channelId);
+        this._fullHistoryLoaded.add(channelId);
+        this.currentChannel = channel;
+        return (channel.state.messages || []).map(m => this._mapMessage(m, channel));
+    },
+
+    getMessageById: async function(messageId) {
+        if (!this.client || !messageId) return null;
+        try {
+            const resp = await this.client.getMessage(messageId);
+            const m = resp?.message;
+            if (!m) return null;
+            const chId = m.channel?.id || (m.cid ? m.cid.replace('messaging:', '') : '');
+            const channel = chId ? this._resolveChannel(chId) : null;
+            return this._mapMessage(m, channel);
+        } catch (error) {
+            console.error("StreamBridge: Error fetching message by ID:", error);
+            return null;
+        }
+    },
+
+    // ─── Voice Note Playback (Single Active HTMLAudioElement) ─────────────────
+
+    _resolveEffectiveAudioDuration: function(el, hint) {
+        if (el && Number.isFinite(el.duration) && el.duration > 0) return el.duration;
+        const h = Number(hint || this._activeAudioDurationHint || 0);
+        return Number.isFinite(h) && h > 0 ? h : 0;
+    },
+
+    _emitAudioState: function(patch) {
+        if (typeof this._audioStateCallback !== 'function') return;
+        const el = this._audioEl;
+        const dur = this._resolveEffectiveAudioDuration(el, this._activeAudioDurationHint);
+        const state = Object.assign({
+            activeKey: this._activeAudioKey || '',
+            isPlaying: Boolean(el && !el.paused && !el.ended),
+            isLoading: false,
+            currentTime: el && Number.isFinite(el.currentTime) ? el.currentTime : 0,
+            duration: dur,
+            playbackRate: this._audioRate || 1.0,
+            error: '',
+        }, patch || {});
+        try {
+            this._audioStateCallback(state);
+        } catch (_) {}
+    },
+
+    onAudioStateChange: function(callback) {
+        this._audioStateCallback = typeof callback === 'function' ? callback : null;
+    },
+
+    audioTogglePlay: function(attachmentKey, url, initialSeekFraction = 0, durationHint = 0) {
+        if (!attachmentKey || !url) return;
+        if (!this._isSafeHttpsUrl(url)) {
+            this._activeAudioKey = attachmentKey;
+            this._emitAudioState({ isPlaying: false, isLoading: false, error: 'Unsupported audio URL' });
+            return;
+        }
+        if (this._activeAudioKey === attachmentKey && this._audioEl) {
+            const el = this._audioEl;
+            if (!el.paused && !el.ended) {
+                el.pause();
+                this._emitAudioState({ isPlaying: false, isLoading: false });
+            } else {
+                el.playbackRate = this._audioRate || 1.0;
+                const p = el.play();
+                if (p && typeof p.catch === 'function') {
+                    p.catch((err) => {
+                        if (this._audioEl !== el || err?.name === 'AbortError') return;
+                        this._emitAudioState({ isPlaying: false, isLoading: false, error: 'Could not play voice note' });
+                    });
+                }
+            }
+            return;
+        }
+
+        // Stop any previously active audio element
+        this.audioStopAll();
+        this._activeAudioKey = attachmentKey;
+        this._activeAudioDurationHint = Number.isFinite(Number(durationHint)) && Number(durationHint) > 0
+            ? Number(durationHint)
+            : 0;
+        const pendingForThis = (this._pendingSeek && this._pendingSeek.key === attachmentKey)
+            ? this._pendingSeek.fraction
+            : null;
+        const seedSeek = (typeof initialSeekFraction === 'number' && initialSeekFraction > 0 && initialSeekFraction < 1)
+            ? initialSeekFraction
+            : pendingForThis;
+        this._pendingSeek = seedSeek !== null ? { key: attachmentKey, fraction: seedSeek } : null;
+
+        if (typeof Audio === 'undefined') {
+            this._emitAudioState({ isPlaying: false, isLoading: false, error: 'Audio playback unavailable' });
+            return;
+        }
+        const el = new Audio();
+        el.preload = 'metadata';
+        el.playbackRate = this._audioRate || 1.0;
+        this._audioEl = el;
+        this._emitAudioState({
+            isPlaying: false,
+            isLoading: true,
+            currentTime: 0,
+            duration: this._activeAudioDurationHint,
+            error: '',
+        });
+
+        const applyPendingSeek = () => {
+            if (this._audioEl !== el) return;
+            const dur = this._resolveEffectiveAudioDuration(el, this._activeAudioDurationHint);
+            if (this._pendingSeek && this._pendingSeek.key === attachmentKey && dur > 0) {
+                try {
+                    el.currentTime = Math.max(0, Math.min(dur, dur * this._pendingSeek.fraction));
+                } catch (_) {}
+                this._pendingSeek = null;
+            }
+        };
+
+        el.addEventListener('loadedmetadata', () => {
+            if (this._audioEl !== el) return;
+            applyPendingSeek();
+            this._emitAudioState({ isLoading: false });
+        });
+        el.addEventListener('playing', () => {
+            if (this._audioEl !== el) return;
+            applyPendingSeek();
+            this._emitAudioState({ isPlaying: true, isLoading: false, error: '' });
+        });
+        el.addEventListener('pause', () => {
+            if (this._audioEl !== el) return;
+            this._emitAudioState({ isPlaying: false, isLoading: false });
+        });
+        el.addEventListener('timeupdate', () => {
+            if (this._audioEl !== el) return;
+            this._emitAudioState({ isLoading: false });
+        });
+        el.addEventListener('ended', () => {
+            if (this._audioEl !== el) return;
+            try { el.currentTime = 0; } catch (_) {}
+            this._emitAudioState({ isPlaying: false, isLoading: false, currentTime: 0 });
+        });
+        el.addEventListener('error', () => {
+            if (this._audioEl !== el) return;
+            this._emitAudioState({ isPlaying: false, isLoading: false, error: 'Failed to load audio' });
+        });
+
+        el.src = url.trim();
+        const playPromise = el.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch((err) => {
+                if (this._audioEl !== el || err?.name === 'AbortError') return;
+                this._emitAudioState({ isPlaying: false, isLoading: false, error: 'Could not play voice note' });
+            });
+        }
+    },
+
+    audioSeek: function(attachmentKey, fraction, durationHint = 0) {
+        const clamped = Math.max(0, Math.min(1, Number(fraction) || 0));
+        if (this._activeAudioKey !== attachmentKey || !this._audioEl) {
+            this._pendingSeek = { key: attachmentKey, fraction: clamped };
+            return;
+        }
+        const el = this._audioEl;
+        const dur = this._resolveEffectiveAudioDuration(el, durationHint || this._activeAudioDurationHint);
+        if (dur > 0) {
+            try {
+                el.currentTime = dur * clamped;
+            } catch (_) {}
+            this._pendingSeek = null;
+            this._emitAudioState({ currentTime: el.currentTime });
+        } else {
+            this._pendingSeek = { key: attachmentKey, fraction: clamped };
+        }
+    },
+
+    audioSetRate: function(rate) {
+        const valid = (rate === 1.5 || rate === 2 || rate === 2.0) ? Number(rate) : 1.0;
+        this._audioRate = valid;
+        if (this._audioEl) {
+            this._audioEl.playbackRate = valid;
+        }
+        this._emitAudioState({ playbackRate: valid });
+    },
+
+    audioStopAll: function() {
+        if (this._audioEl) {
+            try {
+                this._audioEl.pause();
+                this._audioEl.removeAttribute('src');
+                this._audioEl.load();
+            } catch (_) {}
+            this._audioEl = null;
+        }
+        this._activeAudioKey = null;
+        this._activeAudioDurationHint = 0;
+        this._pendingSeek = null;
+        this._emitAudioState({ activeKey: '', isPlaying: false, isLoading: false, currentTime: 0, duration: 0, error: '' });
+    },
+
+    // ─── Voice Note Recording (MediaRecorder + 20-bar Waveform) ───────────────
+
+    _resampleWaveform20: function(samples) {
+        const clean = (Array.isArray(samples) ? samples : [])
+            .filter(v => typeof v === 'number' && Number.isFinite(v))
+            .map(v => Math.max(0, Math.min(1, v)));
+        if (clean.length === 0) return Array(20).fill(0.15);
+        if (clean.length === 1) return Array(20).fill(Math.max(0.08, Math.min(1, clean[0])));
+        if (clean.length === 20) return clean.map(v => Math.max(0.08, Math.min(1, v)));
+        const out = [];
+        if (clean.length < 20) {
+            const lastIdx = clean.length - 1;
+            for (let i = 0; i < 20; i++) {
+                const pos = (i / 19) * lastIdx;
+                const lo = Math.floor(pos);
+                const hi = Math.min(lastIdx, lo + 1);
+                const frac = pos - lo;
+                const v = clean[lo] * (1 - frac) + clean[hi] * frac;
+                out.push(Number(Math.max(0.08, Math.min(1, v)).toFixed(3)));
+            }
+        } else {
+            const bucket = clean.length / 20;
+            for (let i = 0; i < 20; i++) {
+                const start = Math.floor(i * bucket);
+                const end = Math.max(start + 1, Math.min(clean.length, Math.floor((i + 1) * bucket)));
+                let sum = 0;
+                for (let j = start; j < end; j++) sum += clean[j];
+                const avg = sum / (end - start);
+                out.push(Number(Math.max(0.08, Math.min(1, avg)).toFixed(3)));
+            }
+        }
+        return out;
+    },
+
+    getVoiceRecordingCapability: function() {
+        const hasApi = typeof navigator !== 'undefined' &&
+            Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function') &&
+            typeof MediaRecorder !== 'undefined';
+        if (!hasApi) {
+            return JSON.stringify({ supported: false, mimeType: '', extension: 'm4a', isIosCompatible: false });
+        }
+        const candidates = [
+            { mime: 'audio/mp4;codecs=mp4a.40.2', ext: 'm4a', ios: true },
+            { mime: 'audio/mp4', ext: 'm4a', ios: true },
+            { mime: 'audio/webm;codecs=opus', ext: 'webm', ios: false },
+            { mime: 'audio/webm', ext: 'webm', ios: false },
+            { mime: 'audio/ogg;codecs=opus', ext: 'ogg', ios: false },
+        ];
+        for (const c of candidates) {
+            try {
+                if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c.mime)) {
+                    return JSON.stringify({ supported: true, mimeType: c.mime, extension: c.ext, isIosCompatible: c.ios });
+                }
+            } catch (_) {}
+        }
+        // Safe browser-default fallback (no forced mimeType option that could throw NotSupportedError)
+        return JSON.stringify({ supported: true, mimeType: '', extension: 'webm', isIosCompatible: false });
+    },
+
+    _releaseRecorderResources: function() {
+        if (this._recorderMeterTimer) {
+            clearInterval(this._recorderMeterTimer);
+            this._recorderMeterTimer = null;
+        }
+        if (this._recorderStream) {
+            try {
+                this._recorderStream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+            } catch (_) {}
+            this._recorderStream = null;
+        }
+        if (this._recorderAudioCtx) {
+            try { this._recorderAudioCtx.close(); } catch (_) {}
+            this._recorderAudioCtx = null;
+        }
+        this._recorder = null;
+    },
+
+    startVoiceRecording: async function(onMeterCallback) {
+        // Always stop active audio playback & invalidate any prior pending recording
+        this.audioStopAll();
+        this.cancelVoiceRecording();
+        const recGen = ++this._recorderGeneration;
+        const client = this.client;
+        const connGen = this._connectGeneration;
+
+        const cap = JSON.parse(this.getVoiceRecordingCapability());
+        if (!cap.supported) {
+            throw new Error("Voice recording is not supported in this browser.");
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // Abort cleanly and immediately release OS microphone if cancelled, restarted, or disconnected during prompt
+        if (
+            recGen !== this._recorderGeneration ||
+            this.client !== client ||
+            this._connectGeneration !== connGen ||
+            !this.initialized
+        ) {
+            try {
+                stream.getTracks().forEach(t => { try { t.stop(); } catch (_) {} });
+            } catch (_) {}
+            throw new Error("Voice recording cancelled");
+        }
+
+        const chunks = [];
+        this._recorderStream = stream;
+        this._recorderChunks = chunks;
+        this._recorderSamples = [];
+        this._recorderMimeType = cap.mimeType || '';
+        this._recorderExtension = cap.extension || 'webm';
+        this._recorderStartedAt = Date.now();
+
+        let recorder;
+        try {
+            const options = cap.mimeType ? { mimeType: cap.mimeType } : undefined;
+            recorder = options ? new MediaRecorder(stream, options) : new MediaRecorder(stream);
+            this._recorder = recorder;
+            recorder.ondataavailable = (ev) => {
+                if (ev && ev.data && ev.data.size > 0) {
+                    chunks.push(ev.data);
+                }
+            };
+            recorder.start(100);
+        } catch (err) {
+            this._releaseRecorderResources();
+            throw err;
+        }
+
+        const maxDurationMs = 180_000; // 3-minute cap to prevent unbounded memory growth
+
+        // Live Web Audio AnalyserNode metering
+        let ctx = null;
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+                ctx = new AudioCtx();
+                this._recorderAudioCtx = ctx;
+                if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+                    ctx.resume().catch(() => {});
+                }
+                const source = ctx.createMediaStreamSource(stream);
+                const analyser = ctx.createAnalyser();
+                analyser.fftSize = 256;
+                source.connect(analyser);
+                const dataArr = new Uint8Array(analyser.fftSize);
+                this._recorderMeterTimer = setInterval(() => {
+                    if (!this._recorder || this._recorder.state !== 'recording') return;
+                    const elapsed = Date.now() - this._recorderStartedAt;
+                    if (elapsed >= maxDurationMs) {
+                        try { this._recorder.pause(); } catch (_) {}
+                        clearInterval(this._recorderMeterTimer);
+                        this._recorderMeterTimer = null;
+                        return;
+                    }
+                    analyser.getByteTimeDomainData(dataArr);
+                    let sumSq = 0;
+                    for (let i = 0; i < dataArr.length; i++) {
+                        const norm = (dataArr[i] - 128) / 128;
+                        sumSq += norm * norm;
+                    }
+                    const rms = Math.sqrt(sumSq / dataArr.length);
+                    const level = Math.max(0.08, Math.min(1.0, rms * 3.2));
+                    if (this._recorderSamples.length < 3000) {
+                        this._recorderSamples.push(level);
+                    }
+                    if (typeof onMeterCallback === 'function') {
+                        try { onMeterCallback(elapsed, level); } catch (_) {}
+                    }
+                }, 80);
+            }
+        } catch (_) {
+            if (ctx) {
+                try { ctx.close(); } catch (_) {}
+                if (this._recorderAudioCtx === ctx) this._recorderAudioCtx = null;
+            }
+            // Fallback timer without analyser
+            this._recorderMeterTimer = setInterval(() => {
+                if (!this._recorder || this._recorder.state !== 'recording') return;
+                const elapsed = Date.now() - this._recorderStartedAt;
+                if (elapsed >= maxDurationMs) {
+                    try { this._recorder.pause(); } catch (_) {}
+                    clearInterval(this._recorderMeterTimer);
+                    this._recorderMeterTimer = null;
+                    return;
+                }
+                if (this._recorderSamples.length < 3000) {
+                    this._recorderSamples.push(0.35);
+                }
+                if (typeof onMeterCallback === 'function') {
+                    try { onMeterCallback(elapsed, 0.35); } catch (_) {}
+                }
+            }, 100);
+        }
+        return JSON.stringify(cap);
+    },
+
+    cancelVoiceRecording: function() {
+        this._recorderGeneration += 1;
+        if (typeof this._pendingStopReject === 'function') {
+            const rejectPending = this._pendingStopReject;
+            this._pendingStopReject = null;
+            try { rejectPending(new Error("Voice recording cancelled")); } catch (_) {}
+        }
+        const rec = this._recorder;
+        if (rec) {
+            try {
+                rec.ondataavailable = null;
+                rec.onstop = null;
+                rec.onerror = null;
+                if (rec.state !== 'inactive') rec.stop();
+            } catch (_) {}
+        }
+        this._recorderChunks = [];
+        this._recorderSamples = [];
+        this._releaseRecorderResources();
+    },
+
+    stopVoiceRecordingAndSend: async function(channelId, parentId = null, quotedMessageId = null) {
+        const rec = this._recorder;
+        const client = this.client;
+        const connGen = this._connectGeneration;
+        if (!rec || !client || !this.initialized) {
+            this.cancelVoiceRecording();
+            throw new Error("No active voice recording");
+        }
+        // Immediately detach shared recorder state before stopping to prevent double-stop / chunk races
+        const chunksRef = this._recorderChunks;
+        const samplesCopy = this._recorderSamples.slice();
+        const elapsedSec = Math.min(180, (Date.now() - this._recorderStartedAt) / 1000);
+        const mimeType = rec.mimeType || this._recorderMimeType || 'audio/mp4';
+        const ext = this._recorderExtension || (mimeType.includes('mp4') ? 'm4a' : 'webm');
+        this._recorder = null;
+        this._recorderChunks = [];
+        this._recorderSamples = [];
+
+        let blob;
+        try {
+            blob = await new Promise((resolve, reject) => {
+                let settled = false;
+                const finish = (fn, val) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(safetyTimer);
+                    if (this._pendingStopReject === onCancelReject) {
+                        this._pendingStopReject = null;
+                    }
+                    fn(val);
+                };
+                const onCancelReject = (err) => finish(reject, err);
+                this._pendingStopReject = onCancelReject;
+                const safetyTimer = setTimeout(() => {
+                    finish(resolve, new Blob(chunksRef, { type: mimeType }));
+                }, 5000);
+
+                rec.onstop = () => {
+                    finish(resolve, new Blob(chunksRef, { type: mimeType }));
+                };
+                rec.onerror = () => {
+                    finish(reject, new Error("Voice recording failed"));
+                };
+                if (rec.state !== 'inactive') {
+                    try {
+                        rec.stop();
+                    } catch (_) {
+                        finish(resolve, new Blob(chunksRef, { type: mimeType }));
+                    }
+                } else {
+                    finish(resolve, new Blob(chunksRef, { type: mimeType }));
+                }
+            });
+        } finally {
+            this._releaseRecorderResources();
+        }
+
+        if (this.client !== client || this._connectGeneration !== connGen || !this.initialized) {
+            throw new Error("Stream client disconnected");
+        }
+        if (elapsedSec < 0.4 || blob.size === 0) {
+            throw new Error("Voice note too short (hold for at least 0.4s)");
+        }
+        if (blob.size > 10 * 1024 * 1024) {
+            throw new Error("Voice note exceeds 10 MB limit");
+        }
+
+        const channel = this._resolveChannel(channelId);
+        if (!channel) throw new Error("Invalid channel ID");
+        const cleanMime = mimeType.split(';')[0] || 'audio/mp4';
+        const fileName = 'voice_' + Date.now() + '.' + ext;
+        const file = new File([blob], fileName, { type: cleanMime });
+        const uploadResp = await channel.sendFile(file);
+        if (this.client !== client || this._connectGeneration !== connGen || !this.initialized) {
+            throw new Error("Stream client disconnected");
+        }
+        const assetUrl = uploadResp?.file;
+        if (!assetUrl || !this._isSafeHttpsUrl(assetUrl)) {
+            throw new Error("Failed to upload voice note");
+        }
+
+        const waveformData = this._resampleWaveform20(samplesCopy);
+        const payload = {
+            text: '',
+            attachments: [{
+                type: 'voiceRecording',
+                asset_url: assetUrl,
+                mime_type: cleanMime,
+                title: fileName,
+                duration: Number(elapsedSec.toFixed(2)),
+                waveform_data: waveformData,
+            }],
+        };
+        if (parentId) {
+            payload.parent_id = parentId;
+            payload.show_in_channel = true;
+        }
+        if (quotedMessageId) {
+            payload.quoted_message_id = quotedMessageId;
+        }
+        const msgResp = await channel.sendMessage(payload);
+        return this._mapMessage(msgResp.message, channel);
+    },
+
+    /**
      * Disconnects the current user
      */
     disconnectUser: function() {
+        // Immediately stop audio playback, cancel recording & release mic indicator
+        this.audioStopAll();
+        this.cancelVoiceRecording();
         // Immediately invalidate any in-flight connectUser/tokenProvider before
         // queuing behind _opQueue so logout never stalls up to 15s on a hung WS.
         this._connectGeneration += 1;
@@ -1228,6 +2536,11 @@ window.wdwStreamBridge = {
                 this._lastRefreshAt = 0;
                 this.messageCallbacks = [];
                 this._fullHistoryLoaded.clear();
+                this._jumpedChannels.clear();
+                this._pollSnapshots.clear();
+                this._pinnedIdsByChannel.clear();
+                this.audioStopAll();
+                this.cancelVoiceRecording();
             }
         });
     }

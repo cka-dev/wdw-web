@@ -862,4 +862,422 @@ function createBridgeSandbox(overrides = {}) {
     console.log('[OK] Service Worker /vendor/ routing & .mjs MIME validation verified.');
 }
 
+// ── 14. StreamBridge Bubbly Chat Parity contract (HTTPS, previews, polls, voice, mute, search, jump) ──
+{
+    const pollCalls = [];
+    const sentPayloads = [];
+    const queryCalls = [];
+    const deletedImages = [];
+    let lastSearchChannelFilter = null;
+    let channelLookupIds = [];
+    let clearMessagesCalls = 0;
+    let muteCalls = 0;
+    let unmuteCalls = 0;
+    let stopTrackCalls = 0;
+    let audioPausedCount = 0;
+    let uploadFailOnCall = 0;
+    let uploadCallCount = 0;
+    let sendMessageFailNext = null;
+
+    const fakePoll = {
+        id: 'poll-1',
+        name: 'Next pour?',
+        voting_visibility: 'public',
+        enforce_unique_vote: true,
+        allow_user_suggested_options: true,
+        allow_answers: true,
+        is_closed: false,
+        vote_count: 1,
+        created_by_id: 'user-1',
+        options: [{ id: 'opt-1', text: 'Pinot' }, { id: 'opt-2', text: 'Syrah' }],
+        vote_counts_by_option: { 'opt-1': 1 },
+        own_votes: [{ id: 'vote-1', option_id: 'opt-1', user_id: 'user-1' }],
+        latest_answers: [],
+    };
+    const updatedPoll = {
+        ...fakePoll,
+        vote_count: 2,
+        vote_counts_by_option: { 'opt-1': 2 },
+    };
+
+    const baseMessages = [
+        {
+            id: 'm-1',
+            text: 'Old msg',
+            created_at: '2026-12-10T11:00:00.000Z',
+            user: { id: 'u-a', name: 'Alice', image: 'https://winedown.app/a.jpg' },
+            attachments: [
+                { type: 'wdw_wine', name: 'Merlot', image_url: 'https://winedown.app/m.jpg' },
+                { type: 'image', image_url: 'https://winedown.app/p1.jpg' },
+            ],
+        },
+        {
+            id: 'm-2',
+            text: 'Latest msg',
+            created_at: '2026-12-10T12:10:00.000Z',
+            user: { id: 'u-b', name: 'Bob', image: 'http://insecure.example/b.jpg' },
+            poll_id: 'poll-1',
+            poll: fakePoll,
+            attachments: [
+                { type: 'image', image_url: 'https://winedown.app/p2.jpg' },
+                { type: 'voiceRecording', asset_url: 'https://cdn.stream-io-cdn.com/v.m4a', duration: 12 },
+            ],
+        },
+    ];
+
+    const fakeChannel = {
+        id: 'wdw-community',
+        cid: 'messaging:wdw-community',
+        initialized: true,
+        data: {
+            id: 'wdw-community',
+            name: 'Community Lounge',
+            member_count: 3,
+            last_message_at: '2026-12-10T12:10:00.000Z',
+            own_capabilities: ['pin-message', 'send-message'],
+        },
+        state: {
+            messages: [...baseMessages],
+            latestMessages: [{ id: 'm-2' }],
+            clearMessages: () => {
+                clearMessagesCalls += 1;
+                fakeChannel.state.messages = [];
+            },
+            members: {
+                'user-1': { user: { id: 'user-1', name: 'Chris', online: true } },
+                'u-a': { user: { id: 'u-a', name: 'Alice', online: false } },
+            },
+            read: {
+                'user-1': { last_read: '2026-12-10T11:00:00.000Z', last_read_message_id: 'm-1', unread_messages: 1 },
+                'u-a': { last_read: '2026-12-10T12:10:00.000Z', last_read_message_id: 'm-2', user: { id: 'u-a', name: 'Alice', image: 'https://winedown.app/a.jpg' } },
+            },
+            unreadCount: 1,
+        },
+        muteStatus: () => ({ muted: muteCalls > unmuteCalls }),
+        mute: async () => { muteCalls += 1; },
+        unmute: async () => { unmuteCalls += 1; },
+        watch: async () => {
+            fakeChannel.state.messages = [...baseMessages];
+            return { messages: fakeChannel.state.messages };
+        },
+        sendImage: async (file) => {
+            uploadCallCount += 1;
+            if (uploadFailOnCall > 0 && uploadCallCount === uploadFailOnCall) {
+                throw new Error('Simulated upload failure');
+            }
+            return { file: `https://cdn.stream-io-cdn.com/up-${uploadCallCount}-${file.name}` };
+        },
+        deleteImage: async (url) => {
+            deletedImages.push(url);
+        },
+        sendMessage: async (payload) => {
+            if (sendMessageFailNext) {
+                const err = sendMessageFailNext;
+                sendMessageFailNext = null;
+                throw err;
+            }
+            sentPayloads.push(payload);
+            return {
+                message: {
+                    id: 'sent-' + sentPayloads.length,
+                    text: payload.text || '',
+                    attachments: payload.attachments || [],
+                    poll_id: payload.poll_id || '',
+                    poll: payload.poll_id ? fakePoll : null,
+                    created_at: '2026-12-10T12:15:00.000Z',
+                    user: { id: 'user-1', name: 'Chris' },
+                },
+            };
+        },
+        query: async (opts, messageSetToAddToIfDoesNotExist) => {
+            queryCalls.push([opts, messageSetToAddToIfDoesNotExist]);
+            if (opts?.messages?.id_around === 'm-1') {
+                return { messages: [baseMessages[0]] };
+            }
+            fakeChannel.state.messages = [...baseMessages];
+            return { messages: fakeChannel.state.messages };
+        },
+    };
+
+    class ParityStreamChat {
+        constructor(apiKey) {
+            this.apiKey = apiKey;
+            this.userID = null;
+            this.user = { id: 'user-1', isTestUser: false };
+            this.wsConnection = { isHealthy: true };
+            this.activeChannels = { 'messaging:wdw-community': fakeChannel };
+            this.mutedChannels = [];
+        }
+        async connectUser(user) { this.userID = user.id; this.user.id = user.id; }
+        async disconnectUser() { this.userID = null; }
+        on() { return { unsubscribe: () => {} }; }
+        channel(type, id) {
+            channelLookupIds.push(id);
+            return id === 'wdw-community' ? fakeChannel : null;
+        }
+        async createPoll(cfg) { pollCalls.push(['createPoll', cfg]); return { poll: fakePoll }; }
+        async castPollVote(msgId, pollId, vote) { pollCalls.push(['castPollVote', msgId, pollId, vote]); return { poll: updatedPoll }; }
+        async removePollVote(msgId, pollId, voteId) { pollCalls.push(['removePollVote', msgId, pollId, voteId]); return { poll: fakePoll }; }
+        async createPollOption(pollId, opt) { pollCalls.push(['createPollOption', pollId, opt]); return { poll: fakePoll }; }
+        async addPollAnswer(msgId, pollId, txt) { pollCalls.push(['addPollAnswer', msgId, pollId, txt]); return { poll: fakePoll }; }
+        async closePoll(pollId) { pollCalls.push(['closePoll', pollId]); return { poll: { ...fakePoll, is_closed: true } }; }
+        async deletePoll(pollId) { pollCalls.push(['deletePoll', pollId]); return {}; }
+        async getPoll(pollId) {
+            const last = pollCalls[pollCalls.length - 1];
+            return { poll: last && last[0] === 'castPollVote' ? updatedPoll : fakePoll };
+        }
+        async search(channelFilter) {
+            lastSearchChannelFilter = channelFilter;
+            return {
+                results: [
+                    { message: { id: 'hit-ok', text: 'Great Merlot', cid: 'messaging:wdw-community', user: { id: 'u-a', name: 'Alice', isTestUser: false }, created_at: '2026-12-10T12:00:00.000Z' } },
+                    { message: { id: 'hit-unwatched', text: 'Unwatched hit', cid: 'messaging:dm-unwatched', user: { id: 'u-c', name: 'Cara', isTestUser: false }, created_at: '2026-12-10T12:01:00.000Z' } },
+                    { message: { id: 'hit-test-user', text: 'Leak from test user', cid: 'messaging:wdw-community', user: { id: 'u-t2', name: 'QA', isTestUser: true }, created_at: '2026-12-10T12:02:00.000Z' } },
+                    { message: { id: 'hit-test', text: 'Leak from test', cid: 'messaging:wdw-community-test', user: { id: 'u-t', name: 'Tester' }, created_at: '2026-12-10T12:00:00.000Z' } },
+                    { message: { id: 'hit-del', text: 'Deleted user', cid: 'messaging:wdw-community', user: { id: 'deleted-user-99', name: 'Ghost' }, created_at: '2026-12-10T12:00:00.000Z' } },
+                ],
+            };
+        }
+    }
+
+    let pendingGumDeferred = null;
+    const fakeMediaRecorder = class {
+        static isTypeSupported(t) { return t === 'audio/mp4'; }
+        constructor() { this.state = 'inactive'; }
+        start() { this.state = 'recording'; }
+        stop() { this.state = 'inactive'; }
+    };
+    const pWin = { StreamChat: ParityStreamChat, MediaRecorder: fakeMediaRecorder };
+    const pSandbox = {
+        window: pWin,
+        navigator: {
+            mediaDevices: {
+                getUserMedia: () => {
+                    if (pendingGumDeferred) return pendingGumDeferred.promise;
+                    return Promise.reject(new Error('No mic configured'));
+                },
+            },
+        },
+        MediaRecorder: fakeMediaRecorder,
+        URL,
+        Set,
+        Map,
+        Promise,
+        Error,
+        Object,
+        Array,
+        String,
+        Number,
+        Boolean,
+        Math,
+        JSON,
+        Date,
+        setTimeout,
+        clearTimeout,
+        clearInterval,
+        console: { log: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+    };
+    vm.runInNewContext(streamBridgeSource, pSandbox, { filename: 'stream-bridge.js.example' });
+    const pb = pWin.wdwStreamBridge;
+    await pb.connectUser('k', 'tok', 'user-1');
+
+    // 14a. Strict HTTPS validation (rejects userinfo, backslash, loopback, control/BiDi)
+    assert.equal(pb._isSafeHttpsUrl('https://winedown.app/x.png'), true);
+    assert.equal(pb._isSafeHttpsUrl('http://winedown.app/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('javascript:alert(1)'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://winedown.app@evil.com/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://evil.com\\@winedown.app/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://127.0.0.1/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://0.0.0.0/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://foo.localhost/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://example..com/x.png'), false);
+    assert.equal(pb._isSafeHttpsUrl('https://winedown.app/\u202Ex.png'), false);
+    assert.equal(pb._sanitizeImageUrl('http://insecure.example/x.png'), '');
+
+    // 14b. Cross-platform channel last-message previews + non-string & bad-Date hardening
+    assert.equal(pb._formatLastMessagePreview({ poll: { name: 'Next wine?' } }), '📊 Poll: Next wine?');
+    assert.equal(pb._formatLastMessagePreview({ attachments: [{ type: 'voiceRecording', duration: 65 }] }), '🎤 Voice note (1:05)');
+    assert.equal(pb._formatLastMessagePreview({ attachments: [{ type: 'wdw_wine', name: 'Merlot' }] }), '🍷 Merlot');
+    assert.equal(pb._formatLastMessagePreview({ attachments: [{ type: 'wdw_event', name: 'Tasting' }] }), '📅 Tasting');
+    assert.equal(pb._formatLastMessagePreview({ attachments: [{ type: 'image' }, { type: 'image' }] }), '📷 2 photos');
+    assert.equal(pb._asString(12345), '12345');
+    assert.equal(pb._asString({ bad: 1 }), '');
+    assert.equal(pb._asString(null), '');
+    assert.equal(pb._safeIso(new Date('not-a-date')), '');
+
+    // 14c. Channel snapshot maps capabilities, readStates, muted, ownLastReadMessageId
+    const snap = pb.getChannelSnapshot('wdw-community');
+    assert.ok(snap, 'getChannelSnapshot must return mapped channel');
+    assert.equal(snap.ownLastReadMessageId, 'm-1');
+    assert.deepEqual(plain(JSON.parse(snap.ownCapabilities)), ['pin-message', 'send-message']);
+    assert.equal(JSON.parse(snap.readStates).length, 1);
+
+    // 14d. sendCustomAttachmentMessage allowlist + sendImageMessages SVG block, parentId/quotedMessageId & orphan cleanup
+    assert.equal(
+        await pb.sendCustomAttachmentMessage('wdw-community', JSON.stringify({ type: 'evil_card', name: 'X' })),
+        null,
+        'Unsupported custom attachment type must be rejected',
+    );
+    assert.equal(
+        await pb.sendCustomAttachmentMessage('wdw-community', '[1,2,3]'),
+        null,
+        'JSON array attachment must be rejected',
+    );
+    await pb.sendCustomAttachmentMessage(
+        'wdw-community',
+        JSON.stringify({ type: 'wdw_wine', name: 'Cab', image_url: 'http://bad', title_link: 'https://bad', og_scrape_url: 'https://bad' }),
+        'p-1',
+        'q-1',
+    );
+    const customPayload = sentPayloads[sentPayloads.length - 1];
+    assert.equal(customPayload.attachments[0].title_link, undefined, 'title_link must be stripped');
+    assert.equal(customPayload.attachments[0].og_scrape_url, undefined, 'og_scrape_url must be stripped');
+    assert.equal(customPayload.attachments[0].image_url, '', 'non-HTTPS image_url must be sanitized to empty');
+    assert.equal(customPayload.parent_id, 'p-1');
+    assert.equal(customPayload.quoted_message_id, 'q-1');
+
+    // Reject image/svg+xml in sendImageMessages
+    assert.equal(
+        await pb.sendImageMessages('wdw-community', '', [{ name: 'xss.svg', type: 'image/svg+xml', size: 100 }], null, null),
+        null,
+        'image/svg+xml must be rejected by sendImageMessages',
+    );
+    // Cleanly separate parentId vs quotedMessageId
+    await pb.sendImageMessages(
+        'wdw-community',
+        'Caption',
+        [{ name: 'a.jpg', type: 'image/jpeg', size: 100 }],
+        null,
+        'quote-9',
+    );
+    const imgPayload = sentPayloads[sentPayloads.length - 1];
+    assert.equal(imgPayload.parent_id, undefined, 'quotedMessageId must not leak into parent_id');
+    assert.equal(imgPayload.quoted_message_id, 'quote-9');
+    // Orphan image cleanup on mid-batch upload failure
+    uploadCallCount = 0;
+    uploadFailOnCall = 2;
+    assert.equal(
+        await pb.sendImageMessages(
+            'wdw-community',
+            '',
+            [
+                { name: 'ok.jpg', type: 'image/jpeg', size: 100 },
+                { name: 'boom.jpg', type: 'image/jpeg', size: 100 },
+            ],
+            null,
+            null,
+        ),
+        null,
+        'Batch failure must return null after cleaning up orphans',
+    );
+    assert.equal(deletedImages.length, 1, 'Previously uploaded orphan images must be deleted on batch failure');
+    uploadFailOnCall = 0;
+
+    // 14e. Poll API methods use exact Stream v9 client arg order & _pollSnapshots survive stale fast-path getMessages()
+    await pb.createPollMessage('wdw-community', JSON.stringify({ name: 'Next pour?', options: [{ text: 'A' }, { text: 'B' }] }));
+    await pb.castPollVote('m-2', 'poll-1', 'opt-1');
+    const cachedMsgsAfterVote = await pb.getMessages('wdw-community', 30);
+    const pollMsgAfterVote = cachedMsgsAfterVote.find((m) => m.id === 'm-2');
+    assert.equal(
+        JSON.parse(pollMsgAfterVote.poll).vote_count,
+        2,
+        '_pollSnapshots must override stale channel.state.messages poll cache on fast-path getMessages()',
+    );
+    await pb.removePollVote('msg-1', 'poll-1', 'vote-1');
+    await pb.createPollOption('poll-1', 'Malbec');
+    await pb.addPollAnswer('msg-1', 'poll-1', 'Sounds great');
+    await pb.closePoll('poll-1');
+    assert.deepEqual(plain(pollCalls.map((c) => c[0])), [
+        'createPoll', 'castPollVote', 'removePollVote', 'createPollOption', 'addPollAnswer', 'closePoll',
+    ]);
+    assert.equal(pollCalls[1][1], 'm-2');
+    assert.equal(pollCalls[1][2], 'poll-1');
+    assert.deepEqual(plain(pollCalls[1][3]), { option_id: 'opt-1' });
+    assert.equal(pollCalls[3][1], 'poll-1');
+
+    // Orphan-poll cleanup when channel.sendMessage rejects (e.g. polls disabled on channel type)
+    sendMessageFailNext = new Error('polls not enabled for this channel');
+    await assert.rejects(
+        () => pb.createPollMessage('wdw-community', JSON.stringify({ name: 'Orphan?', options: [{ text: 'X' }, { text: 'Y' }] })),
+        /polls not enabled for this channel/,
+    );
+    assert.equal(
+        pollCalls.some((c) => c[0] === 'deletePoll' && c[1] === 'poll-1'),
+        true,
+        'createPollMessage must call client.deletePoll(pollId) to clean up orphaned polls when sendMessage fails',
+    );
+    assert.equal(pb._pollSnapshots.has('poll-1'), false, 'Orphaned poll snapshot must be evicted on sendMessage failure');
+
+    // 14f. Mute/unmute, getChannelMedia (with userId), searchMessages isolation + read-only _findActiveChannel
+    assert.equal(await pb.muteChannel('wdw-community'), true);
+    assert.equal(pb.getChannelSnapshot('wdw-community').muted, true);
+    assert.equal(await pb.unmuteChannel('wdw-community'), true);
+    assert.equal(pb.getChannelSnapshot('wdw-community').muted, false);
+
+    const media = pb.getChannelMedia('wdw-community');
+    assert.equal(media.length, 2, 'getChannelMedia must include only photo/GIF attachments');
+    assert.equal(media[0].url, 'https://winedown.app/p2.jpg', 'getChannelMedia must be newest-first');
+    assert.equal(media[0].userId, 'u-b', 'getChannelMedia must expose userId for blocked-user filtering');
+    assert.equal(media[1].url, 'https://winedown.app/p1.jpg');
+    assert.equal(media[1].userId, 'u-a');
+
+    channelLookupIds = [];
+    const hits = await pb.searchMessages('Merlot');
+    assert.equal(
+        lastSearchChannelFilter.id,
+        undefined,
+        'searchMessages must NOT send restricted $ne id operator to Stream /search (HTTP 400)',
+    );
+    assert.deepEqual(
+        plain(lastSearchChannelFilter.members),
+        { $in: ['user-1'] },
+        'searchMessages must scope channelFilter by members.$in',
+    );
+    assert.equal(
+        channelLookupIds.includes('dm-unwatched'),
+        false,
+        'searchMessages must use read-only _findActiveChannel and never mutate activeChannels',
+    );
+    assert.equal(hits.length, 2, 'searchMessages must filter wdw-community-test, isTestUser mismatch & deleted-user-*');
+    assert.equal(hits[0].messageId, 'hit-ok');
+    assert.equal(hits[1].messageId, 'hit-unwatched');
+
+    // 14g. getMessagesAround passes "new" set & marks _jumpedChannels; getMessages/loadLatestMessages clear & restore latest
+    queryCalls.length = 0;
+    clearMessagesCalls = 0;
+    const around = await pb.getMessagesAround('wdw-community', 'm-1', 25);
+    assert.equal(around.hasMoreNewer, true, 'Jumping to older message must set hasMoreNewer = true');
+    assert.equal(around.messages.length, 1);
+    assert.equal(queryCalls[0][1], 'new', 'getMessagesAround must pass "new" 2nd arg to channel.query()');
+    // Calling getMessages while jumped must force clearMessages + latest query
+    const restoredViaGet = await pb.getMessages('wdw-community', 25);
+    assert.equal(clearMessagesCalls, 1, 'getMessages on a jumped channel must call state.clearMessages()');
+    assert.equal(restoredViaGet.length, 2);
+    const latest = await pb.loadLatestMessages('wdw-community');
+    assert.equal(latest.length, 2);
+    assert.equal(clearMessagesCalls, 2, 'loadLatestMessages must call state.clearMessages()');
+
+    // 14h. Waveform resampler, late getUserMedia cancel track-leak guard & disconnectUser cleanup
+    assert.equal(pb._resampleWaveform20([]).length, 20);
+    assert.equal(pb._resampleWaveform20([0.2, 0.8]).length, 20);
+    assert.equal(pb._resampleWaveform20(Array.from({ length: 60 }, (_, i) => i / 60)).length, 20);
+
+    let leakedTrackStops = 0;
+    pendingGumDeferred = makeDeferred();
+    const startRecPromise = pb.startVoiceRecording(() => {});
+    pb.cancelVoiceRecording();
+    pendingGumDeferred.resolve({ getTracks: () => [{ stop: () => { leakedTrackStops += 1; } }] });
+    await assert.rejects(() => startRecPromise, /Voice recording cancelled/, 'Cancelled getUserMedia must reject cleanly');
+    assert.equal(leakedTrackStops, 1, 'Cancelled getUserMedia must immediately stop resolved MediaStreamTracks');
+    pendingGumDeferred = null;
+
+    pb._audioEl = { pause: () => { audioPausedCount += 1; }, src: 'https://cdn.stream-io-cdn.com/v.m4a' };
+    pb._activeAudioKey = 'k1';
+    pb._recorderStream = { getTracks: () => [{ stop: () => { stopTrackCalls += 1; } }] };
+    await pb.disconnectUser();
+    assert.equal(audioPausedCount, 1, 'disconnectUser must stop active voice playback');
+    assert.equal(stopTrackCalls, 1, 'disconnectUser must release active mic MediaStreamTrack');
+    console.log('[OK] StreamBridge Bubbly Chat parity contract verified (HTTPS, previews, polls, voice, mute, search, jump, cleanup).');
+}
+
 console.log('All wdw-web JS bridge syntax and contract checks passed.');
