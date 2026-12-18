@@ -292,6 +292,7 @@ function isStaticAppAsset(url) {
     return false;
   }
   if (path.endsWith('.wasm')) return true;
+  if (path.startsWith('/vendor/')) return true;
   if (path.startsWith('/composeResources/')) return true;
   if (/\.(ttf|otf|woff|woff2|webp|png|jpg|jpeg|svg|ico)$/i.test(path)) return true;
   if (/\.(js|css)$/i.test(path) && url.searchParams.has('v')) return true;

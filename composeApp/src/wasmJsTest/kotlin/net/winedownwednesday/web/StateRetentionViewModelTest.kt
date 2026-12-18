@@ -2,6 +2,7 @@ package net.winedownwednesday.web
 
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
+import kotlinx.coroutines.await
 import kotlinx.coroutines.test.runTest
 import net.winedownwednesday.web.composables.Route
 import net.winedownwednesday.web.composables.extractHashParam
@@ -2025,6 +2026,88 @@ class StateRetentionViewModelTest {
                 "Stale addAdditionalPasskey must never open OS passkey sheet after logout during bridge load",
             )
             restoreImmediateWebAuthnBridge()
+        }
+    }
+
+    @Test
+    fun messagingViewModelRefreshesStreamTokenViaProviderAndRejectsAfterLogout() = runTest {
+        withTestBridgeHarness {
+            configurePersistedSessionBoot("uid-stream-1", "stream@winedown.app")
+            setMockFetchRoute(
+                pattern = "fetchUserProfile",
+                body = """{"name":"Stream Tester","email":"stream@winedown.app","isVerified":true,"profileComplete":true}""",
+                status = 200,
+            )
+            setMockFetchRoute(
+                pattern = "getblockedusers",
+                body = """{"blockedUsers":[]}""",
+                status = 200,
+            )
+            setMockFetchRoute(
+                pattern = "generatestreamtoken",
+                body = """
+                    {
+                      "token": "stream-jwt-initial",
+                      "userId": "uid-stream-1",
+                      "apiKey": "stream-api-key",
+                      "email": "stream@winedown.app",
+                      "isTestUser": false,
+                      "expiresAt": "2026-12-18T19:00:00.000Z"
+                    }
+                """.trimIndent(),
+                status = 200,
+            )
+            setMockStreamChannels(jsChannelArrayOf(makeJsChatChannel("wdw-community", "Community")))
+
+            val repo = createTestAppRepository()
+            val authVm = AuthPageViewModel(repo)
+            assertTrue(
+                waitUntil { authVm.uiState.value is LoginUIState.Authenticated },
+                "authVm must transition to Authenticated on persisted session boot",
+            )
+            val msgVm = MessagingViewModel(repo, authVm)
+            msgVm.connectToChat()
+
+            assertTrue(
+                waitUntil { msgVm.streamToken.value?.token == "stream-jwt-initial" },
+                "connectToChat() must populate initial streamToken",
+            )
+            assertEquals("2026-12-18T19:00:00.000Z", msgVm.streamToken.value?.expiresAt)
+            assertTrue(hasMockStreamTokenProvider(), "connect() must pass tokenProvider to StreamBridge")
+            assertEquals(0, getMockForceRefreshIdTokenCalls())
+
+            // 1. Invoking tokenProvider forces fresh Firebase ID token + updates streamToken.value
+            setMockFetchRoute(
+                pattern = "generatestreamtoken",
+                body = """
+                    {
+                      "token": "stream-jwt-refreshed-2",
+                      "userId": "uid-stream-1",
+                      "apiKey": "stream-api-key",
+                      "email": "stream@winedown.app",
+                      "isTestUser": false,
+                      "expiresAt": "2026-12-19T19:00:00.000Z"
+                    }
+                """.trimIndent(),
+                status = 200,
+            )
+            val refreshed = invokeMockStreamTokenProvider().await<JsString>().toString()
+            assertEquals("stream-jwt-refreshed-2", refreshed)
+            assertEquals(1, getMockForceRefreshIdTokenCalls())
+            assertEquals("stream-jwt-refreshed-2", msgVm.streamToken.value?.token)
+            assertEquals("2026-12-19T19:00:00.000Z", msgVm.streamToken.value?.expiresAt)
+
+            // 2. After disconnect(), stale tokenProvider MUST reject cleanly without mutating state
+            msgVm.disconnect()
+            assertTrue(waitUntil { msgVm.streamToken.value == null })
+            var rejected = false
+            try {
+                invokeMockStreamTokenProvider().await<JsString>()
+            } catch (_: Throwable) {
+                rejected = true
+            }
+            assertTrue(rejected, "Stale Stream tokenProvider must reject after disconnect()")
+            assertNull(msgVm.streamToken.value)
         }
     }
 }

@@ -65,7 +65,12 @@ import kotlin.js.Promise
         waitUntilInitialized: async () => true,
         hasPersistedSession: async () => state.hasPersistedSession,
         getCurrentUser: () => state.currentUser,
-        getIdToken: async () => state.currentUser ? 'test-id-token' : null,
+        getIdToken: async (forceRefresh) => {
+            if (forceRefresh === true) {
+                state.forceRefreshIdTokenCalls = (state.forceRefreshIdTokenCalls || 0) + 1;
+            }
+            return state.currentUser ? 'test-id-token' : null;
+        },
         persistSession: () => {},
         clearAuthObserver: () => { state.authObserver = null; },
         observeAuthState: (cb) => {
@@ -146,7 +151,8 @@ import kotlin.js.Promise
     };
 
     window.wdwStreamBridge = {
-        connectUser: async () => {
+        connectUser: async (apiKey, userToken, userId, tokenProvider) => {
+            state.lastStreamTokenProvider = typeof tokenProvider === 'function' ? tokenProvider : null;
             if (state.streamConnectRejectMsg) {
                 throw new Error(state.streamConnectRejectMsg);
             }
@@ -782,6 +788,23 @@ internal external fun getMockWebAuthnBridgeLoadAttempts(): Int
 
 @JsFun("() => { if (window.__wdwTestState) { window.__wdwTestState.lastRegistrationPubKeyCredParamsJson = ''; window.__wdwTestState.signalAcceptedCalls = []; } }")
 internal external fun clearMockWebAuthnCaptures()
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.forceRefreshIdTokenCalls) || 0")
+internal external fun getMockForceRefreshIdTokenCalls(): Int
+
+@JsFun("() => Boolean(window.__wdwTestState && typeof window.__wdwTestState.lastStreamTokenProvider === 'function')")
+internal external fun hasMockStreamTokenProvider(): Boolean
+
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    if (!st || typeof st.lastStreamTokenProvider !== 'function') {
+        return Promise.reject(new Error('No stream tokenProvider captured'));
+    }
+    return Promise.resolve().then(() => st.lastStreamTokenProvider());
+}"""
+)
+internal external fun invokeMockStreamTokenProvider(): kotlin.js.Promise<JsString>
 
 internal inline fun <T> withTestBridgeHarness(block: () -> T): T {
     installTestBridgeHarness()

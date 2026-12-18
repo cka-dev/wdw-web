@@ -174,10 +174,14 @@ class RemoteDataSource (
      * Returns a valid Firebase ID token, or null if not signed in
      * or if the bridge returns null / blank / literal "null".
      */
-    private suspend fun validIdToken(): String? {
+    private suspend fun validIdToken(forceRefresh: Boolean = false): String? {
         return try {
-            FirebaseBridge.getIdToken()
-                .await<JsAny?>()?.toString()
+            val promise = if (forceRefresh) {
+                FirebaseBridge.getIdToken(true)
+            } else {
+                FirebaseBridge.getIdToken()
+            }
+            promise.await<JsAny?>()?.toString()
                 ?.takeIf { it.isNotBlank() && it != "null" }
         } catch (e: CancellationException) {
             throw e
@@ -990,10 +994,12 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun fetchStreamToken(): ApiResult<StreamTokenResponse> {
+    override suspend fun fetchStreamToken(
+        forceRefresh: Boolean
+    ): ApiResult<StreamTokenResponse> {
         return try {
             val act = appCheckToken()
-            val idToken = validIdToken()
+            val idToken = validIdToken(forceRefresh = forceRefresh)
                 ?: return ApiResult.Error("Please sign in again to connect to chat.")
             val response: HttpResponse = client
                 .post("https://generatestreamtoken-iktff5ztia-uc.a.run.app") {

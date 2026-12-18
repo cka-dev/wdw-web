@@ -41,18 +41,18 @@ import coil3.request.ImageRequest
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------------------
-// JS Interop for QR code generation via qr-code-styling CDN
+// JS Interop for QR code generation via self-hosted qr-code-styling bundle
 // ---------------------------------------------------------------------------
 
 /**
  * Generate a QR code as a data-URL (PNG) with the WDW logo embedded.
- * Uses the qr-code-styling library loaded from CDN.
+ * Uses the self-hosted qr-code-styling bundle under `/vendor/`.
  * The callback receives the data URL string.
  */
 @JsFun("""
 (url, onSuccess, onError) => {
     const SCRIPT_ID = 'wdw-qr-code-styling-script';
-    const SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/qr-code-styling@1.9.2/lib/qr-code-styling.js';
+    const SCRIPT_URL = '/vendor/qr-code-styling-1.9.2.min.js';
 
     function ensureLibraryLoaded() {
         if (typeof QRCodeStyling !== 'undefined') {
@@ -69,7 +69,6 @@ import kotlinx.coroutines.delay
             const script = document.createElement('script');
             script.id = SCRIPT_ID;
             script.src = SCRIPT_URL;
-            script.crossOrigin = 'anonymous';
             let settled = false;
             const cleanupFailure = (msg) => {
                 if (settled) return;

@@ -17,6 +17,9 @@ window.wdwStreamBridge = {
     _opQueue: Promise.resolve(),
     _fullHistoryLoaded: new Set(),
     _connectedToken: null,
+    _connectGeneration: 0,
+    _inFlightTokenRefresh: null,
+    _hasTokenProvider: false,
 
     /**
      * Resolves a Stream channel by ID without relying on mutable currentChannel.
@@ -55,25 +58,34 @@ window.wdwStreamBridge = {
     },
 
     /**
-     * Connects a user to Stream Chat
+     * Connects a user to Stream Chat.
+     * Accepts an optional async `tokenProvider` function so Stream Chat
+     * transparently refreshes bounded 24h JWTs without dropping long sessions.
      */
-    connectUser: function(apiKey, userToken, userId) {
+    connectUser: function(apiKey, userToken, userId, tokenProvider) {
         return this._enqueueOp(async () => {
             try {
                 if (!window.StreamChat) {
-                    const module = await import("https://cdn.jsdelivr.net/npm/stream-chat@9.56.1/+esm");
+                    const module = await import("/vendor/stream-chat-9.56.1.mjs");
                     window.StreamChat = module.StreamChat;
                 }
 
-                // Skip if already connected with the same user and same token
+                const hasProvider = typeof tokenProvider === 'function';
+
+                // Skip if already connected with the same user, token, and provider capability
                 if (
                     this.initialized &&
                     this.client &&
                     this.client.userID === userId &&
-                    this._connectedToken === userToken
+                    this._connectedToken === userToken &&
+                    (!hasProvider || this._hasTokenProvider)
                 ) {
                     return;
                 }
+
+                const connectGen = ++this._connectGeneration;
+                this._inFlightTokenRefresh = null;
+                this._hasTokenProvider = false;
 
                 if (this.client) {
                     const switchingUser = this.client.userID !== userId;
@@ -96,17 +108,54 @@ window.wdwStreamBridge = {
                 this._fullHistoryLoaded.clear();
                 const nextClient = window.StreamChat.getInstance(apiKey);
 
+                let initialTokenUsed = false;
+                const tokenOrProvider = hasProvider
+                    ? () => {
+                        if (this._connectGeneration !== connectGen) {
+                            return Promise.reject(new Error("StreamBridge: Session closed before token refresh"));
+                        }
+                        if (!initialTokenUsed && typeof userToken === 'string' && userToken.trim()) {
+                            initialTokenUsed = true;
+                            return Promise.resolve(userToken);
+                        }
+                        if (this._inFlightTokenRefresh) {
+                            return this._inFlightTokenRefresh;
+                        }
+                        const refreshPromise = Promise.resolve()
+                            .then(() => tokenProvider())
+                            .then((freshToken) => {
+                                if (this._connectGeneration !== connectGen) {
+                                    throw new Error("StreamBridge: Session closed during token refresh");
+                                }
+                                if (typeof freshToken !== 'string' || !freshToken.trim()) {
+                                    throw new Error("StreamBridge: Refreshed token was empty");
+                                }
+                                this._connectedToken = freshToken;
+                                return freshToken;
+                            })
+                            .finally(() => {
+                                if (this._inFlightTokenRefresh === refreshPromise) {
+                                    this._inFlightTokenRefresh = null;
+                                }
+                            });
+                        this._inFlightTokenRefresh = refreshPromise;
+                        return refreshPromise;
+                    }
+                    : userToken;
+
+                this._connectedToken = userToken;
                 try {
                     await nextClient.connectUser(
                         { id: userId },
-                        userToken
+                        tokenOrProvider
                     );
                 } catch (connErr) {
+                    this._connectedToken = null;
                     try { await nextClient.disconnectUser(); } catch (_) {}
                     throw connErr;
                 }
                 this.client = nextClient;
-                this._connectedToken = userToken;
+                this._hasTokenProvider = hasProvider;
 
                 // Clean up any previous listener before attaching a new one
                 this._cleanupListener();
@@ -1072,6 +1121,9 @@ window.wdwStreamBridge = {
      */
     disconnectUser: function() {
         return this._enqueueOp(async () => {
+            this._connectGeneration += 1;
+            this._inFlightTokenRefresh = null;
+            this._hasTokenProvider = false;
             try {
                 this._cleanupListener();
                 if (this.client) {
@@ -1085,6 +1137,8 @@ window.wdwStreamBridge = {
                 this.currentChannel = null;
                 this.initialized = false;
                 this._connectedToken = null;
+                this._hasTokenProvider = false;
+                this._inFlightTokenRefresh = null;
                 this.messageCallbacks = [];
                 this._fullHistoryLoaded.clear();
             }

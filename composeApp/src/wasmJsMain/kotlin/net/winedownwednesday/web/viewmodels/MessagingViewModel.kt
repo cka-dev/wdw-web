@@ -39,6 +39,7 @@ import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.StreamBridge
 import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.awaitStreamBridgeReady
+import net.winedownwednesday.web.jsCreateTokenPromise
 import net.winedownwednesday.web.isAiBridgeReady
 import net.winedownwednesday.web.isStreamBridgeReady
 import net.winedownwednesday.web.data.cache.DraftStorage
@@ -923,15 +924,62 @@ class MessagingViewModel(
                         }
                         if (gen != sessionGeneration) return@launch
 
-                        // Initialize StreamBridge before marking session connected
+                        // Initialize StreamBridge with a session-guarded tokenProvider so
+                        // Stream Chat automatically refreshes bounded 24h JWTs on long-lived
+                        // tabs without disrupting active sessions.
+                        val expectedUserId = response.userId
+                        var latestTokenResponse = response
+                        val tokenProvider: () -> kotlin.js.Promise<JsString> = {
+                            jsCreateTokenPromise { resolve, reject ->
+                                if (gen != sessionGeneration) {
+                                    reject("Chat session closed".toJsString())
+                                } else {
+                                    sessionScope.launch {
+                                        try {
+                                            if (gen != sessionGeneration) {
+                                                reject("Chat session closed".toJsString())
+                                                return@launch
+                                            }
+                                            when (val refreshed = appRepository.fetchStreamToken(forceRefresh = true)) {
+                                                is ApiResult.Success -> {
+                                                    val fresh = refreshed.data
+                                                    if (gen != sessionGeneration ||
+                                                        fresh.userId != expectedUserId ||
+                                                        fresh.token.isBlank()
+                                                    ) {
+                                                        reject("Chat session mismatch".toJsString())
+                                                    } else {
+                                                        latestTokenResponse = fresh
+                                                        _streamToken.value = fresh
+                                                        resolve(fresh.token.toJsString())
+                                                    }
+                                                }
+                                                is ApiResult.Error -> {
+                                                    reject(refreshed.message.toJsString())
+                                                }
+                                            }
+                                        } catch (e: CancellationException) {
+                                            reject("Chat token refresh cancelled".toJsString())
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            reject(
+                                                (t.message?.takeIf { it.isNotBlank() }
+                                                    ?: "Failed to refresh chat token").toJsString()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         StreamBridge.connectUser(
                             apiKey = response.apiKey,
                             userToken = response.token,
-                            userId = response.userId
+                            userId = response.userId,
+                            tokenProvider = tokenProvider,
                         ).await<JsAny?>()
                         if (gen != sessionGeneration) return@launch
 
-                        _streamToken.value = response
+                        _streamToken.value = latestTokenResponse
                         _effectiveCurrentUserId.value = response.userId
                         _isAdmin.value = StreamBridge.isAdmin()
                         flushInMemoryDraftsToStorage()

@@ -6,6 +6,7 @@
  * without npm install.
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +68,19 @@ if (fs.existsSync(localBridgePath)) {
         'Local webauthn-bridge.js drifted from webauthn-bridge.js.example',
     );
     console.log('[OK] Local webauthn-bridge.js matches webauthn-bridge.js.example byte-for-byte.');
+}
+
+const exampleStreamBridgePath = path.join(resourcesDir, 'stream-bridge.js.example');
+const localStreamBridgePath = path.join(resourcesDir, 'stream-bridge.js');
+const streamBridgeSource = fs.readFileSync(exampleStreamBridgePath, 'utf8');
+if (fs.existsSync(localStreamBridgePath)) {
+    const localStreamSource = fs.readFileSync(localStreamBridgePath, 'utf8');
+    assert.equal(
+        localStreamSource,
+        streamBridgeSource,
+        'Local stream-bridge.js drifted from stream-bridge.js.example',
+    );
+    console.log('[OK] Local stream-bridge.js matches stream-bridge.js.example byte-for-byte.');
 }
 
 // ── 2. Helper to execute webauthn-bridge.js.example in an isolated vm sandbox ──
@@ -489,6 +503,130 @@ function createBridgeSandbox(overrides = {}) {
     assert.equal(transientDelivered, false, 'Transient error must resolve false so caller can retry');
     assert.equal(logs.warn.length, 1, 'Non-SecurityError failures should still emit console.warn');
     console.log('[OK] Safari SecurityError silent degradation & transient-failure retry signal verified.');
+}
+
+// ── 11. Self-hosted vendor bundle integrity, zero external imports & zero jsDelivr refs ──
+{
+    const vendorDir = path.join(resourcesDir, 'vendor');
+    const manifestPath = path.join(vendorDir, 'vendor-manifest.json');
+    assert.ok(fs.existsSync(manifestPath), 'vendor/vendor-manifest.json missing');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+    for (const [filename, meta] of Object.entries(manifest.files || {})) {
+        const fullPath = path.join(vendorDir, filename);
+        assert.ok(fs.existsSync(fullPath), `Vendor bundle missing: ${filename}`);
+        const buf = fs.readFileSync(fullPath);
+        assert.equal(buf.length, meta.bytes, `Byte size mismatch for ${filename}`);
+        const actualSha = crypto.createHash('sha256').update(buf).digest('hex');
+        assert.equal(actualSha, meta.sha256, `SHA-256 mismatch for ${filename}`);
+
+        const text = buf.toString('utf8');
+        if (filename.endsWith('.mjs')) {
+            assert.equal(
+                /from\s*["'](?:https?:|\/npm\/)/.test(text),
+                false,
+                `${filename} must be self-contained with 0 external CDN/npm imports`,
+            );
+            assert.equal(
+                /import\s*\(\s*["']https?:/.test(text),
+                false,
+                `${filename} must not perform dynamic CDN imports`,
+            );
+        } else {
+            new vm.Script(text, { filename });
+        }
+    }
+
+    const indexHtml = fs.readFileSync(path.join(resourcesDir, 'index.html'), 'utf8');
+    assert.equal(indexHtml.includes('cdn.jsdelivr.net'), false, 'index.html must not reference cdn.jsdelivr.net');
+    assert.equal(streamBridgeSource.includes('cdn.jsdelivr.net'), false, 'stream-bridge.js.example must not reference cdn.jsdelivr.net');
+    assert.ok(streamBridgeSource.includes('/vendor/stream-chat-9.56.1.mjs'), 'stream-bridge.js.example must load /vendor/stream-chat-9.56.1.mjs');
+    console.log('[OK] Self-hosted vendor bundles verified (SHA-256, 0 external imports, 0 jsDelivr refs).');
+}
+
+// ── 12. StreamBridge tokenProvider runtime contract (initial reuse, coalescing, disconnect guard) ──
+{
+    let capturedTokenOrProvider = null;
+    let connectClientCalls = 0;
+    let disconnectClientCalls = 0;
+    let forceInitialRefresh = false;
+
+    const fakeClient = {
+        userID: null,
+        connectUser: async (user, tokenOrProvider) => {
+            connectClientCalls += 1;
+            fakeClient.userID = user.id;
+            capturedTokenOrProvider = tokenOrProvider;
+            if (typeof tokenOrProvider === 'function') {
+                const tok = await tokenOrProvider();
+                assert.ok(tok, 'Initial tokenProvider invocation must yield a token');
+                if (forceInitialRefresh) {
+                    const refreshed = await tokenOrProvider();
+                    assert.ok(refreshed, 'Immediate refresh invocation must yield a token');
+                }
+            }
+        },
+        disconnectUser: async () => {
+            disconnectClientCalls += 1;
+            fakeClient.userID = null;
+        },
+        on: () => ({ unsubscribe: () => {} }),
+        activeChannels: {},
+    };
+
+    const windowObj = {
+        StreamChat: {
+            getInstance: () => fakeClient,
+        },
+    };
+    const sandbox = {
+        window: windowObj,
+        Set,
+        Promise,
+        Error,
+        Object,
+        Array,
+        String,
+        Boolean,
+        console: { log: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+    };
+    vm.runInNewContext(streamBridgeSource, sandbox, { filename: 'stream-bridge.js.example' });
+    const sBridge = windowObj.wdwStreamBridge;
+
+    // 12a. Initial connect uses userToken without calling Kotlin tokenProvider;
+    //      concurrent refresh calls coalesce into a single provider call.
+    let providerCalls = 0;
+    const refreshDeferred = makeDeferred();
+    await sBridge.connectUser('api-key', 'tok-initial', 'user-1', () => {
+        providerCalls += 1;
+        return refreshDeferred.promise;
+    });
+    assert.equal(connectClientCalls, 1);
+    assert.equal(providerCalls, 0, 'Initial connect must reuse initial userToken without extra HTTP refresh');
+    assert.equal(sBridge._connectedToken, 'tok-initial');
+    assert.equal(typeof capturedTokenOrProvider, 'function');
+
+    const pRefresh1 = capturedTokenOrProvider();
+    const pRefresh2 = capturedTokenOrProvider();
+    await flushMicrotasks();
+    assert.equal(providerCalls, 1, 'Concurrent Stream token refreshes must coalesce to 1 call');
+    refreshDeferred.resolve('tok-refreshed-2');
+    const [t1, t2] = await Promise.all([pRefresh1, pRefresh2]);
+    assert.equal(t1, 'tok-refreshed-2');
+    assert.equal(t2, 'tok-refreshed-2');
+    assert.equal(sBridge._connectedToken, 'tok-refreshed-2');
+
+    // 12b. Stale refresh after disconnectUser MUST reject cleanly
+    const staleProvider = capturedTokenOrProvider;
+    await sBridge.disconnectUser();
+    assert.equal(disconnectClientCalls, 1);
+    await assert.rejects(() => staleProvider(), /Session closed/);
+
+    // 12c. Refresh occurring mid-initial-connect must NOT be overwritten back to userToken
+    forceInitialRefresh = true;
+    await sBridge.connectUser('api-key', 'tok-old', 'user-2', async () => 'tok-fresh-during-init');
+    assert.equal(sBridge._connectedToken, 'tok-fresh-during-init');
+    console.log('[OK] StreamBridge tokenProvider contract verified (initial reuse, coalescing, disconnect guard).');
 }
 
 console.log('All wdw-web JS bridge syntax and contract checks passed.');
