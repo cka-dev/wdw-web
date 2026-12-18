@@ -174,10 +174,14 @@ class RemoteDataSource (
      * Returns a valid Firebase ID token, or null if not signed in
      * or if the bridge returns null / blank / literal "null".
      */
-    private suspend fun validIdToken(): String? {
+    private suspend fun validIdToken(forceRefresh: Boolean = false): String? {
         return try {
-            FirebaseBridge.getIdToken()
-                .await<JsAny?>()?.toString()
+            val promise = if (forceRefresh) {
+                FirebaseBridge.getIdToken(true)
+            } else {
+                FirebaseBridge.getIdToken()
+            }
+            promise.await<JsAny?>()?.toString()
                 ?.takeIf { it.isNotBlank() && it != "null" }
         } catch (e: CancellationException) {
             throw e
@@ -990,11 +994,57 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun fetchStreamToken(): ApiResult<StreamTokenResponse> {
+    override suspend fun fetchStreamToken(
+        forceRefresh: Boolean
+    ): ApiResult<StreamTokenResponse> {
         return try {
             val act = appCheckToken()
-            val idToken = validIdToken()
-                ?: return ApiResult.Error("Please sign in again to connect to chat.")
+            val currentUser = try {
+                FirebaseBridge.getCurrentUser()
+            } catch (_: Throwable) {
+                null
+            }
+            if (currentUser == null) {
+                return ApiResult.Error(
+                    "Please sign in again to connect to chat.",
+                    code = "no_session",
+                )
+            }
+            val idToken = try {
+                val promise = if (forceRefresh) {
+                    FirebaseBridge.getIdToken(true)
+                } else {
+                    FirebaseBridge.getIdToken()
+                }
+                promise.await<JsAny?>()?.toString()
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val raw = t.message.orEmpty().lowercase()
+                val errCode = when {
+                    raw.contains("network-request-failed") ||
+                        raw.contains("network") ||
+                        raw.contains("failed to fetch") -> "network_error"
+                    raw.contains("user-disabled") -> "user_disabled"
+                    raw.contains("id-token-revoked") ||
+                        raw.contains("user-token-expired") ||
+                        raw.contains("invalid-user-token") -> "token_revoked"
+                    else -> "id_token_error"
+                }
+                logError("fetchStreamToken.getIdToken", t)
+                return ApiResult.Error(
+                    if (errCode == "network_error") {
+                        "Unable to refresh chat session right now."
+                    } else {
+                        "Please sign in again to connect to chat."
+                    },
+                    code = errCode,
+                )
+            } ?: return ApiResult.Error(
+                "Please sign in again to connect to chat.",
+                code = "no_session",
+            )
             val response: HttpResponse = client
                 .post("https://generatestreamtoken-iktff5ztia-uc.a.run.app") {
                     act?.let { header(APP_CHECK_HEADER, it) }
@@ -1022,16 +1072,30 @@ class RemoteDataSource (
                     response.status == HttpStatusCode.Forbidden ->
                         errBody?.message ?: errBody?.error
                             ?: "Complete your profile and verify your email to access messaging."
+                    response.status == HttpStatusCode.Unauthorized ->
+                        "Your chat session expired. Please sign in again."
                     else ->
                         errBody?.message ?: errBody?.error ?: "Failed to fetch chat token"
                 }
-                ApiResult.Error(message)
+                val errCode = when {
+                    response.status == HttpStatusCode.Forbidden &&
+                        errBody?.error == "profile_incomplete" -> "profile_incomplete"
+                    response.status == HttpStatusCode.Forbidden ->
+                        errBody?.code ?: errBody?.error ?: "forbidden"
+                    response.status == HttpStatusCode.Unauthorized ->
+                        errBody?.code ?: "unauthorized"
+                    response.status == HttpStatusCode.TooManyRequests -> "rate_limited"
+                    response.status.value >= 500 ->
+                        errBody?.code ?: "server_error"
+                    else -> errBody?.code ?: errBody?.error
+                }
+                ApiResult.Error(message, code = errCode)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logError("fetchStreamToken", t)
-            ApiResult.Error("Failed to fetch chat token")
+            ApiResult.Error("Failed to fetch chat token", code = "network_error")
         }
     }
 

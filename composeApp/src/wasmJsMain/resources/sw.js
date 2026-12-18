@@ -6,7 +6,7 @@
  *     background FCM Web Push and notification click routing continue working
  *     on scope `/` with zero secrets in version control.
  *  2. Caches the app shell, content-hashed `.wasm` binaries, versioned JS/CSS
- *     bridges, bundled Compose resources/fonts, pinned Firebase 11.2.0 ESM
+ *     bridges, bundled Compose resources/fonts, pinned Firebase 12.19.0 ESM
  *     SDKs, and bounded remote WDW images for instant repeat loads and
  *     offline-first resilience.
  *  3. Enforces strict status/redirect/MIME validation to prevent poison-caching
@@ -32,7 +32,7 @@ const NAV_TIMEOUT_MS = 3000;
 const COMPOSE_APP_URL = '/composeApp.js?v=' + APP_VERSION;
 
 const FIREBASE_SDK_ORIGIN = 'https://www.gstatic.com';
-const FIREBASE_SDK_PREFIX = '/firebasejs/11.2.0/';
+const FIREBASE_SDK_PREFIX = '/firebasejs/12.19.0/';
 const FONT_FALLBACK_ORIGIN = 'https://fonts.gstatic.com';
 const FONT_FALLBACK_PREFIX = '/s/';
 
@@ -292,9 +292,10 @@ function isStaticAppAsset(url) {
     return false;
   }
   if (path.endsWith('.wasm')) return true;
+  if (path.startsWith('/vendor/') && /\.(js|mjs)$/i.test(path)) return true;
   if (path.startsWith('/composeResources/')) return true;
   if (/\.(ttf|otf|woff|woff2|webp|png|jpg|jpeg|svg|ico)$/i.test(path)) return true;
-  if (/\.(js|css)$/i.test(path) && url.searchParams.has('v')) return true;
+  if (/\.(js|mjs|css)$/i.test(path) && url.searchParams.has('v')) return true;
   return false;
 }
 
@@ -362,12 +363,15 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       (async () => {
         const cache = await caches.open(STATIC_CACHE);
-        const cached = await cache.match(request);
+        // Normalize /vendor/* cache key to pathname so ?retry=N module-map
+        // cache-busting on Safari/WebKit offline recovery shares one entry.
+        const cacheKey = url.pathname.startsWith('/vendor/') ? url.pathname : request;
+        const cached = await cache.match(cacheKey);
         if (cached) return cached;
         const networkResp = await fetch(request);
         if (isValidStaticResponse(url, networkResp)) {
           const respToCache = networkResp.clone();
-          event.waitUntil(cache.put(request, respToCache).catch(() => {}));
+          event.waitUntil(cache.put(cacheKey, respToCache).catch(() => {}));
         }
         return networkResp;
       })()
@@ -375,7 +379,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Pinned Firebase 11.2.0 ESM SDKs (gstatic): CacheFirst in STATIC_CACHE for offline cold boot
+  // 3. Pinned Firebase 12.19.0 ESM SDKs (gstatic): CacheFirst in STATIC_CACHE for offline cold boot
   if (isPinnedFirebaseSdk(url)) {
     event.respondWith(
       (async () => {

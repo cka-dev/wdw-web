@@ -79,7 +79,9 @@ interface ApiService {
     suspend fun changePassword(request: ChangePasswordRequest): ApiResult<Unit>
 
     suspend fun sendPasswordResetEmail(email: String): Boolean
-    suspend fun fetchStreamToken(): ApiResult<net.winedownwednesday.web.data.models.StreamTokenResponse>
+    suspend fun fetchStreamToken(
+        forceRefresh: Boolean = false
+    ): ApiResult<net.winedownwednesday.web.data.models.StreamTokenResponse>
 
     // Moderation
     suspend fun blockUser(targetEmail: String): Boolean

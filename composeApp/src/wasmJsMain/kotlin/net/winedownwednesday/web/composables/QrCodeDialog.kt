@@ -41,21 +41,33 @@ import coil3.request.ImageRequest
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------------------
-// JS Interop for QR code generation via qr-code-styling CDN
+// JS Interop for QR code generation via self-hosted qr-code-styling bundle
 // ---------------------------------------------------------------------------
 
 /**
  * Generate a QR code as a data-URL (PNG) with the WDW logo embedded.
- * Uses the qr-code-styling library loaded from CDN.
+ * Uses the self-hosted qr-code-styling bundle under `/vendor/`.
  * The callback receives the data URL string.
  */
 @JsFun("""
 (url, onSuccess, onError) => {
     const SCRIPT_ID = 'wdw-qr-code-styling-script';
-    const SCRIPT_URL = 'https://cdn.jsdelivr.net/npm/qr-code-styling@1.9.2/lib/qr-code-styling.js';
+    const SCRIPT_URL = '/vendor/qr-code-styling-1.9.2.min.js';
+    const LOGO_URL = '/wdw_new_logo.png';
+    const RENDER_TIMEOUT_MS = 10000;
+
+    function withTimeout(promise, ms, msg) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(msg)), ms);
+            Promise.resolve(promise).then(
+                (val) => { clearTimeout(timer); resolve(val); },
+                (err) => { clearTimeout(timer); reject(err); }
+            );
+        });
+    }
 
     function ensureLibraryLoaded() {
-        if (typeof QRCodeStyling !== 'undefined') {
+        if (typeof window.QRCodeStyling === 'function') {
             return Promise.resolve();
         }
         if (window.__wdwQrCodeLoadPromise) {
@@ -69,7 +81,6 @@ import kotlinx.coroutines.delay
             const script = document.createElement('script');
             script.id = SCRIPT_ID;
             script.src = SCRIPT_URL;
-            script.crossOrigin = 'anonymous';
             let settled = false;
             const cleanupFailure = (msg) => {
                 if (settled) return;
@@ -83,9 +94,10 @@ import kotlinx.coroutines.delay
             };
             const handleLoad = () => {
                 if (settled) return;
-                if (typeof QRCodeStyling !== 'undefined') {
+                if (typeof window.QRCodeStyling === 'function') {
                     settled = true;
                     clearTimeout(timeoutId);
+                    window.__wdwQrCodeLoadPromise = null;
                     resolve();
                 } else {
                     cleanupFailure('QRCodeStyling unavailable after load');
@@ -104,14 +116,45 @@ import kotlinx.coroutines.delay
         return window.__wdwQrCodeLoadPromise;
     }
 
-    ensureLibraryLoaded()
-        .then(() => {
-            const qr = new QRCodeStyling({
+    // Pre-fetch the center logo once as a data URI (with 4s timeout) so
+    // qr-code-styling never stalls indefinitely on an offline Image/XHR fetch.
+    function loadLogoDataUrl() {
+        if (typeof window.__wdwQrLogoDataUrl === 'string' && window.__wdwQrLogoDataUrl) {
+            return Promise.resolve(window.__wdwQrLogoDataUrl);
+        }
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = setTimeout(() => {
+            try { if (ctrl) ctrl.abort(); } catch (_) {}
+        }, 4000);
+        return fetch(LOGO_URL, ctrl ? { signal: ctrl.signal } : undefined)
+            .then((resp) => {
+                if (!resp || !resp.ok) return null;
+                return resp.blob();
+            })
+            .then((blob) => {
+                if (!blob) return null;
+                return new Promise((resolve) => {
+                    const r = new FileReader();
+                    r.onload = () => {
+                        const dataUrl = typeof r.result === 'string' ? r.result : null;
+                        if (dataUrl) window.__wdwQrLogoDataUrl = dataUrl;
+                        resolve(dataUrl);
+                    };
+                    r.onerror = () => resolve(null);
+                    r.readAsDataURL(blob);
+                });
+            })
+            .catch(() => null)
+            .finally(() => clearTimeout(timer));
+    }
+
+    Promise.all([ensureLibraryLoaded(), loadLogoDataUrl()])
+        .then(([, logoDataUrl]) => {
+            const opts = {
                 width: 280,
                 height: 280,
                 type: 'canvas',
                 data: url,
-                image: '/wdw_new_logo.png',
                 dotsOptions: {
                     color: '#FF7F33',
                     type: 'rounded'
@@ -128,6 +171,7 @@ import kotlinx.coroutines.delay
                     color: '#1A1A1A'
                 },
                 imageOptions: {
+                    saveAsBlob: false,
                     crossOrigin: 'anonymous',
                     margin: 6,
                     imageSize: 0.35
@@ -135,21 +179,37 @@ import kotlinx.coroutines.delay
                 qrOptions: {
                     errorCorrectionLevel: 'H'
                 }
-            });
-            return qr.getRawData('png');
+            };
+            if (logoDataUrl) {
+                opts.image = logoDataUrl;
+            }
+            const qr = new window.QRCodeStyling(opts);
+            return withTimeout(
+                qr.getRawData('png'),
+                RENDER_TIMEOUT_MS,
+                'Timed out rendering QR code'
+            );
         })
         .then(blob => {
             if (!blob) {
-                onError('Failed to render QR image');
-                return;
+                throw new Error('Failed to render QR image');
             }
-            const reader = new FileReader();
-            reader.onload = () => onSuccess(String(reader.result || ''));
-            reader.onerror = () => onError('Failed to read QR image');
-            reader.readAsDataURL(blob);
+            return withTimeout(
+                new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(new Error('Failed to read QR image'));
+                    reader.readAsDataURL(blob);
+                }),
+                5000,
+                'Timed out reading QR image'
+            );
         })
+        .then((dataUrl) => onSuccess(dataUrl))
         .catch(err => {
-            onError((err && err.message) ? err.message : 'Failed to generate QR code');
+            const msg = (err && err.message) ? err.message : 'Failed to generate QR code';
+            try { console.warn('[QrCodeDialog]', msg); } catch (_) {}
+            onError(msg);
         });
 }
 """)
@@ -169,20 +229,22 @@ private val qrCodeDataUrlCache = LinkedHashMap<String, String>()
  */
 suspend fun generateQrCode(url: String): String? {
     qrCodeDataUrlCache[url]?.let { return it }
-    val generated = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
-        generateQrCodeJs(
-            url.toJsString(),
-            onSuccess = { dataUrl ->
-                if (cont.isActive) {
-                    cont.resumeWith(Result.success(dataUrl.toString().takeIf { it.isNotEmpty() }))
+    val generated = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+        kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+            generateQrCodeJs(
+                url.toJsString(),
+                onSuccess = { dataUrl ->
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.success(dataUrl.toString().takeIf { it.isNotEmpty() }))
+                    }
+                },
+                onError = { _ ->
+                    if (cont.isActive) {
+                        cont.resumeWith(Result.success(null))
+                    }
                 }
-            },
-            onError = { _ ->
-                if (cont.isActive) {
-                    cont.resumeWith(Result.success(null))
-                }
-            }
-        )
+            )
+        }
     }
     if (generated != null) {
         if (qrCodeDataUrlCache.size >= MAX_QR_CACHE_ENTRIES) {

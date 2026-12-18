@@ -12,6 +12,11 @@ import kotlin.js.Promise
 external fun isStreamBridgeReady(): Boolean
 
 @JsFun(
+    """() => typeof window !== "undefined" && Boolean(window.wdwStreamBridge && window.wdwStreamBridge.initialized === true && window.wdwStreamBridge.client)"""
+)
+external fun isStreamBridgeConnected(): Boolean
+
+@JsFun(
     """(enabled) => {
     if (typeof window === "undefined") return;
     window.__wdwMentionAllEnabled = Boolean(enabled);
@@ -60,9 +65,20 @@ suspend fun awaitStreamBridgeReady(timeoutMs: Int = 5000): Boolean {
     return isStreamBridgeReady()
 }
 
+@JsFun("(executor) => new Promise((resolve, reject) => executor(resolve, (msg) => reject(new Error(String(msg || 'Stream token refresh failed')))))")
+internal external fun jsCreateTokenPromise(
+    executor: (resolve: (JsString) -> Unit, reject: (JsString) -> Unit) -> Unit
+): Promise<JsString>
+
 @JsName("wdwStreamBridge")
 external object StreamBridge {
     fun connectUser(apiKey: String, userToken: String, userId: String): Promise<JsAny?>
+    fun connectUser(
+        apiKey: String,
+        userToken: String,
+        userId: String,
+        tokenProvider: (() -> Promise<JsString>)?
+    ): Promise<JsAny?>
     fun queryChannels(): Promise<JsArray<JsChatChannel>>
     fun getMessages(channelId: String): Promise<JsArray<JsChatMessage>>
     fun getMessages(channelId: String, forceRefresh: Boolean): Promise<JsArray<JsChatMessage>>

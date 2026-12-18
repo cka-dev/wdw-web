@@ -1,0 +1,19 @@
+{
+  "generatedWith": "scripts/build-vendor-bundles.mjs",
+  "esbuildVersion": "0.25.5",
+  "lockfileSha256": "0ba7a701148245503274af6b6f8d4ea8483f33fed012c0a6a1ff8856d7825512",
+  "files": {
+    "stream-chat-9.56.1.mjs": {
+      "package": "stream-chat",
+      "version": "9.56.1",
+      "bytes": 355389,
+      "sha256": "2028ed929d4c6899bb5270778e26894af180d9a5ad76287f880e797639b223a2"
+    },
+    "qr-code-styling-1.9.2.min.js": {
+      "package": "qr-code-styling",
+      "version": "1.9.2",
+      "bytes": 48131,
+      "sha256": "246c130bfc559a2436e5ef61ab8db9c29364df5cc1e1ec7a9fb273a47fc4871f"
+    }
+  }
+}

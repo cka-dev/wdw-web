@@ -133,6 +133,7 @@ data class VerifyAuthenticationRequest(
 @Serializable
 data class RegistrationOptionsRequest(
     val email: String,
+    val platform: String = "web",
 )
 
 @Serializable

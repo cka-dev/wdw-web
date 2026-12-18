@@ -21,6 +21,8 @@ import kotlin.js.Promise
         window.__wdwTestOrigAi = window.wdwAiBridge;
         window.__wdwTestOrigWebAuthn = window.myWebAuthnBridge;
         window.__wdwTestOrigCache = window.wdwCacheBridge;
+        window.__wdwTestOrigLoadBridge = window.__wdwLoadBridge;
+        window.__wdwTestOrigPkcDesc = Object.getOwnPropertyDescriptor(window, 'PublicKeyCredential') || null;
     }
 
     const routes = Object.create(null);
@@ -35,6 +37,12 @@ import kotlin.js.Promise
         streamDisconnectCount: 0,
         firebaseSignOutCount: 0,
         webAuthnRejectMsg: null,
+        webAuthnSignalDelayMs: 0,
+        webAuthnSignalReturnValue: true,
+        webAuthnBridgeLoadAttempts: 0,
+        deferredWebAuthnBridge: null,
+        lastRegistrationPubKeyCredParamsJson: '',
+        signalAcceptedCalls: [],
         streamConnectRejectMsg: null,
         streamChannels: [],
         streamMessages: [],
@@ -57,7 +65,12 @@ import kotlin.js.Promise
         waitUntilInitialized: async () => true,
         hasPersistedSession: async () => state.hasPersistedSession,
         getCurrentUser: () => state.currentUser,
-        getIdToken: async () => state.currentUser ? 'test-id-token' : null,
+        getIdToken: async (forceRefresh) => {
+            if (forceRefresh === true) {
+                state.forceRefreshIdTokenCalls = (state.forceRefreshIdTokenCalls || 0) + 1;
+            }
+            return state.currentUser ? 'test-id-token' : null;
+        },
         persistSession: () => {},
         clearAuthObserver: () => { state.authObserver = null; },
         observeAuthState: (cb) => {
@@ -96,7 +109,23 @@ import kotlin.js.Promise
     };
 
     window.myWebAuthnBridge = {
-        startRegistration: async () => {
+        startRegistration: async function(
+            challenge,
+            rpId,
+            rpName,
+            userId,
+            userName,
+            userDisplayName,
+            timeout,
+            attestationType,
+            authenticatorAttachment,
+            residentKey,
+            requireResidentKey,
+            userVerification,
+            pubKeyCredParamsJson
+        ) {
+            state.lastRegistrationPubKeyCredParamsJson =
+                typeof pubKeyCredParamsJson === 'string' ? pubKeyCredParamsJson : '';
             if (state.webAuthnRejectMsg) {
                 throw new DOMException(state.webAuthnRejectMsg, 'NotAllowedError');
             }
@@ -108,17 +137,37 @@ import kotlin.js.Promise
             }
             return {};
         },
+        signalAllAcceptedCredentials: async (rpId, userId, acceptedIdsJson) => {
+            if (state.webAuthnSignalDelayMs > 0) {
+                await new Promise(r => setTimeout(r, state.webAuthnSignalDelayMs));
+            }
+            state.signalAcceptedCalls.push({
+                rpId: rpId,
+                userId: userId,
+                acceptedIdsJson: acceptedIdsJson,
+            });
+            return state.webAuthnSignalReturnValue;
+        },
     };
 
     window.wdwStreamBridge = {
-        connectUser: async () => {
+        initialized: false,
+        client: null,
+        connectUser: async (apiKey, userToken, userId, tokenProvider) => {
+            state.lastStreamTokenProvider = typeof tokenProvider === 'function' ? tokenProvider : null;
             if (state.streamConnectRejectMsg) {
+                window.wdwStreamBridge.initialized = false;
+                window.wdwStreamBridge.client = null;
                 throw new Error(state.streamConnectRejectMsg);
             }
+            window.wdwStreamBridge.initialized = true;
+            window.wdwStreamBridge.client = { userID: userId };
             return true;
         },
         disconnectUser: async () => {
             state.streamDisconnectCount += 1;
+            window.wdwStreamBridge.initialized = false;
+            window.wdwStreamBridge.client = null;
             return true;
         },
         stopTyping: async () => true,
@@ -271,7 +320,16 @@ internal external fun installTestBridgeHarness()
         st.signInDelayMs = 0;
         st.firebaseSignOutCount = 0;
         st.webAuthnRejectMsg = null;
+        st.webAuthnSignalDelayMs = 0;
+        st.webAuthnSignalReturnValue = true;
+        st.webAuthnBridgeLoadAttempts = 0;
+        if (st.deferredWebAuthnBridge) {
+            window.myWebAuthnBridge = st.deferredWebAuthnBridge;
+            st.deferredWebAuthnBridge = null;
+        }
         st.streamConnectRejectMsg = null;
+        st.lastStreamTokenProvider = null;
+        st.forceRefreshIdTokenCalls = 0;
         st.streamChannels = [];
         st.streamMessages = [];
         st.streamThreadReplies = [];
@@ -282,6 +340,18 @@ internal external fun installTestBridgeHarness()
         st.aiChatBotDelayMs = 0;
         st.aiRewriteResult = null;
         st.routes = Object.create(null);
+    }
+    if ('__wdwTestOrigLoadBridge' in window) {
+        window.__wdwLoadBridge = window.__wdwTestOrigLoadBridge;
+    }
+    if ('__wdwTestOrigPkcDesc' in window) {
+        try {
+            if (window.__wdwTestOrigPkcDesc) {
+                Object.defineProperty(window, 'PublicKeyCredential', window.__wdwTestOrigPkcDesc);
+            } else {
+                delete window.PublicKeyCredential;
+            }
+        } catch (_e) {}
     }
     if (window.__wdwTestOrigCache !== undefined) {
         window.wdwCacheBridge = window.__wdwTestOrigCache;
@@ -647,6 +717,107 @@ internal suspend fun waitUntil(
     }
     return predicate()
 }
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.lastRegistrationPubKeyCredParamsJson) || ''")
+internal external fun getLastMockRegistrationPubKeyCredParamsJson(): String
+
+@JsFun("() => JSON.stringify((window.__wdwTestState && window.__wdwTestState.signalAcceptedCalls) || [])")
+internal external fun getMockSignalAcceptedCallsJson(): String
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.signalAcceptedCalls) ? window.__wdwTestState.signalAcceptedCalls.length : 0")
+internal external fun getMockSignalAcceptedCallCount(): Int
+
+@JsFun("(delayMs) => { if (window.__wdwTestState) { window.__wdwTestState.webAuthnSignalDelayMs = delayMs; } }")
+internal external fun setMockWebAuthnSignalDelayMs(delayMs: Int)
+
+@JsFun("(value) => { if (window.__wdwTestState) { window.__wdwTestState.webAuthnSignalReturnValue = value; } }")
+internal external fun setMockWebAuthnSignalReturnValue(value: Boolean)
+
+@JsFun(
+    """(delayMs, withNativeSignalSupport) => {
+    const st = window.__wdwTestState;
+    if (!st) return;
+    if (!st.deferredWebAuthnBridge && window.myWebAuthnBridge) {
+        st.deferredWebAuthnBridge = window.myWebAuthnBridge;
+    }
+    st.webAuthnBridgeLoadAttempts = 0;
+    window.myWebAuthnBridge = undefined;
+    try {
+        Object.defineProperty(window, 'PublicKeyCredential', {
+            value: withNativeSignalSupport
+                ? { signalAllAcceptedCredentials: async () => {} }
+                : {},
+            configurable: true,
+            writable: true,
+        });
+    } catch (_e) {}
+    window.__wdwLoadBridge = (name) => {
+        if (name !== 'webauthn') return Promise.resolve(true);
+        st.webAuthnBridgeLoadAttempts += 1;
+        return new Promise((resolve) => {
+            setTimeout(() => {
+                if (st.deferredWebAuthnBridge) {
+                    window.myWebAuthnBridge = st.deferredWebAuthnBridge;
+                }
+                resolve(true);
+            }, delayMs);
+        });
+    };
+}"""
+)
+internal external fun installDelayedWebAuthnBridgeLoad(
+    delayMs: Int,
+    withNativeSignalSupport: Boolean,
+)
+
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    if (st && st.deferredWebAuthnBridge) {
+        window.myWebAuthnBridge = st.deferredWebAuthnBridge;
+        st.deferredWebAuthnBridge = null;
+    }
+    if ('__wdwTestOrigLoadBridge' in window) {
+        window.__wdwLoadBridge = window.__wdwTestOrigLoadBridge;
+    }
+    if ('__wdwTestOrigPkcDesc' in window) {
+        try {
+            if (window.__wdwTestOrigPkcDesc) {
+                Object.defineProperty(window, 'PublicKeyCredential', window.__wdwTestOrigPkcDesc);
+            } else {
+                delete window.PublicKeyCredential;
+            }
+        } catch (_e) {}
+    }
+}"""
+)
+internal external fun restoreImmediateWebAuthnBridge()
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.webAuthnBridgeLoadAttempts) || 0")
+internal external fun getMockWebAuthnBridgeLoadAttempts(): Int
+
+@JsFun("() => { if (window.__wdwTestState) { window.__wdwTestState.lastRegistrationPubKeyCredParamsJson = ''; window.__wdwTestState.signalAcceptedCalls = []; } }")
+internal external fun clearMockWebAuthnCaptures()
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.streamDisconnectCount) || 0")
+internal external fun getMockStreamDisconnectCount(): Int
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.forceRefreshIdTokenCalls) || 0")
+internal external fun getMockForceRefreshIdTokenCalls(): Int
+
+@JsFun("() => Boolean(window.__wdwTestState && typeof window.__wdwTestState.lastStreamTokenProvider === 'function')")
+internal external fun hasMockStreamTokenProvider(): Boolean
+
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    if (!st || typeof st.lastStreamTokenProvider !== 'function') {
+        return Promise.reject(new Error('No stream tokenProvider captured'));
+    }
+    return Promise.resolve().then(() => st.lastStreamTokenProvider());
+}"""
+)
+internal external fun invokeMockStreamTokenProvider(): kotlin.js.Promise<JsString>
 
 internal inline fun <T> withTestBridgeHarness(block: () -> T): T {
     installTestBridgeHarness()
