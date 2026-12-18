@@ -106,11 +106,57 @@ external object StreamBridge {
         file: org.w3c.files.File,
         parentId: String?
     ): Promise<JsChatMessage?>
+    fun sendImageMessages(
+        channelId: String,
+        text: String,
+        files: JsArray<org.w3c.files.File>,
+        parentId: String?,
+        quotedMessageId: String?,
+    ): Promise<JsChatMessage?>
     fun sendFileMessage(
         channelId: String,
         text: String,
         file: org.w3c.files.File,
         parentId: String?
+    ): Promise<JsChatMessage?>
+    fun sendCustomAttachmentMessage(
+        channelId: String,
+        attachmentJson: String,
+        parentId: String?,
+        quotedMessageId: String?,
+    ): Promise<JsChatMessage?>
+    fun createPollMessage(
+        channelId: String,
+        pollConfigJson: String,
+        parentId: String?,
+        quotedMessageId: String?,
+    ): Promise<JsChatMessage?>
+    fun castPollVote(messageId: String, pollId: String, optionId: String): Promise<JsString>
+    fun removePollVote(messageId: String, pollId: String, voteId: String): Promise<JsString>
+    fun createPollOption(pollId: String, text: String): Promise<JsString>
+    fun addPollAnswer(messageId: String, pollId: String, answerText: String): Promise<JsString>
+    fun closePoll(pollId: String): Promise<JsString>
+    fun getPoll(pollId: String): Promise<JsString>
+    fun muteChannel(channelId: String): Promise<JsBoolean>
+    fun unmuteChannel(channelId: String): Promise<JsBoolean>
+    fun getChannelSnapshot(channelId: String): JsChatChannel?
+    fun getChannelMedia(channelId: String): JsArray<JsChannelMediaItem>
+    fun searchMessages(query: String): Promise<JsArray<JsMessageSearchHit>>
+    fun getMessagesAround(channelId: String, messageId: String, limit: Int): Promise<JsMessagesAroundResult>
+    fun loadLatestMessages(channelId: String): Promise<JsArray<JsChatMessage>>
+    fun getMessageById(messageId: String): Promise<JsChatMessage?>
+    fun onAudioStateChange(callback: ((JsAudioPlaybackState) -> Unit)?)
+    fun audioTogglePlay(attachmentKey: String, url: String, initialSeekFraction: Double, durationHint: Double)
+    fun audioSeek(attachmentKey: String, fraction: Double, durationHint: Double)
+    fun audioSetRate(rate: Double)
+    fun audioStopAll()
+    fun getVoiceRecordingCapability(): String
+    fun startVoiceRecording(onMeterCallback: ((Double, Double) -> Unit)?): Promise<JsString>
+    fun cancelVoiceRecording()
+    fun stopVoiceRecordingAndSend(
+        channelId: String,
+        parentId: String?,
+        quotedMessageId: String?,
     ): Promise<JsChatMessage?>
     fun onMessageNew(callback: (JsChatEvent) -> Unit)
     fun searchUsers(query: String): Promise<JsArray<JsStreamUser>>
@@ -146,6 +192,9 @@ external interface JsChatEvent : JsAny {
     val userName: String
     val channelId: String
     val parentId: String?  // present when the message is a thread reply
+    val messageId: String?
+    val pollId: String?
+    val pinnedChanged: Boolean?
 }
 
 external interface JsStreamUser : JsAny {
@@ -165,6 +214,11 @@ external interface JsChatChannel : JsAny {
     val isDirectMessage: Boolean
     val otherUserOnline: Boolean
     val otherUserId: String
+    val muted: Boolean?
+    val ownCapabilities: String?
+    val readStates: String?
+    val ownLastReadAt: String?
+    val ownLastReadMessageId: String?
 }
 
 external interface JsChatMessage : JsAny {
@@ -176,15 +230,21 @@ external interface JsChatMessage : JsAny {
     val createdAt: String
     val parentId: String
     val replyCount: Int
+    val quotedMessageId: String?
     val quotedText: String
     val quotedUserName: String
     val reactions: String  // JSON string: { "like": { "count": 2, "own": true } }
+    val ownReactions: String? // JSON array of own reaction types
     val attachments: String // JSON string of attachments array
     val isDeleted: Boolean
+    val isSystem: Boolean?
     val readStatus: String // "sent", "delivered", "read"
     val isMentioned: Boolean
     val userOnline: Boolean
     val pinned: Boolean
+    val pinnedAt: String?
+    val pollId: String?
+    val poll: String?
 }
 
 external interface JsChannelMember : JsAny {
@@ -194,4 +254,41 @@ external interface JsChannelMember : JsAny {
     val role: String
     val online: Boolean
     val lastActive: String
+}
+
+external interface JsChannelMediaItem : JsAny {
+    val url: String
+    val thumbUrl: String
+    val messageId: String
+    val userId: String?
+    val senderName: String
+    val createdAt: String
+    val isGif: Boolean
+}
+
+external interface JsMessageSearchHit : JsAny {
+    val messageId: String
+    val channelId: String
+    val channelName: String
+    val parentId: String
+    val text: String
+    val userId: String
+    val userName: String
+    val userImage: String
+    val createdAt: String
+}
+
+external interface JsMessagesAroundResult : JsAny {
+    val messages: JsArray<JsChatMessage>
+    val hasMoreNewer: Boolean
+}
+
+external interface JsAudioPlaybackState : JsAny {
+    val activeKey: String
+    val isPlaying: Boolean
+    val isLoading: Boolean
+    val currentTime: Double
+    val duration: Double
+    val playbackRate: Double
+    val error: String
 }

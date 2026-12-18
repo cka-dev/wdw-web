@@ -1441,7 +1441,25 @@ fun AppNavigation(
                                                         koin.get<WinePageViewModel>().setPendingWineName(wineName)
                                                     }
                                                     navigateTo(Route.Wines)
-                                                }
+                                                },
+                                                onNavigateToEventById = { eventId ->
+                                                    val eventsVm = koin.get<EventsPageViewModel>()
+                                                    if (eventId > 0L) {
+                                                        eventsVm.setPendingEventId(eventId)
+                                                    } else {
+                                                        eventsVm.setSelectedEvent(null)
+                                                    }
+                                                    navigateTo(Route.Events)
+                                                },
+                                                onNavigateToWineById = { wineId ->
+                                                    val wineVm = koin.get<WinePageViewModel>()
+                                                    if (wineId > 0L) {
+                                                        wineVm.setPendingWineId(wineId)
+                                                    } else {
+                                                        wineVm.clearSelectedWine()
+                                                    }
+                                                    navigateTo(Route.Wines)
+                                                },
                                             )
                                         }
                                         !isAuthReady -> {

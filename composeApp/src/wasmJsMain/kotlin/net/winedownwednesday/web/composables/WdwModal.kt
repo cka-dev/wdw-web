@@ -270,6 +270,7 @@ fun WdwModalDialog(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val maxModalHeight = rememberWdwModalMaxHeight(heightFraction = maxHeightFraction)
+    RegisterTabScrollModalBlock(enabled = true)
 
     Dialog(
         onDismissRequest = onDismissRequest,
