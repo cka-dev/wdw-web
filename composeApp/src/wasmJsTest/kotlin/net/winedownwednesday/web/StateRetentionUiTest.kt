@@ -1475,7 +1475,9 @@ class StateRetentionUiTest {
     fun eventDetailContentExposesCancelRsvpOnlyForUpcomingRsvpedEvents() = runComposeUiTest {
         withTestBridgeHarness {
             var cancelClicks = 0
+            var rsvpClicks = 0
             var hasRsvped by mutableStateOf(true)
+            var isCancelling by mutableStateOf(false)
             val upcomingEvent = Event(
                 id = 4202L,
                 name = "Summer Reserve",
@@ -1484,15 +1486,22 @@ class StateRetentionUiTest {
                 location = "Atlanta, GA",
                 description = "Cellar selections",
             )
+            val pastEvent = upcomingEvent.copy(
+                id = 4203L,
+                name = "Past Vintage",
+                date = "2020-01-15",
+            )
+            var activeEvent by mutableStateOf(upcomingEvent)
 
             setContent {
                 WdwTheme {
                     EventDetailContent(
-                        event = upcomingEvent,
+                        event = activeEvent,
                         onCloseClick = {},
-                        onRsvpClick = {},
+                        onRsvpClick = { rsvpClicks++ },
                         userHasRsvped = hasRsvped,
                         onCancelRsvpClick = { cancelClicks++ },
+                        isCancelling = isCancelling,
                     )
                 }
             }
@@ -1502,9 +1511,28 @@ class StateRetentionUiTest {
             onNodeWithText("Cancel RSVP").performScrollTo().assertIsDisplayed().performClick()
             assertEquals(1, cancelClicks, "EventDetailContent Cancel RSVP must invoke callback")
 
+            // Optimistic cancel strips eventRsvps while cancelRsvp is still in flight:
+            // disabled "Cancelling…" must remain visible and primary CTA must be disabled.
             hasRsvped = false
+            isCancelling = true
             waitForIdle()
-            onNodeWithText("Register").performScrollTo().assertIsDisplayed()
+            onNodeWithText("Cancelling…").performScrollTo().assertIsDisplayed()
+            onNodeWithText("Register").performScrollTo().performClick()
+            assertEquals(0, rsvpClicks, "Primary Register CTA must stay disabled while cancelling")
+
+            // Once cancellation settles, Cancel RSVP disappears and Register is clickable
+            isCancelling = false
+            waitForIdle()
+            onNodeWithText("Cancelling…").assertDoesNotExist()
+            onNodeWithText("Cancel RSVP").assertDoesNotExist()
+            onNodeWithText("Register").performScrollTo().assertIsDisplayed().performClick()
+            assertEquals(1, rsvpClicks, "Register CTA must re-enable after cancellation settles")
+
+            // Past events must hide both Modify RSVP and Cancel RSVP even when RSVP'd
+            hasRsvped = true
+            activeEvent = pastEvent
+            waitForIdle()
+            onNodeWithText("Modify RSVP").assertDoesNotExist()
             onNodeWithText("Cancel RSVP").assertDoesNotExist()
         }
     }

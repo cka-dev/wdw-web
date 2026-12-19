@@ -7,25 +7,20 @@ import kotlinx.serialization.Serializable
  *
  * ## Default Values & Endpoint Failure
  *
- * Defaults are chosen so that if the flag endpoint is
- * unreachable, the app degrades gracefully:
- *
- * - **Stable features** → default `true`
- *   Already shipped and proven. If the server is down,
- *   these stay ON so users aren't surprised.
- *
- * - **New/experimental features** → default `false`
- *   Not yet validated. If the server is down, these
- *   stay OFF so untested code never leaks.
+ * All remaining active flags are rollout or remotely-configured features
+ * that default to `false` if the flag endpoint is unreachable so
+ * server-driven modals or gated behaviors stay safely off until confirmed.
+ * Matured features are permanently enabled and retired from this model
+ * (unknown remote keys are silently ignored via `ignoreUnknownKeys = true`).
  *
  * ## Flag Lifecycle
  *
  * 1. **New feature** → add flag with `default = false`
- * 2. **Feature enabled on some platforms** → server returns
+ * 2. **Feature enabled on target platforms** → server returns
  *    `true` for those platforms, `false` for others
- * 3. **Feature stable on all platforms** → flip default
- *    to `true`, then REMOVE the flag check from code
- *    and delete the flag from Firestore
+ * 3. **Feature stable on all platforms** → REMOVE the flag check
+ *    from code and archive/delete the flag in Firestore once older
+ *    client versions are retired
  *
  * Flags are temporary — don't let them litter the codebase.
  * Once stable, remove them.

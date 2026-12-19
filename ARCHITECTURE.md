@@ -613,10 +613,10 @@ If the flag endpoint is unreachable or `getInitialData` fails, `FeatureFlags()` 
 
 | Category | Default | Rationale |
 |----------|---------|-----------|
-| **Stable** (shipped, proven) | `true` | Users keep working — stable features stay ON |
-| **Experimental** (new, untested) | `false` | Untested code stays hidden |
+| **Active rollout / remote-configured** | `false` | Server-driven modals and gated rollouts stay safely off if unreachable |
+| **Matured / permanent** | *(retired from code)* | Permanently enabled without flag checks; unknown server keys ignored via `ignoreUnknownKeys = true` |
 
-This means endpoint downtime never causes stable features to disappear, and never leaks unreleased features.
+This means endpoint downtime never leaks unreleased features and matured features are always available without remote flags.
 
 ### Flag Lifecycle (Anti-Littering Policy)
 
@@ -643,8 +643,7 @@ Resolved for web: false  (because android + ios are off)
 
 ### Design Decisions
 
-- **Stable features default `true`** — survive endpoint outages
-- **New features default `false`** — stay hidden until explicitly enabled
+- **Active rollout/remote flags default `false`** — stay hidden until explicitly enabled; matured features are retired from code so they are permanently on
 - **Unknown flags are silently ignored** — `kotlinx.serialization` with default values skips unknown keys
 - **No extra network call** — flags piggyback on the existing `getInitialData` batch endpoint
 - **Real-time remote toggling** — flags can be updated server-side per platform without redeploying clients
@@ -793,7 +792,7 @@ Cross-breakpoint (`Compact` ↔ `Medium` ↔ `Expanded`), tab-switch, and sessio
   - Features unified `22.dp` corners, warm elevated surfaces (`#1A1617` dark / `#FFFFFF` light), hairline framing borders, `24.dp`/`16.dp` soft elevation, warm espresso scrims, content-hugging `heightIn(max = 88–90%)` sizing (eliminating empty voids on short profiles/events), `usePlatformDefaultWidth = false` on `Dialog` modals, GPU-only `scale (0.96 → 1.0)` + lift entrance, signature `3.dp` burgundy-to-orange crest strips on non-hero dialogs, full-bleed hero banners / warm-ivory bottle pedestals on Event/Wine/About modals, and pinned circular top-right dismiss pills.
 - **Content Ergonomics & Discovery**:
   - **Onboarding**: `"Become a Member >>"` opens `LoginScreen(initialSignUp = true)` directly in its segmented `Sign In | Create Account` toggle with a `"What you unlock as a member"` 3-bullet benefit card; `"Already a member? Sign in"` opens `Sign In`.
-  - **Home & Events**: Fixed `SingleEventOrEmptyHorizontal` / `SingleWineOrEmptyHorizontal` `.fillMaxSize()` collapse; Home falls back to `"Recent Gathering"` (`Past Highlight` + `"Browse All Gatherings →"`) from `HomePageViewModel.recentPastEvents` when `upcomingEvents` is empty; Home Spotlight gates exact birthday display behind `memberInfoGating && isMember`; `EventsPageViewModel` auto-switches once to `"Past Events"` (sorted newest-first) when no upcoming events exist while honoring manual tab switches; `EventsPage` renders a visible `"Gatherings"` heading, hides RSVP buttons on past cards, pins the modal header/Close button, surfaces standalone `"Add to Calendar"` beside `"Share"` and `"QR Code"`, guards optional fields with `!isNullOrBlank()` + clickable `LinkAnnotation.Url` links, and adds prev/next arrows to `MediaGallery`.
+  - **Home & Events**: Fixed `SingleEventOrEmptyHorizontal` / `SingleWineOrEmptyHorizontal` `.fillMaxSize()` collapse; Home falls back to `"Recent Gathering"` (`Past Highlight` + `"Browse All Gatherings →"`) from `HomePageViewModel.recentPastEvents` when `upcomingEvents` is empty; Home Spotlight gates exact birthday display behind `isMember`; `EventsPageViewModel` auto-switches once to `"Past Events"` (sorted newest-first) when no upcoming events exist while honoring manual tab switches; `EventsPage` renders a visible `"Gatherings"` heading, hides RSVP buttons on past cards, pins the modal header/Close button, guards primary RSVP CTAs and keeps a disabled `"Cancelling…"` indicator visible while a cancellation is in flight, uses `WdwModalDialog` for the hoisted Cancel RSVP confirmation, surfaces standalone `"Add to Calendar"` beside `"Share"` and `"QR Code"`, guards optional fields with `!isNullOrBlank()` + clickable `LinkAnnotation.Url` links, and adds prev/next arrows to `MediaGallery`.
   - **Wine & Podcasts**: Bottle photography sits inside `WdwWineBackdrop` (`#F7F3EC`) pedestals with `ContentScale.Fit`; wide desktop split panes (`LargeScreenWinePage`, `LargeScreenPodcastPage`) auto-preview the first matching item without mutating ViewModel selection (preserving `840dp` resize & search focus hygiene); `EpisodeVideoDetail` frames YouTube embeds/thumbnails at `aspectRatio(16f / 9f)` with episode title, guest avatar/metadata, Share/QR parity, and scrollable descriptions.
 
 ### First-Class Keyboard Navigation (`KeyboardNavigation.kt`, `Main.kt`, `AppNavigation.kt`)
