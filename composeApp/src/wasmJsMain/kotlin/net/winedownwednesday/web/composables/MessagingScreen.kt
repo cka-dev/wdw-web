@@ -2361,17 +2361,14 @@ fun ChannelSidebar(
                             key = { "dm_${it.id}" },
                             contentType = { "channel" }
                         ) { channel ->
-                            val flags = LocalFeatureFlags.current
                             ChannelItem(
                                 channel = channel,
                                 isSelected = channel.id == selectedChannelId,
                                 onClick = { onChannelSelect(channel.id) },
-                                onDelete = if (flags.deleteDmConversations) {
-                                    { onHideChannel(channel.id) }
-                                } else null,
-                                onRequestDelete = if (flags.deleteDmConversations && onRequestDeleteChannel != null) {
-                                    { onRequestDeleteChannel(channel.id) }
-                                } else null,
+                                onDelete = { onHideChannel(channel.id) },
+                                onRequestDelete = onRequestDeleteChannel?.let { callback ->
+                                    { callback(channel.id) }
+                                },
                             )
                         }
                     }
@@ -5867,12 +5864,10 @@ fun MessageInput(
             val flagsForMentions = LocalFeatureFlags.current
             val mentionSuggestions = remember(
                 mentionQuery, chMembers,
-                flagsForMentions.mentionsAutocomplete,
                 flagsForMentions.mentionAll,
                 isGroupChannel
             ) {
-                if (!flagsForMentions.mentionsAutocomplete) emptyList()
-                else if (mentionQuery == null) emptyList()
+                if (mentionQuery == null) emptyList()
                 else {
                     val allEntry = if (
                         flagsForMentions.mentionAll &&

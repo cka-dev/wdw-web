@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import net.winedownwednesday.web.composables.BirthDateField
 import net.winedownwednesday.web.composables.ContactFormDialog
+import net.winedownwednesday.web.composables.EventCard
+import net.winedownwednesday.web.composables.EventDetailContent
 import net.winedownwednesday.web.composables.HeightClass
 import net.winedownwednesday.web.composables.LocalFeatureFlags
 import net.winedownwednesday.web.composables.LocalIsTouchDevice
@@ -820,7 +822,7 @@ class StateRetentionUiTest {
                         modules(module { single { repo } })
                     }) {
                         CompositionLocalProvider(
-                            LocalFeatureFlags provides FeatureFlags(notificationPreferences = false),
+                            LocalFeatureFlags provides FeatureFlags(),
                         ) {
                             WdwTheme {
                                 SettingsPage(
@@ -1318,7 +1320,7 @@ class StateRetentionUiTest {
                         modules(module { single { repo } })
                     }) {
                         CompositionLocalProvider(
-                            LocalFeatureFlags provides FeatureFlags(notificationPreferences = false),
+                            LocalFeatureFlags provides FeatureFlags(),
                         ) {
                             WdwTheme {
                                 SettingsPage(
@@ -1406,6 +1408,104 @@ class StateRetentionUiTest {
             } finally {
                 DraftStorage.clearPrefix("")
             }
+        }
+    }
+
+    @Test
+    fun retiredClientFlagsKeepCancelRsvpAndSettingsSectionsUnconditionallyVisible() = runComposeUiTest {
+        withTestBridgeHarness {
+            resetKoinSafely()
+            try {
+                var cancelClicked = false
+                var showSettings by mutableStateOf(false)
+                val repo = createTestAppRepository()
+                val authVm = AuthPageViewModel(repo)
+                val event = Event(
+                    id = 4201L,
+                    name = "Spring Tasting",
+                    date = "2099-05-14",
+                    time = "7:00 PM",
+                    location = "Atlanta, GA",
+                    description = "Curated pours",
+                )
+
+                setContent {
+                    KoinApplication(configuration = koinConfiguration {
+                        modules(module { single { repo } })
+                    }) {
+                        CompositionLocalProvider(LocalFeatureFlags provides FeatureFlags()) {
+                            WdwTheme {
+                                if (!showSettings) {
+                                    EventCard(
+                                        event = event,
+                                        showUpcoming = true,
+                                        userHasRsvped = true,
+                                        onRsvpClick = {},
+                                        onCancelRsvpClick = { cancelClicked = true },
+                                    )
+                                } else {
+                                    SettingsPage(
+                                        isCompactScreen = true,
+                                        viewModel = authVm,
+                                        onLogout = {},
+                                        onNavigateBack = {},
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                waitForIdle()
+                onNodeWithText("Cancel RSVP").assertIsDisplayed().performClick()
+                assertTrue(cancelClicked, "Cancel RSVP button must render & fire without any flag gate")
+
+                showSettings = true
+                waitForIdle()
+                onNodeWithText("Notification Preferences").performScrollTo().assertIsDisplayed()
+                onNodeWithText("Event Reminders").performScrollTo().assertIsDisplayed()
+                onNodeWithText("Passkeys (0/8)").performScrollTo().assertIsDisplayed()
+            } finally {
+                resetKoinSafely()
+            }
+        }
+    }
+
+    @Test
+    fun eventDetailContentExposesCancelRsvpOnlyForUpcomingRsvpedEvents() = runComposeUiTest {
+        withTestBridgeHarness {
+            var cancelClicks = 0
+            var hasRsvped by mutableStateOf(true)
+            val upcomingEvent = Event(
+                id = 4202L,
+                name = "Summer Reserve",
+                date = "2099-07-16",
+                time = "7:00 PM",
+                location = "Atlanta, GA",
+                description = "Cellar selections",
+            )
+
+            setContent {
+                WdwTheme {
+                    EventDetailContent(
+                        event = upcomingEvent,
+                        onCloseClick = {},
+                        onRsvpClick = {},
+                        userHasRsvped = hasRsvped,
+                        onCancelRsvpClick = { cancelClicks++ },
+                    )
+                }
+            }
+
+            waitForIdle()
+            onNodeWithText("Modify RSVP").performScrollTo().assertIsDisplayed()
+            onNodeWithText("Cancel RSVP").performScrollTo().assertIsDisplayed().performClick()
+            assertEquals(1, cancelClicks, "EventDetailContent Cancel RSVP must invoke callback")
+
+            hasRsvped = false
+            waitForIdle()
+            onNodeWithText("Register").performScrollTo().assertIsDisplayed()
+            onNodeWithText("Cancel RSVP").assertDoesNotExist()
         }
     }
 }

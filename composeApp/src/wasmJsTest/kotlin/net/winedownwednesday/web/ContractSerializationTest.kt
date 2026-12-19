@@ -365,10 +365,11 @@ class ContractSerializationTest {
         assertEquals(emptyList(), empty.memberSpotlight)
         assertNull(empty.whatsNew)
         assertNull(empty.eventPromo)
-        assertTrue(empty.featureFlags.deleteDmConversations)
+        assertFalse(empty.featureFlags.chatTimestamps)
         assertFalse(empty.featureFlags.eventPromo)
+        assertFalse(empty.featureFlags.mentionAll)
 
-        // Legacy single-object memberSpotlight + server-only vinoWelcomePosts flag ignored safely
+        // Legacy single-object memberSpotlight + server-only / retired client flags ignored safely
         val legacyPayload = """
             {
               "memberSpotlight": {
@@ -379,6 +380,14 @@ class ContractSerializationTest {
               },
               "featureFlags": {
                 "vinoWelcomePosts": true,
+                "deleteDmConversations": true,
+                "mentionsAutocomplete": true,
+                "memberInfoGating": true,
+                "cancelRsvp": true,
+                "rsvpCancellation": true,
+                "notificationPreferences": true,
+                "passkeyEnhancements": true,
+                "autoPasskeyPrompt": true,
                 "eventPromo": true,
                 "chatTimestamps": true,
                 "futureUnrecognizedFlag": true

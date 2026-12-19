@@ -634,6 +634,8 @@ fun EventsPage(
                     onDismissRequest = { viewModel.setSelectedEvent(null) },
                     onRsvpClick = { attemptOpenRsvp(event) },
                     userHasRsvped = detailHasRsvped,
+                    onCancelRsvpClick = { viewModel.setEventForCancelRsvp(event) },
+                    isCancelling = cancellingEventIds.contains(event.id),
                     galleryOpen = galleryOpen,
                     galleryPageIndex = galleryPageIndex,
                     galleryCarouselIndex = galleryCarouselIndex,
@@ -1076,10 +1078,8 @@ fun EventCard(
                     horizontalArrangement = Arrangement.End,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val flags = LocalFeatureFlags.current
-
-                    // Cancel RSVP button (only when RSVPd + flag on; confirmation hoisted to EventsPage)
-                    if (userHasRsvped && flags.rsvpCancellation) {
+                    // Cancel RSVP button (shown when RSVP'd; confirmation hoisted to EventsPage)
+                    if (userHasRsvped) {
                         Button(
                             enabled = !isCancelling,
                             onClick = onCancelRsvpClick,
@@ -1120,6 +1120,8 @@ fun EventDetailPopup(
     onDismissRequest: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    onCancelRsvpClick: (() -> Unit)? = null,
+    isCancelling: Boolean = false,
     isDetailVisible: Boolean = true,
     galleryOpen: Boolean? = null,
     galleryPageIndex: Int = 0,
@@ -1145,6 +1147,8 @@ fun EventDetailPopup(
             onCloseClick = onDismissRequest,
             onRsvpClick = onRsvpClick,
             userHasRsvped = userHasRsvped,
+            onCancelRsvpClick = onCancelRsvpClick,
+            isCancelling = isCancelling,
             isDetailVisible = isDetailVisible,
             galleryOpen = galleryOpen,
             galleryPageIndex = galleryPageIndex,
@@ -1206,6 +1210,8 @@ fun EventDetailContent(
     onCloseClick: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    onCancelRsvpClick: (() -> Unit)? = null,
+    isCancelling: Boolean = false,
     isDetailVisible: Boolean = true,
     galleryOpen: Boolean? = null,
     galleryPageIndex: Int = 0,
@@ -1356,21 +1362,44 @@ fun EventDetailContent(
                         EventMetaCell(label = "Location", value = event.location)
                     }
 
-                    // Primary Register / Modify RSVP CTA when event is upcoming
+                    // Primary Register / Modify RSVP CTA + Cancel RSVP when event is upcoming
                     if (isUpcomingEvent) {
                         Spacer(modifier = Modifier.height(16.dp))
                         DisableSelection {
-                            Button(
-                                onClick = { onRsvpClick() },
-                                colors = wdwPrimaryButtonColors(),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = if (userHasRsvped) "Modify RSVP" else "Register",
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(vertical = 2.dp),
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onRsvpClick() },
+                                    colors = wdwPrimaryButtonColors(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (userHasRsvped) "Modify RSVP" else "Register",
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                    )
+                                }
+                                if (userHasRsvped && onCancelRsvpClick != null) {
+                                    OutlinedButton(
+                                        enabled = !isCancelling,
+                                        onClick = onCancelRsvpClick,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.error,
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = if (isCancelling) "Cancelling…" else "Cancel RSVP",
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(vertical = 2.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
