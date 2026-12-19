@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import net.winedownwednesday.web.FirebaseBridge
-import net.winedownwednesday.web.FirebaseUser
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.PublicKeyCredential
 import net.winedownwednesday.web.StreamBridge
@@ -25,6 +24,7 @@ import net.winedownwednesday.web.encodeBitmapToJpegBase64
 import net.winedownwednesday.web.extractFirebaseErrorCode
 import net.winedownwednesday.web.extractFirebaseErrorMessage
 import net.winedownwednesday.web.isNotificationPermissionGranted
+import net.winedownwednesday.web.toSafeFirebaseUser
 import net.winedownwednesday.web.data.models.AuthenticationResponse
 import net.winedownwednesday.web.data.models.ChangePasswordRequest
 import net.winedownwednesday.web.data.models.EmailPasswordRequest
@@ -404,15 +404,15 @@ class AuthPageViewModel(
 
     private fun resolveActiveUid(): String? =
         _currentUid.value?.trim()?.takeIf { it.isNotEmpty() }
-            ?: runCatching { FirebaseBridge.getCurrentUser()?.toFirebaseUser()?.uid }
+            ?: runCatching { FirebaseBridge.getCurrentUser().toSafeFirebaseUser()?.uid }
                 .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun resolveLiveAuthEmail(): String? =
-        runCatching { FirebaseBridge.getCurrentUser()?.toFirebaseUser()?.email }
+        runCatching { FirebaseBridge.getCurrentUser().toSafeFirebaseUser()?.email }
             .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun resolveLiveAuthEmailVerified(): Boolean =
-        runCatching { FirebaseBridge.getCurrentUser()?.toFirebaseUser()?.emailVerified == true }
+        runCatching { FirebaseBridge.getCurrentUser().toSafeFirebaseUser()?.emailVerified == true }
             .getOrDefault(false)
 
     private fun onboardingDraftSessionKey(
@@ -1027,7 +1027,7 @@ class AuthPageViewModel(
         }
         val reloaded = try {
             withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
-                FirebaseBridge.reloadCurrentUser().await<JsAny?>()?.toFirebaseUser()
+                FirebaseBridge.reloadCurrentUser().await<JsAny?>().toSafeFirebaseUser()
             }
         } catch (e: CancellationException) {
             throw e
@@ -1331,7 +1331,7 @@ class AuthPageViewModel(
                 // Mandatory submit-time reload + email verification guard (A-2 & CP-1)
                 val reloadedUser = try {
                     withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
-                        FirebaseBridge.reloadCurrentUser().await<JsAny?>()?.toFirebaseUser()
+                        FirebaseBridge.reloadCurrentUser().await<JsAny?>().toSafeFirebaseUser()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -1781,8 +1781,8 @@ class AuthPageViewModel(
                             // atomically so observers never race mid-sign-in (AUTH-01).
                             return@launch
                         }
-                        val firebaseUser = user.toFirebaseUser()
-                        val userEmail = firebaseUser.email
+                        val firebaseUser = user.toSafeFirebaseUser()
+                        val userEmail = firebaseUser?.email
                         if (!userEmail.isNullOrBlank()) {
                             val prevEmail = _email.value
                             val isAccountSwitch = wasAuthenticated && prevEmail.isNotBlank() &&
@@ -1791,7 +1791,7 @@ class AuthPageViewModel(
                                 clearSessionState()
                             }
                             wasAuthenticated = true
-                            _currentUid.value = firebaseUser.uid.takeIf { it.isNotBlank() }
+                            _currentUid.value = firebaseUser.uid?.takeIf { it.isNotBlank() }
                             setEmail(userEmail)
                             if (_profileData.value == null &&
                                 !inFlightProfileEmail.equals(userEmail, ignoreCase = true)
@@ -2213,7 +2213,7 @@ class AuthPageViewModel(
             if (epoch != sessionEpoch) return
 
             val signedInUser = FirebaseBridge.signInWithCustomToken(token)
-                .await<JsAny?>()?.toFirebaseUser()
+                .await<JsAny?>().toSafeFirebaseUser()
             if (epoch != sessionEpoch) return
             wasAuthenticated = true
             _currentUid.value = signedInUser?.uid?.takeIf { it.isNotBlank() }
@@ -3106,7 +3106,7 @@ class AuthPageViewModel(
         viewModelScope.launch {
             val reloaded = try {
                 withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
-                    FirebaseBridge.reloadCurrentUser().await<JsAny?>()?.toFirebaseUser()
+                    FirebaseBridge.reloadCurrentUser().await<JsAny?>().toSafeFirebaseUser()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -3272,8 +3272,6 @@ class AuthPageViewModel(
             }
         }
     }
-
-    private fun JsAny.toFirebaseUser(): FirebaseUser = this.unsafeCast<FirebaseUser>()
 
     override fun onCleared() {
         super.onCleared()

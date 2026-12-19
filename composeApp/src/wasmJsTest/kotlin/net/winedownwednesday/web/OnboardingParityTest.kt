@@ -1076,4 +1076,56 @@ class OnboardingParityTest {
             onNode(hasText("Create Account") and hasClickAction()).assertIsNotEnabled()
         }
     }
+
+    @Test
+    fun safeFirebaseUserUnwrapsUserCredentialAndSurvivesRegistrationAndSignOut() = runTest {
+        val rawCred = jsMakeRawUserCredential("uid_cred_1", "newuser@winedown.app", false)
+        val parsedCred = rawCred.toSafeFirebaseUser()
+        assertNotNull(parsedCred)
+        assertEquals("uid_cred_1", parsedCred.uid)
+        assertEquals("newuser@winedown.app", parsedCred.email)
+        assertFalse(parsedCred.emailVerified)
+
+        val emptyObj = jsMakeEmptyJsObject()
+        assertNull(emptyObj.toSafeFirebaseUser())
+        val nullJs: JsAny? = null
+        assertNull(nullJs.toSafeFirebaseUser())
+
+        withTestBridgeHarness {
+            val email = "fresh-signup@winedown.app"
+            configureMockSignIn(email = email, fireNullOnObserve = true, signInDelayMs = 10)
+            setMockEmailVerified(false)
+            setMockFetchRoute(
+                pattern = "registerWithEmailPassword",
+                body = """{"token":"custom-signup-tok"}""",
+            )
+            setMockFetchRoute(
+                pattern = "fetchUserProfile",
+                body = """{"name":"","email":"$email","phone":"","isVerified":false}""",
+            )
+            val repo = createTestAppRepository()
+            assertTrue(waitUntil { repo.initialLoadComplete.value })
+            val vm = AuthPageViewModel(repo)
+            assertTrue(waitUntil { vm.isAuthReady.value })
+
+            vm.registerWithEmailPassword(email, "Password26")
+            assertTrue(
+                waitUntil(timeoutMs = 3000) { vm.uiState.value is LoginUIState.Authenticated },
+                "Expected registerWithEmailPassword to handle UserCredential without Wasm illegal cast; got ${vm.uiState.value}",
+            )
+            assertEquals("uid_fresh_signup_winedown_app", vm.currentUid.value)
+            assertEquals(email, vm.email.value)
+
+            // signOut resolves undefined in Firebase JS SDK — must complete cleanly without illegal cast
+            vm.logout()
+            assertTrue(vm.uiState.value is LoginUIState.Idle)
+            assertNull(vm.currentUid.value)
+        }
+    }
 }
+
+@JsFun("(uid, email, verified) => ({ user: { uid: uid, email: email, emailVerified: Boolean(verified) }, operationType: 'signIn' })")
+private external fun jsMakeRawUserCredential(uid: String, email: String, verified: Boolean): JsAny
+
+@JsFun("() => ({})")
+private external fun jsMakeEmptyJsObject(): JsAny
