@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -147,6 +148,9 @@ import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.utils.isValidEmailFormat
+import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
+import net.winedownwednesday.web.utils.splitFullName
 import net.winedownwednesday.web.utils.toDisplayString
 import net.winedownwednesday.web.utils.toEventDisplayDate
 import net.winedownwednesday.web.utils.toEventLocalDate
@@ -162,9 +166,6 @@ import org.w3c.dom.HTMLVideoElement
 
 
 private val EVENTS_NON_ALNUM_REGEX = Regex("[^a-zA-Z0-9]")
-private val EVENTS_WHITESPACE_REGEX = Regex("\\s+")
-private val EVENTS_NON_DIGIT_REGEX = Regex("[^0-9]")
-private val EVENTS_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 private val EVENTS_URL_REGEX = Regex("https?://[^\\s<>\"'\\)]+")
 
 private data class RsvpGateNotice(
@@ -225,8 +226,10 @@ fun EventsPage(
     sizeInfo: WindowSizeInfo,
     authPageViewModel: AuthPageViewModel,
     uiState: LoginUIState,
+    isProfileIncomplete: Boolean = false,
     onNavigateToLogin: () -> Unit = {},
     onNavigateToProfile: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = onNavigateToProfile,
     footerSlot: @Composable () -> Unit = {},
 ) {
     val viewModel: EventsPageViewModel = koinInject()
@@ -318,13 +321,10 @@ fun EventsPage(
                         )
                     }
                 }
-                flags.onboardingEnforcement && userProfileData?.isOnboardingComplete != true -> {
-                    rsvpGateNotice = RsvpGateNotice(
-                        title = "Complete Your Profile",
-                        message = "Please complete your profile and verify your email before you can RSVP.",
-                        primaryActionLabel = "Go to Profile",
-                        onPrimaryAction = onNavigateToProfile,
-                    )
+                flags.onboardingEnforcement &&
+                    (isProfileIncomplete || userProfileData?.isEffectivelyOnboardingComplete != true) -> {
+                    viewModel.setSelectedEvent(null)
+                    onOpenOnboarding()
                 }
                 else -> {
                     viewModel.setEventForRsvp(targetEvent)
@@ -562,6 +562,7 @@ fun EventsPage(
                                 },
                                 showUpcoming = showUpcoming,
                                 userHasRsvped = userHasRsvped,
+                                isProfileIncomplete = isProfileIncomplete,
                                 isCancelling = cancellingEventIds.contains(event.id),
                                 isSelected = selectedEvent?.id == event.id,
                                 onRsvpClick = {
@@ -634,6 +635,7 @@ fun EventsPage(
                     onDismissRequest = { viewModel.setSelectedEvent(null) },
                     onRsvpClick = { if (isDetailVisible) attemptOpenRsvp(event) },
                     userHasRsvped = detailHasRsvped,
+                    isProfileIncomplete = isProfileIncomplete,
                     onCancelRsvpClick = {
                         if (isDetailVisible) viewModel.setEventForCancelRsvp(event)
                     },
@@ -852,10 +854,24 @@ fun EventsPage(
                                 expectedEpoch = authEpoch,
                             )
                             hapticVibrate(HapticDuration.HEAVY, HapticCategory.ALERTS)
-                            viewModel.showToast(
-                                result.message,
-                                isError = true,
-                            )
+                            if (result.code == "profile_incomplete") {
+                                rsvpGateNotice = RsvpGateNotice(
+                                    title = "Complete Your Profile",
+                                    message = result.message.ifBlank {
+                                        "Please complete your profile and verify your email before you can RSVP."
+                                    },
+                                    primaryActionLabel = "Complete Profile",
+                                    onPrimaryAction = {
+                                        viewModel.setSelectedEvent(null)
+                                        onOpenOnboarding()
+                                    },
+                                )
+                            } else {
+                                viewModel.showToast(
+                                    result.message,
+                                    isError = true,
+                                )
+                            }
                         }
                     }
                 }
@@ -954,12 +970,15 @@ fun EventCard(
     userHasRsvped: Boolean,
     onRsvpClick: () -> Unit,
     onCancelRsvpClick: () -> Unit = {},
+    isProfileIncomplete: Boolean = false,
     isCancelling: Boolean = false,
     isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val showCompleteProfileCta = showUpcoming && isProfileIncomplete && !userHasRsvped
     val buttonLabel = when {
         userHasRsvped -> "Modify Your RSVP"
+        showCompleteProfileCta -> "Complete Profile to Register"
         else -> "RSVP"
     }
 
@@ -1106,8 +1125,17 @@ fun EventCard(
                         enabled = !isCancelling,
                         onClick = { onRsvpClick() },
                         colors = wdwPrimaryButtonColors(),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
+                        if (showCompleteProfileCta) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Text(text = buttonLabel)
                     }
                 }
@@ -1123,6 +1151,7 @@ fun EventDetailPopup(
     onDismissRequest: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    isProfileIncomplete: Boolean = false,
     onCancelRsvpClick: (() -> Unit)? = null,
     isCancelling: Boolean = false,
     isDetailVisible: Boolean = true,
@@ -1150,6 +1179,7 @@ fun EventDetailPopup(
             onCloseClick = onDismissRequest,
             onRsvpClick = onRsvpClick,
             userHasRsvped = userHasRsvped,
+            isProfileIncomplete = isProfileIncomplete,
             onCancelRsvpClick = onCancelRsvpClick,
             isCancelling = isCancelling,
             isDetailVisible = isDetailVisible,
@@ -1173,6 +1203,7 @@ fun EventDetailContent(
     onCloseClick: () -> Unit,
     onRsvpClick: () -> Unit,
     userHasRsvped: Boolean = false,
+    isProfileIncomplete: Boolean = false,
     onCancelRsvpClick: (() -> Unit)? = null,
     isCancelling: Boolean = false,
     isDetailVisible: Boolean = true,
@@ -1327,6 +1358,7 @@ fun EventDetailContent(
 
                     // Primary Register / Modify RSVP CTA + Cancel RSVP when event is upcoming
                     if (isUpcomingEvent) {
+                        val showCompleteProfileCta = isProfileIncomplete && !userHasRsvped
                         Spacer(modifier = Modifier.height(16.dp))
                         DisableSelection {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1335,10 +1367,22 @@ fun EventDetailContent(
                                     onClick = { onRsvpClick() },
                                     colors = wdwPrimaryButtonColors(),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                                 ) {
+                                    if (showCompleteProfileCta) {
+                                        Icon(
+                                            imageVector = Icons.Default.Person,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Text(
-                                        text = if (userHasRsvped) "Modify RSVP" else "Register",
+                                        text = when {
+                                            userHasRsvped -> "Modify RSVP"
+                                            showCompleteProfileCta -> "Complete Profile to Register"
+                                            else -> "Register"
+                                        },
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(vertical = 2.dp),
                                     )
@@ -2172,15 +2216,7 @@ fun RSVPComponent(
     modifier: Modifier = Modifier,
     draftUserEmail: String? = null,
 ) {
-    val safeName = (userProfileData?.name ?: "").trim()
-    val parts = safeName.split(EVENTS_WHITESPACE_REGEX)
-    val profileDataFirstName = parts.getOrNull(0).orEmpty()
-    val profileDataLastName = when {
-        parts.size > 1 -> parts.subList(1, parts.size).joinToString(" ")
-        else -> ""
-    }
-
-    val numericRegex = EVENTS_NON_DIGIT_REGEX
+    val (profileDataFirstName, profileDataLastName) = splitFullName(userProfileData?.name)
     val effectiveDraftUserEmail = draftUserEmail ?: userProfileData?.email
     val draftKey = remember(event.id, effectiveDraftUserEmail) {
         rsvpDraftKey(event.id, effectiveDraftUserEmail)
@@ -2195,9 +2231,8 @@ fun RSVPComponent(
     val defaultEmail = existingRsvp?.email
         ?: userProfileData?.email?.takeIf { it.isNotBlank() }
         ?: effectiveDraftUserEmail.orEmpty()
-    val defaultPhone = existingRsvp?.phoneNumber?.replace(numericRegex, "")?.take(10)
-        ?: userProfileData?.phone?.replace(numericRegex, "")?.take(10)
-        ?: ""
+    val defaultPhone = normalizeNanpPhoneDigits(existingRsvp?.phoneNumber)
+        .ifEmpty { normalizeNanpPhoneDigits(userProfileData?.phone) }
     val defaultGuestsCount = (existingRsvp?.guestsCount ?: 0).coerceIn(0, 10)
     val defaultAllowUpdates = existingRsvp?.allowUpdates ?: true
     val defaultGuestsCountText = defaultGuestsCount.toString()
@@ -2215,7 +2250,7 @@ fun RSVPComponent(
     }
     var phoneNumber by rememberSaveable(formKey) {
         mutableStateOf(
-            restoredDraft?.phoneNumber?.replace(numericRegex, "")?.take(10) ?: defaultPhone
+            restoredDraft?.phoneNumber?.let(::normalizeNanpPhoneDigits) ?: defaultPhone
         )
     }
     var guestsCount by rememberSaveable(formKey) {
@@ -2326,7 +2361,7 @@ fun RSVPComponent(
         val trimmedFirst = firstName.trim()
         val trimmedLast = lastName.trim()
         val trimmedEmail = (email ?: "").trim()
-        val digitsPhone = phoneNumber.replace(numericRegex, "")
+        val digitsPhone = normalizeNanpPhoneDigits(phoneNumber)
         val parsedGuests = guestsCountText.trim().toIntOrNull()
 
         if (trimmedFirst.isBlank()) {
@@ -2337,9 +2372,7 @@ fun RSVPComponent(
             lastNameError = "Last name is required"
             valid = false
         }
-        if (trimmedEmail.isBlank() ||
-            !EVENTS_EMAIL_REGEX.matches(trimmedEmail)
-        ) {
+        if (!isValidEmailFormat(trimmedEmail)) {
             emailError = "Valid email is required"
             valid = false
         }
@@ -2657,8 +2690,7 @@ fun RSVPComponent(
                                 error = phoneError,
                                 isCompactLayout = isCompactScreen,
                                 onValueChange = {
-                                    val stripped = numericRegex.replace(it, "")
-                                    phoneNumber = stripped.take(10)
+                                    phoneNumber = normalizeNanpPhoneDigits(it)
                                     phoneError = ""
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -2710,11 +2742,8 @@ fun RSVPComponent(
                             Button(
                                 onClick = { validateAndSubmit() },
                                 enabled = !showProgressBar && uiState is LoginUIState.Authenticated,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFFF7F33),
-                                    contentColor = Color.White
-                                )
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                colors = wdwPrimaryButtonColors(),
                             ) {
                                 if (showProgressBar) {
                                     androidx.compose.material3.CircularProgressIndicator(

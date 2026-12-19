@@ -72,6 +72,7 @@ import net.winedownwednesday.web.data.models.StreamTokenResponse
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.isNotificationPermissionGranted
+import net.winedownwednesday.web.utils.splitFullName
 
 @JsFun("(arr) => { try { return JSON.stringify(arr); } catch (_) { return ''; } }")
 private external fun jsStringifyChatArray(arr: JsAny): JsString
@@ -305,6 +306,23 @@ class MessagingViewModel(
 
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
+
+    private val _profileIncompleteError = MutableStateFlow<String?>(null)
+    val profileIncompleteError: StateFlow<String?> = _profileIncompleteError.asStateFlow()
+
+    private val _vinoRsvpProfileIncompleteMessage = MutableStateFlow<String?>(null)
+    val vinoRsvpProfileIncompleteMessage: StateFlow<String?> =
+        _vinoRsvpProfileIncompleteMessage.asStateFlow()
+
+    fun clearVinoRsvpProfileIncompleteMessage() {
+        _vinoRsvpProfileIncompleteMessage.value = null
+    }
+
+    fun clearProfileIncompleteAndReconnect() {
+        _profileIncompleteError.value = null
+        _error.value = null
+        connectToChat()
+    }
 
     private val _notificationsEnabled = MutableStateFlow(false)
     val notificationsEnabled = _notificationsEnabled.asStateFlow()
@@ -705,6 +723,7 @@ class MessagingViewModel(
         }
         NetworkMonitor.onReconnect {
             if (!_chatConnectionRequested) return@onReconnect
+            if (_profileIncompleteError.value != null) return@onReconnect
             if (!isStreamConnected()) {
                 connectToChat()
                 fetchBlockedUsers()
@@ -979,21 +998,30 @@ class MessagingViewModel(
         expectedGen: Long,
         message: String,
         shouldSignOut: Boolean,
+        isProfileIncomplete: Boolean = false,
     ) {
         if (expectedGen != sessionGeneration) return
         sessionGeneration++
         resetSessionScope()
         _streamToken.value = null
         _isConnecting.value = false
-        _error.value = message.ifBlank {
-            "Your chat session expired. Please sign in again."
+        if (isProfileIncomplete) {
+            _error.value = null
+            _profileIncompleteError.value = message.ifBlank {
+                "Complete your profile and verify your email to access Bubbly Chat."
+            }
+        } else {
+            _profileIncompleteError.value = null
+            _error.value = message.ifBlank {
+                "Your chat session expired. Please sign in again."
+            }
         }
         if (isStreamBridgeReady()) {
             try {
                 StreamBridge.disconnectUser()
             } catch (_: Throwable) {}
         }
-        if (shouldSignOut) {
+        if (shouldSignOut && !isProfileIncomplete) {
             viewModelScope.launch {
                 authViewModel.logout()
             }
@@ -1156,6 +1184,7 @@ class MessagingViewModel(
             }
             _isConnecting.value = true
             _error.value = null
+            _profileIncompleteError.value = null
             try {
                 when (val result = appRepository.fetchStreamToken()) {
                     is ApiResult.Success -> {
@@ -1252,6 +1281,7 @@ class MessagingViewModel(
                                                             message = refreshed.message,
                                                             shouldSignOut = errCode == "token_revoked" ||
                                                                 errCode == "user_disabled",
+                                                            isProfileIncomplete = errCode == "profile_incomplete",
                                                         )
                                                     }
                                                     rejectOnce(refreshed.message)
@@ -1346,17 +1376,30 @@ class MessagingViewModel(
                     }
                     is ApiResult.Error -> {
                         if (gen != sessionGeneration) return@launch
-                        _error.value = result.message
-                        if (_selectedChannelId.value != null && _messages.value.isEmpty()) {
-                            _isLoadingMessages.value = false
-                            _messagesLoadError.value = result.message.ifBlank {
-                                "Couldn't load messages. Check your connection and try again."
+                        if (result.code == "profile_incomplete") {
+                            _streamToken.value = null
+                            _error.value = null
+                            _profileIncompleteError.value = result.message.ifBlank {
+                                "Complete your profile and verify your email to access Bubbly Chat."
                             }
-                        }
-                        if (_threadParentMessage.value != null && _threadReplies.value.isEmpty()) {
-                            _isLoadingThread.value = false
-                            _threadLoadError.value = result.message.ifBlank {
-                                "Couldn't load thread replies. Check your connection and try again."
+                            if (isStreamBridgeReady()) {
+                                try {
+                                    StreamBridge.disconnectUser()
+                                } catch (_: Throwable) {}
+                            }
+                        } else {
+                            _error.value = result.message
+                            if (_selectedChannelId.value != null && _messages.value.isEmpty()) {
+                                _isLoadingMessages.value = false
+                                _messagesLoadError.value = result.message.ifBlank {
+                                    "Couldn't load messages. Check your connection and try again."
+                                }
+                            }
+                            if (_threadParentMessage.value != null && _threadReplies.value.isEmpty()) {
+                                _isLoadingThread.value = false
+                                _threadLoadError.value = result.message.ifBlank {
+                                    "Couldn't load thread replies. Check your connection and try again."
+                                }
                             }
                         }
                     }
@@ -3608,6 +3651,8 @@ class MessagingViewModel(
         _isMessageSearchOpen.value = false
         _moderationLoading.value = false
         _moderationMessage.value = null
+        _profileIncompleteError.value = null
+        _vinoRsvpProfileIncompleteMessage.value = null
         _reportDialogTarget.value = null
         _vinoRespondingChannels.value = emptyMap()
         _vinoClearEpochByChannel.clear()
@@ -4086,9 +4131,7 @@ class MessagingViewModel(
                 }
 
                 val profile = authViewModel.profileData.value
-                val nameParts = (profile?.name ?: "").trim().split(" ", limit = 2)
-                val firstName = nameParts.getOrNull(0).orEmpty()
-                val lastName = nameParts.getOrNull(1).orEmpty()
+                val (firstName, lastName) = splitFullName(profile?.name)
 
                 val rsvp = net.winedownwednesday.web.data.models.RSVPRequest(
                     eventId = eventId,
@@ -4117,25 +4160,29 @@ class MessagingViewModel(
                     }
                     is ApiResult.Error -> {
                         if (gen != sessionGeneration) return@launch
-                        val feedback = when (result.code) {
-                            "GUEST_LIMIT_REACHED" ->
-                                "You’ve attended 3 events as a guest. " +
-                                "Accept your membership to continue RSVP’ing."
-                            "MEMBERSHIP_PENDING" ->
-                                "Your membership invitation is pending. " +
-                                "Complete it to RSVP."
-                            "PAST_EVENT" ->
-                                "This event has already taken place."
-                            "RSVP_DEADLINE_PASSED" ->
-                                "The RSVP deadline for this event has passed."
-                            "profile_incomplete" ->
+                        if (result.code == "profile_incomplete") {
+                            _vinoRsvpProfileIncompleteMessage.value = result.message.ifBlank {
                                 "Please complete your profile and verify your email to RSVP."
-                            else ->
-                                result.message.ifBlank {
-                                    "Couldn't complete your RSVP. Try again or visit Gatherings."
-                                }
+                            }
+                        } else {
+                            val feedback = when (result.code) {
+                                "GUEST_LIMIT_REACHED" ->
+                                    "You’ve attended 3 events as a guest. " +
+                                    "Accept your membership to continue RSVP’ing."
+                                "MEMBERSHIP_PENDING" ->
+                                    "Your membership invitation is pending. " +
+                                    "Complete it to RSVP."
+                                "PAST_EVENT" ->
+                                    "This event has already taken place."
+                                "RSVP_DEADLINE_PASSED" ->
+                                    "The RSVP deadline for this event has passed."
+                                else ->
+                                    result.message.ifBlank {
+                                        "Couldn't complete your RSVP. Try again or visit Gatherings."
+                                    }
+                            }
+                            showModerationFeedback(feedback)
                         }
-                        showModerationFeedback(feedback)
                     }
                 }
             } catch (e: CancellationException) {

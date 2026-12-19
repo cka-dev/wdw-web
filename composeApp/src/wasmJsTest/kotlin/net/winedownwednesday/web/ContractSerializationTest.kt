@@ -218,7 +218,8 @@ class ContractSerializationTest {
         val profile = json.decodeFromString<UserProfileData>(raw)
 
         assertEquals(true, profile.removeProfileImage)
-        assertTrue(profile.isOnboardingComplete)
+        assertNull(profile.isOnboardingComplete)
+        assertTrue(profile.isEffectivelyOnboardingComplete)
         assertEquals(1, profile.passkeys.size)
         assertEquals(PasskeyInfo("cred_abc", "MacBook Pro", "web", "2026-10-01T12:00:00Z", null), profile.passkeys[0])
         val rsvp = profile.eventRsvps?.get(1765432109876L)
@@ -238,11 +239,13 @@ class ContractSerializationTest {
             profile.notificationPreferences
         )
 
-        // Missing email or unverified marks onboarding incomplete
-        assertFalse(profile.copy(email = null).isOnboardingComplete)
-        assertFalse(profile.copy(email = "   ").isOnboardingComplete)
-        assertFalse(profile.copy(phone = "").isOnboardingComplete)
-        assertFalse(profile.copy(isVerified = false).isOnboardingComplete)
+        // Missing email or unverified marks onboarding incomplete (while omitted JSON field stays null)
+        assertFalse(profile.copy(email = null).isEffectivelyOnboardingComplete)
+        assertFalse(profile.copy(email = "   ").isEffectivelyOnboardingComplete)
+        assertFalse(profile.copy(phone = "").isEffectivelyOnboardingComplete)
+        assertFalse(profile.copy(isVerified = false).isEffectivelyOnboardingComplete)
+        assertTrue(profile.copy(isOnboardingComplete = true, isVerified = false).isEffectivelyOnboardingComplete)
+        assertFalse(profile.copy(isOnboardingComplete = false, isVerified = true).isEffectivelyOnboardingComplete)
 
         // Round-trip keeps removeProfileImage=true in serialized JSON
         val serialized = json.encodeToString(profile)

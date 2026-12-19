@@ -27,8 +27,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,10 +92,14 @@ import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import coil3.memory.MemoryCache
 import coil3.size.Scale
+import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.utils.WdwLocalDate
+import net.winedownwednesday.web.utils.isPasskeyPromptEligible
+import net.winedownwednesday.web.utils.shouldShowWhatsNew
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
@@ -131,6 +138,7 @@ import org.w3c.dom.events.Event
     @Serializable data object Events    : Route
     @Serializable data object Wines     : Route
     @Serializable data object Login     : Route
+    @Serializable data object Onboarding : Route
     @Serializable data object Profile   : Route
     @Serializable data object Blog      : Route
     @Serializable data object Messaging : Route
@@ -146,6 +154,7 @@ internal fun Route.toPageTitle(): String = when (this) {
     is Route.Events    -> "Gatherings — Wine Down Wednesday"
     is Route.Wines     -> "The Cellar — Wine Down Wednesday"
     is Route.Login     -> "Member Login — Wine Down Wednesday"
+    is Route.Onboarding -> "Set Up Your Profile — Wine Down Wednesday"
     is Route.Profile   -> "Your Profile — Wine Down Wednesday"
     is Route.Blog      -> "Tasting Notes — Wine Down Wednesday"
     is Route.Messaging -> "Bubbly Chat — Wine Down Wednesday"
@@ -164,6 +173,7 @@ private fun Route.toHash(): String = when (this) {
     is Route.Events    -> "events"
     is Route.Wines     -> "wines"
     is Route.Login     -> "login"
+    is Route.Onboarding -> "onboarding"
     is Route.Profile   -> "profile"
     is Route.Blog      -> "blog"
     is Route.Messaging -> "messaging"
@@ -175,18 +185,19 @@ private fun Route.toHash(): String = when (this) {
 internal fun routeFromHash(hash: String): Route {
     val name = hash.removePrefix("#").trimEnd('/').substringBefore('?')
     return when (name) {
-        "home"      -> Route.Home
-        "about"     -> Route.About
-        "members"   -> Route.Members
-        "podcasts"  -> Route.Podcasts
-        "events"    -> Route.Events
-        "wines"     -> Route.Wines
-        "login"     -> Route.Login
-        "profile"   -> Route.Profile
-        "blog"      -> Route.Blog
-        "messaging" -> Route.Messaging
-        "settings"  -> Route.Settings
-        else        -> Route.Home
+        "home"       -> Route.Home
+        "about"      -> Route.About
+        "members"    -> Route.Members
+        "podcasts"   -> Route.Podcasts
+        "events"     -> Route.Events
+        "wines"      -> Route.Wines
+        "login"      -> Route.Login
+        "onboarding" -> Route.Onboarding
+        "profile"    -> Route.Profile
+        "blog"       -> Route.Blog
+        "messaging"  -> Route.Messaging
+        "settings"   -> Route.Settings
+        else         -> Route.Home
     }
 }
 
@@ -280,6 +291,7 @@ fun AppNavigation(
                 subclass(Route.Events::class)
                 subclass(Route.Wines::class)
                 subclass(Route.Login::class)
+                subclass(Route.Onboarding::class)
                 subclass(Route.Profile::class)
                 subclass(Route.Blog::class)
                 subclass(Route.Messaging::class)
@@ -302,10 +314,17 @@ fun AppNavigation(
     var isLoggingOut by remember { mutableStateOf(false) }
     var postLoginRoute by remember { mutableStateOf<Route?>(null) }
     var pendingPostLoginChannelId by remember { mutableStateOf<String?>(null) }
+    var onboardingDismissedForSession by remember { mutableStateOf(false) }
+    var suppressInterstitialsForDeepLink by remember { mutableStateOf(false) }
+    var appToastMessage by remember { mutableStateOf<String?>(null) }
+    var isProgrammaticallyDismissingWhatsNew by remember { mutableStateOf(false) }
     val tabTransitionDirection = remember { TabTransitionDirectionHolder() }
 
     fun isAuthGatedRoute(route: Route): Boolean =
-        route == Route.Profile || route == Route.Settings || route == Route.Messaging
+        route == Route.Profile ||
+            route == Route.Settings ||
+            route == Route.Messaging ||
+            route == Route.Onboarding
 
     // Convenience navigate helpers — dedupe top-level route pushes so the
     // Nav3 back stack never grows unboundedly on repeated tab clicks.
@@ -390,7 +409,15 @@ fun AppNavigation(
     val isAuthReady by authViewModel.isAuthReady.collectAsStateWithLifecycle()
     val isLoggedIn = uiState is LoginUIState.Authenticated
     val userEmail by authViewModel.email.collectAsStateWithLifecycle()
+    val currentUid by authViewModel.currentUid.collectAsStateWithLifecycle()
     val userProfileData by authViewModel.profileData.collectAsStateWithLifecycle()
+    val didResolveProfile by authViewModel.didResolveProfile.collectAsStateWithLifecycle()
+    val justLoggedIn by authViewModel.justLoggedIn.collectAsStateWithLifecycle()
+    val completedOnboardingInThisSession by authViewModel
+        .completedOnboardingInThisSession.collectAsStateWithLifecycle()
+    val armedPasskeyPromptAfterLogin by authViewModel
+        .armedPasskeyPromptAfterLogin.collectAsStateWithLifecycle()
+    val initialLoadComplete by authViewModel.initialLoadComplete.collectAsStateWithLifecycle()
     val sessionEpoch by authViewModel.sessionEpochFlow.collectAsStateWithLifecycle()
 
     val isFetchingProfile by authViewModel.isFetchingProfile.collectAsStateWithLifecycle()
@@ -401,17 +428,22 @@ fun AppNavigation(
     val hasLoadedInitialData by appRepository.hasLoadedInitialData.collectAsStateWithLifecycle()
     val repoLastError by appRepository.lastError.collectAsStateWithLifecycle()
 
-    // Treat a user as "new" if:
-    //   (a) profile loaded but onboarding is not complete, OR
-    //   (b) profile fetch finished cleanly (not offline/network error) and no
-    //       profile doc exists (brand-new user who just registered).
-    // While fetching or offline-failed, default to false so returning users
-    // are never forced into OnboardingWizard due to a transient outage.
+    // Canonical incomplete-profile gate (A-1 / I-1):
+    // Never gates while didResolveProfile == false (cold start or transient fetch error).
+    val currentProfile = userProfileData
+    val isProfileIncomplete = featureFlags.onboardingEnforcement &&
+        isLoggedIn &&
+        didResolveProfile &&
+        !isFetchingProfile &&
+        !profileFetchFailed &&
+        (currentProfile == null || !currentProfile.isEffectivelyOnboardingComplete)
+
+    // Treat a user as "new" when profile resolved cleanly and onboarding is incomplete.
     val isNewUser = when {
-        isFetchingProfile -> false
-        profileFetchFailed -> false
-        userProfileData == null -> isLoggedIn   // confirmed missing doc = new
-        else -> userProfileData?.isOnboardingComplete != true
+        !isLoggedIn -> false
+        isFetchingProfile || profileFetchFailed || !didResolveProfile -> false
+        currentProfile == null -> true
+        else -> !currentProfile.isEffectivelyOnboardingComplete
     }
 
     // --- Responsive layout ------------------------------------------------
@@ -422,6 +454,51 @@ fun AppNavigation(
     val railState = rememberWideNavigationRailState(
         initialValue = WideNavigationRailValue.Collapsed,
     )
+
+    // Surface session-revoked sign-out messages cleanly.
+    LaunchedEffect(authViewModel) {
+        authViewModel.sessionRevokedEvents.collect { msg ->
+            appToastMessage = msg
+        }
+    }
+
+    // Retry unresolved authenticated profiles when tab returns to foreground (A-1).
+    DisposableEffect(isLoggedIn, didResolveProfile, userEmail) {
+        if (!isLoggedIn || didResolveProfile || userEmail.isBlank()) {
+            onDispose { }
+        } else {
+            val listener: (Event) -> Unit = {
+                if (NetworkMonitor.isOnline.value &&
+                    !authViewModel.didResolveProfile.value &&
+                    !authViewModel.isFetchingProfile.value
+                ) {
+                    val target = authViewModel.email.value
+                    if (target.isNotBlank()) {
+                        authViewModel.fetchProfile(target, force = true)
+                    }
+                }
+            }
+            document.addEventListener("visibilitychange", listener)
+            onDispose {
+                document.removeEventListener("visibilitychange", listener)
+            }
+        }
+    }
+
+    // Unified online-guarded direct-to-wizard entry point (I-3 modal collision prevention).
+    val openOnboardingIfOnline: () -> Unit = {
+        if (!NetworkMonitor.isOnline.value) {
+            appToastMessage = "Connect to the internet to complete your profile and verify your email."
+        } else {
+            showContactForm = false
+            showShortcutsDialog = false
+            if (sizeInfo.usePhoneBottomNav && drawerState.currentValue != DrawerValue.Closed) {
+                scope.launch { drawerState.close() }
+            }
+            onboardingDismissedForSession = false
+            navigateTo(Route.Onboarding)
+        }
+    }
 
     // Ensure drawer is always closed when not in phone Compact layout
     LaunchedEffect(sizeInfo.usePhoneBottomNav) {
@@ -469,8 +546,11 @@ fun AppNavigation(
     val performLogout: () -> Unit = {
         if (!isLoggingOut) {
             isLoggingOut = true
+            isProgrammaticallyDismissingWhatsNew = true
             postLoginRoute = null
             pendingPostLoginChannelId = null
+            onboardingDismissedForSession = false
+            suppressInterstitialsForDeepLink = false
             resetToHome(syncHistoryAsReplace = true)
             clearPerUserCaches()
             scope.launch {
@@ -481,20 +561,45 @@ fun AppNavigation(
                     authViewModel.logout()
                 } finally {
                     isLoggingOut = false
+                    isProgrammaticallyDismissingWhatsNew = false
                 }
             }
         }
     }
 
     var wasLoggedIn by remember { mutableStateOf(isLoggedIn) }
-    LaunchedEffect(isLoggedIn, isAuthReady, currentRoute) {
+    LaunchedEffect(
+        isLoggedIn,
+        isAuthReady,
+        didResolveProfile,
+        isProfileIncomplete,
+        justLoggedIn,
+        currentRoute,
+        onboardingDismissedForSession,
+    ) {
         if (isLoggedIn) {
-            if (currentRoute == Route.Login) {
-                val target = if (!wasLoggedIn) {
-                    authViewModel.requestNotificationPermissionAndGetToken()
-                    postLoginRoute ?: Route.Profile
+            if (!wasLoggedIn) {
+                onboardingDismissedForSession = false
+            }
+            if (didResolveProfile && isProfileIncomplete && !onboardingDismissedForSession) {
+                if (justLoggedIn) {
+                    authViewModel.consumeJustLoggedIn()
+                }
+                if (currentRoute != Route.Onboarding) {
+                    replaceTop(Route.Onboarding, syncHistoryAsReplace = true)
+                }
+            } else if (currentRoute == Route.Login && didResolveProfile) {
+                val target = if (!wasLoggedIn || justLoggedIn) {
+                    postLoginRoute ?: if (isNewUser && !featureFlags.onboardingEnforcement) {
+                        Route.Profile
+                    } else {
+                        Route.Home
+                    }
                 } else {
                     Route.Home
+                }
+                if (justLoggedIn) {
+                    authViewModel.consumeJustLoggedIn()
                 }
                 postLoginRoute = null
                 if (target == Route.Messaging) {
@@ -506,6 +611,8 @@ fun AppNavigation(
                     pendingPostLoginChannelId = null
                 }
                 replaceTop(target, syncHistoryAsReplace = true)
+            } else if (didResolveProfile && justLoggedIn) {
+                authViewModel.consumeJustLoggedIn()
             } else if (currentRoute == Route.Messaging) {
                 pendingPostLoginChannelId?.let { channelId ->
                     koin.get<MessagingViewModel>().setPendingChannelId(channelId)
@@ -522,7 +629,7 @@ fun AppNavigation(
                 }
             }
             if (isAuthGatedRoute(currentRoute)) {
-                if (isLoggingOut) {
+                if (isLoggingOut || currentRoute == Route.Onboarding) {
                     resetToHome(syncHistoryAsReplace = true)
                 } else {
                     postLoginRoute = currentRoute
@@ -533,11 +640,9 @@ fun AppNavigation(
         wasLoggedIn = isLoggedIn
     }
 
-    // Redirect new users to Profile (wizard) from any page.
-    // This fires when profile loading completes and isNewUser becomes true,
-    // regardless of which page the user is currently on.
-    LaunchedEffect(isNewUser) {
-        if (isNewUser) {
+    // Legacy non-enforced new-user redirect to Profile when onboardingEnforcement is OFF.
+    LaunchedEffect(isNewUser, featureFlags.onboardingEnforcement) {
+        if (isNewUser && !featureFlags.onboardingEnforcement) {
             val top = backStack.lastOrNull() as? Route
             if (top != Route.Profile) {
                 navigateTo(Route.Profile)
@@ -610,6 +715,12 @@ fun AppNavigation(
     // Restore route & deep-link params from URL hash on first launch
     LaunchedEffect(Unit) {
         val normalizedInitial = initialHash.removePrefix("#").trimEnd('/').substringBefore('?')
+        val hasDeepLinkTarget = initialHash.contains('?') ||
+            normalizedInitial.equals("contact", ignoreCase = true) ||
+            (normalizedInitial.isNotEmpty() && !normalizedInitial.equals("home", ignoreCase = true))
+        if (hasDeepLinkTarget) {
+            suppressInterstitialsForDeepLink = true
+        }
         if (normalizedInitial.equals("contact", ignoreCase = true)) {
             showContactForm = true
         }
@@ -728,8 +839,16 @@ fun AppNavigation(
         LocalTabScrollBlocker provides tabScrollBlocker,
     ) {
     WdwTheme(isDark = isDarkTheme) {
-        val activeUserKey = userEmail.trim().lowercase().takeIf { isLoggedIn && it.isNotBlank() }
-        val authAndProfileSettled = isAuthReady && (!isLoggedIn || !isFetchingProfile)
+        val activeUidKey = currentUid?.trim()?.takeIf { isLoggedIn && it.isNotEmpty() }
+        val activeUserKey = activeUidKey
+            ?: userEmail.trim().lowercase().takeIf { isLoggedIn && it.isNotBlank() }
+        val isOnboardingBlocking = currentRoute == Route.Onboarding ||
+            (isLoggedIn && isProfileIncomplete && !onboardingDismissedForSession)
+        val authAndProfileSettled = isAuthReady &&
+            (!isLoggedIn || (didResolveProfile && !isFetchingProfile))
+        val homeInterstitialsSettled = authAndProfileSettled &&
+            initialLoadComplete &&
+            hasLoadedInitialData
 
         // ── Contact Us & Keyboard Shortcuts modals ──────────────────
         if (showContactForm) {
@@ -738,17 +857,38 @@ fun AppNavigation(
         if (showShortcutsDialog) {
             KeyboardShortcutsDialog(onDismiss = { showShortcutsDialog = false })
         }
-
-        // ── What's New dialog ─────────────────────────────
-        // Priority: ContactForm > WhatsNew > PasskeyPromo > EventPromo.
-        // Derive synchronously via remember(...) so higher-priority overlays
-        // gate lower-priority ones on the exact same frame (zero 1-frame flash).
-        var dismissedWhatsNewKeys by remember { mutableStateOf(emptySet<String>()) }
+        appToastMessage?.let { msg ->
+            Toast(
+                message = msg,
+                isError = false,
+                onDismiss = { appToastMessage = null },
+            )
+        }
 
         // Sync @all flag to the JS bridge so _extractMentions
         // only expands @all when the server flag is enabled.
         LaunchedEffect(featureFlags.mentionAll) {
             setStreamMentionAllEnabled(featureFlags.mentionAll)
+        }
+
+        // ── Unified Startup Interstitial Coordinator ──────────────────
+        // Strict Web Modal Priority Order:
+        //   1. Onboarding Wizard (highest; blocks all lower interstitials)
+        //   2. What's New Dialog (UID-scoped SemVer >=)
+        //   3. Event Promo Overlay (IANA timezone deadline/urgency)
+        //   4. Passkey Upgrade Prompt (strictly lowest priority, waits for initial-data settle)
+        // Derive synchronously via remember(...) so higher-priority overlays
+        // gate lower-priority ones on the exact same frame (zero 1-frame flash).
+        var dismissedWhatsNewKeys by remember(sessionEpoch) { mutableStateOf(emptySet<String>()) }
+        val eventPromo by appRepository.eventPromo.collectAsStateWithLifecycle()
+        val allEvents by appRepository.events.collectAsStateWithLifecycle()
+        var dismissedPromoKeys by remember(sessionEpoch) { mutableStateOf(emptySet<String>()) }
+        val showPasskeyPromo by authViewModel
+            .showPasskeyPromotion.collectAsStateWithLifecycle()
+
+        val promoEventTimezone = remember(eventPromo?.eventId, allEvents) {
+            val id = eventPromo?.eventId ?: return@remember null
+            allEvents?.find { it.id == id }?.timezone
         }
 
         val showWhatsNew = remember(
@@ -757,17 +897,35 @@ fun AppNavigation(
             activeUserKey,
             dismissedWhatsNewKeys,
             authAndProfileSettled,
+            didResolveProfile,
+            userProfileData,
+            isLoggedIn,
+            isProfileIncomplete,
+            isOnboardingBlocking,
             showContactForm,
+            suppressInterstitialsForDeepLink,
         ) {
             val wn = whatsNew
             val wnKey = wn?.let { "${activeUserKey ?: "anon"}:${it.version}" }
             authAndProfileSettled &&
                 !showContactForm &&
-                featureFlags.whatsNew &&
                 wn != null &&
-                wn.items.isNotEmpty() &&
                 wnKey !in dismissedWhatsNewKeys &&
-                getSeenWhatsNewVersion(userKey = activeUserKey) != wn.version
+                shouldShowWhatsNew(
+                    currentWebVersion = BuildConfig.VERSION,
+                    whatsNewVersion = wn.version,
+                    seenVersion = getSeenWhatsNewVersion(userKey = activeUserKey),
+                    hasItems = wn.items.isNotEmpty(),
+                    featureEnabled = featureFlags.whatsNew,
+                    didResolveProfile = didResolveProfile,
+                    hasLoadedProfile = userProfileData != null,
+                    isProfileIncomplete = isProfileIncomplete,
+                    isOnboardingBlocking = isOnboardingBlocking,
+                    isEventPromoActive = false,
+                    isPasskeyPromptActive = false,
+                    suppressForDeepLink = suppressInterstitialsForDeepLink,
+                    isLoggedIn = isLoggedIn,
+                )
         }
         if (showWhatsNew) {
             whatsNew?.let { wn ->
@@ -778,18 +936,106 @@ fun AppNavigation(
                         dismissedWhatsNewKeys = dismissedWhatsNewKeys + wnKey
                     },
                     userKey = activeUserKey,
+                    isProgrammaticDismiss = {
+                        isProgrammaticallyDismissingWhatsNew || isLoggingOut
+                    },
                 )
             }
         }
 
-        // ── Passkey promotion dialog ──────────────────────
-        val showPasskeyPromo by authViewModel
-            .showPasskeyPromotion.collectAsStateWithLifecycle()
-        val isPasskeyDialogVisible = authAndProfileSettled &&
+        // ── Priority 3: Event Promo dialog (after Onboarding & What's New) ──
+        val showEventPromo = remember(
+            featureFlags.eventPromo,
+            eventPromo,
+            promoEventTimezone,
+            showContactForm,
+            showWhatsNew,
+            isOnboardingBlocking,
+            isProfileIncomplete,
+            isLoggedIn,
+            didResolveProfile,
+            authAndProfileSettled,
+            userProfileData,
+            activeUserKey,
+            dismissedPromoKeys,
+            suppressInterstitialsForDeepLink,
+        ) {
+            val promo = eventPromo
+            val promoKey = promo?.let {
+                val urgencyTag = if (isPromoUrgent(it.promoEndDate, promoEventTimezone)) "u" else "n"
+                "${activeUserKey ?: "anon"}:${it.eventId}:$urgencyTag"
+            }
+            val loggedInEligible = !isLoggedIn || (
+                didResolveProfile &&
+                    userProfileData != null &&
+                    !isProfileIncomplete
+                )
+            authAndProfileSettled &&
+                loggedInEligible &&
+                !isOnboardingBlocking &&
+                !showContactForm &&
+                !suppressInterstitialsForDeepLink &&
+                featureFlags.eventPromo &&
+                promo != null &&
+                promo.eventId > 0 &&
+                !showWhatsNew &&
+                promoKey !in dismissedPromoKeys &&
+                !isPromoExpired(promo.promoEndDate, promoEventTimezone) &&
+                !authViewModel.hasUserRsvped(promo.eventId) &&
+                shouldShowPromo(
+                    eventId = promo.eventId,
+                    promoEndDate = promo.promoEndDate,
+                    userKey = activeUserKey,
+                    timezone = promoEventTimezone,
+                )
+        }
+        if (showEventPromo) {
+            eventPromo?.let { promo ->
+                val urgencyTag = if (isPromoUrgent(promo.promoEndDate, promoEventTimezone)) "u" else "n"
+                val promoKey = "${activeUserKey ?: "anon"}:${promo.eventId}:$urgencyTag"
+                EventPromoDialog(
+                    promo = promo,
+                    onRsvp = {
+                        dismissedPromoKeys = dismissedPromoKeys + promoKey
+                        val eventsVm = koin.get<EventsPageViewModel>()
+                        eventsVm.setShowUpcoming(true)
+                        navigateTo(Route.Events)
+                        val matchingEvent = appRepository.events.value?.find {
+                            it.id == promo.eventId
+                        }
+                        if (matchingEvent != null) {
+                            eventsVm.setSelectedEvent(matchingEvent)
+                        } else {
+                            eventsVm.setPendingEventId(promo.eventId)
+                        }
+                    },
+                    onDismiss = {
+                        dismissedPromoKeys = dismissedPromoKeys + promoKey
+                    },
+                    userKey = activeUserKey,
+                    eventTimezone = promoEventTimezone,
+                )
+            }
+        }
+
+        // ── Priority 4: Passkey Upgrade Prompt (strictly lowest priority) ──
+        val isPasskeyDialogVisible = isLoggedIn &&
             showPasskeyPromo &&
-            isLoggedIn &&
             !showContactForm &&
-            !showWhatsNew
+            !authViewModel.isPasskeyPromptSuppressedByUser() &&
+            isPasskeyPromptEligible(
+                armedAfterLogin = armedPasskeyPromptAfterLogin,
+                completedOnboardingInThisSession = completedOnboardingInThisSession,
+                isProfileIncomplete = isProfileIncomplete,
+                isOnHomeRoute = currentRoute is Route.Home,
+                justLoggedIn = justLoggedIn,
+                didResolveProfile = didResolveProfile,
+                homeInterstitialsSettled = homeInterstitialsSettled,
+                isHomeInterstitialActive = isOnboardingBlocking || showWhatsNew || showEventPromo,
+                suppressForDeepLink = suppressInterstitialsForDeepLink,
+                hasPassword = userProfileData?.hasPassword == true,
+                nonRestorePasskeyCount = userProfileData?.nonRestorePasskeyCount ?: 0,
+            )
         if (isPasskeyDialogVisible) {
             PasskeyPromotionDialog(
                 onSetUp = { onResult ->
@@ -798,8 +1044,11 @@ fun AppNavigation(
                 onSuccess = {
                     authViewModel.closePasskeyPromotion()
                 },
-                onDismiss = {
+                onDismissNotNow = {
                     authViewModel.dismissPasskeyPromotion()
+                },
+                onDontAskAgain = {
+                    authViewModel.dismissPasskeyPromotionPermanently()
                 },
             )
         }
@@ -861,69 +1110,6 @@ fun AppNavigation(
             }
         }
 
-        // ── Event Promo dialog ───────────────────────────
-        // Priority: ContactForm > WhatsNew > PasskeyPromo > EventPromo
-        val eventPromo by appRepository.eventPromo.collectAsStateWithLifecycle()
-        var dismissedPromoKeys by remember { mutableStateOf(emptySet<String>()) }
-
-        val showEventPromo = remember(
-            featureFlags.eventPromo,
-            eventPromo,
-            showContactForm,
-            showWhatsNew,
-            isPasskeyDialogVisible,
-            authAndProfileSettled,
-            userProfileData,
-            activeUserKey,
-            dismissedPromoKeys,
-        ) {
-            val promo = eventPromo
-            val promoKey = promo?.let {
-                val urgencyTag = if (isPromoUrgent(it.promoEndDate)) "u" else "n"
-                "${activeUserKey ?: "anon"}:${it.eventId}:$urgencyTag"
-            }
-            authAndProfileSettled &&
-                !showContactForm &&
-                featureFlags.eventPromo &&
-                promo != null &&
-                promo.eventId > 0 &&
-                !showWhatsNew &&
-                !isPasskeyDialogVisible &&
-                promoKey !in dismissedPromoKeys &&
-                !isPromoExpired(promo.promoEndDate) &&
-                !authViewModel.hasUserRsvped(promo.eventId) &&
-                shouldShowPromo(promo.eventId, promo.promoEndDate, userKey = activeUserKey)
-        }
-        if (showEventPromo) {
-            eventPromo?.let { promo ->
-                val urgencyTag = if (isPromoUrgent(promo.promoEndDate)) "u" else "n"
-                val promoKey = "${activeUserKey ?: "anon"}:${promo.eventId}:$urgencyTag"
-                EventPromoDialog(
-                    promo = promo,
-                    onRsvp = {
-                        dismissedPromoKeys = dismissedPromoKeys + promoKey
-                        val eventsVm = koin.get<EventsPageViewModel>()
-                        eventsVm.setShowUpcoming(true)
-                        navigateTo(Route.Events)
-                        // Read current snapshot on click instead of collecting
-                        // appRepository.events at root composition scope.
-                        val matchingEvent = appRepository.events.value?.find {
-                            it.id == promo.eventId
-                        }
-                        if (matchingEvent != null) {
-                            eventsVm.setSelectedEvent(matchingEvent)
-                        } else {
-                            eventsVm.setPendingEventId(promo.eventId)
-                        }
-                    },
-                    onDismiss = {
-                        dismissedPromoKeys = dismissedPromoKeys + promoKey
-                    },
-                    userKey = activeUserKey,
-                )
-            }
-        }
-
         val isOverlayBlockingPlayer by remember(
             showContactForm,
             showShortcutsDialog,
@@ -963,7 +1149,7 @@ fun AppNavigation(
             )
         }
         val tabScrollEnabled = !isOverlayBlockingPlayer &&
-            !isNewUser &&
+            !isOnboardingBlocking &&
             !isLoggingOut &&
             currentRoute in activeTopTabs
         val isDesktopPointer = remember { !jsIsCoarseTouchOnlyDevice() }
@@ -1199,38 +1385,45 @@ fun AppNavigation(
                         }
                     }
 
-                     // ── Onboarding enforcement banner ──
-                    if (featureFlags.onboardingEnforcement && isLoggedIn &&
-                        !isFetchingProfile && !profileFetchFailed
-                    ) {
-                        val profileComplete =
-                            userProfileData?.isOnboardingComplete == true
-                        if (!profileComplete) {
-                            val isUnverified =
-                                userProfileData?.isVerified != true
-                            val bannerText = if (isUnverified) {
-                                "Verify your email to unlock messaging and events"
-                            } else {
-                                "Complete your profile to unlock all features"
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(Color(0xFFFF7F33))
-                                    .clickable { navigateTo(Route.Profile) }
-                                    .padding(
-                                        horizontal = 16.dp,
-                                        vertical = 8.dp
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = bannerText,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                    // ── Onboarding enforcement banner (WCAG AA wdwBannerFill + vector icons) ──
+                    if (isProfileIncomplete && currentRoute != Route.Onboarding) {
+                        val isUnverified = userProfileData?.isVerified != true
+                        val bannerText = if (isUnverified) {
+                            "Verify your email to unlock messaging and events"
+                        } else {
+                            "Complete your profile to unlock all features"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(wdwBannerFill(isDarkTheme))
+                                .clickable(onClickLabel = bannerText) {
+                                    openOnboardingIfOnline()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (isUnverified) Icons.Default.Email else Icons.Default.Person,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = bannerText,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
                         }
                     }
 
@@ -1360,13 +1553,15 @@ fun AppNavigation(
                                         sizeInfo = sizeInfo,
                                         uiState = uiState,
                                         authPageViewModel = authViewModel,
+                                        isProfileIncomplete = isProfileIncomplete,
                                         onNavigateToLogin = {
                                             loginStartInSignUp = false
                                             navigateTo(Route.Login)
                                         },
                                         onNavigateToProfile = {
-                                            navigateTo(Route.Profile)
+                                            openOnboardingIfOnline()
                                         },
+                                        onOpenOnboarding = openOnboardingIfOnline,
                                         footerSlot = pageFooter,
                                     )
                                 }
@@ -1391,6 +1586,37 @@ fun AppNavigation(
                                         Box(modifier = Modifier.fillMaxSize())
                                     }
                                 }
+                                entry<Route.Onboarding> {
+                                    when {
+                                        isLoggedIn -> {
+                                            OnboardingWizardScreen(
+                                                profile = userProfileData,
+                                                userEmail = userEmail,
+                                                viewModel = authViewModel,
+                                                onFinishLater = {
+                                                    onboardingDismissedForSession = true
+                                                    resetToHome(syncHistoryAsReplace = true)
+                                                },
+                                                onSignOut = performLogout,
+                                                onCompleted = {
+                                                    onboardingDismissedForSession = false
+                                                    resetToHome(syncHistoryAsReplace = true)
+                                                },
+                                            )
+                                        }
+                                        !isAuthReady -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                WdwLoadingIndicator()
+                                            }
+                                        }
+                                        else -> {
+                                            Box(modifier = Modifier.fillMaxSize())
+                                        }
+                                    }
+                                }
                                 entry<Route.Profile>   {
                                     when {
                                         isLoggedIn -> {
@@ -1401,7 +1627,8 @@ fun AppNavigation(
                                                 viewModel              = authViewModel,
                                                 userEmail              = userEmail,
                                                 onNavigateToSettings   = { navigateTo(Route.Settings) },
-                                                onNavigateHome         = { replaceTop(Route.Home) }
+                                                onNavigateHome         = { replaceTop(Route.Home) },
+                                                onOpenOnboarding       = openOnboardingIfOnline,
                                             )
                                         }
                                         !isAuthReady -> {
@@ -1429,6 +1656,9 @@ fun AppNavigation(
                                         isLoggedIn -> {
                                             MessagingScreen(
                                                 isCompactScreen = sizeInfo.useCompactNav,
+                                                isProfileIncomplete = isProfileIncomplete,
+                                                didResolveProfile = didResolveProfile,
+                                                onOpenOnboarding = openOnboardingIfOnline,
                                                 onNavigateToEvents = { eventName ->
                                                     if (eventName.isNotBlank()) {
                                                         koin.get<EventsPageViewModel>().setPendingEventName(eventName)
@@ -1577,9 +1807,14 @@ private enum class PromoState {
 private fun PasskeyPromotionDialog(
     onSetUp: (onResult: (Boolean, String?) -> Unit) -> Unit,
     onSuccess: () -> Unit,
-    onDismiss: () -> Unit,
+    onDismissNotNow: () -> Unit,
+    onDontAskAgain: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val isDark = LocalIsDarkTheme.current
+    val accent = wdwAccentColor(isDark)
+    val successColor = wdwSuccessColor(isDark)
+    val dangerColor = wdwDangerColor(isDark)
     var promoState by remember { mutableStateOf(PromoState.IDLE) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val latestOnSuccess by rememberUpdatedState(onSuccess)
@@ -1598,7 +1833,7 @@ private fun PasskeyPromotionDialog(
 
     BasicAlertDialog(onDismissRequest = {
         if (promoState != PromoState.LOADING && promoState != PromoState.SUCCESS) {
-            onDismiss()
+            onDismissNotNow()
         }
     }) {
         Box(
@@ -1621,9 +1856,9 @@ private fun PasskeyPromotionDialog(
                         .size(60.dp)
                         .background(
                             when (promoState) {
-                                PromoState.SUCCESS -> Color(0xFF4CAF50).copy(alpha = 0.12f)
-                                PromoState.ERROR -> Color(0xFFFF5252).copy(alpha = 0.12f)
-                                else -> WdwOrange.copy(alpha = 0.12f)
+                                PromoState.SUCCESS -> wdwSuccessSurface(isDark)
+                                PromoState.ERROR -> wdwDangerSurface(isDark)
+                                else -> wdwAccentSurface(isDark)
                             },
                             RoundedCornerShape(16.dp),
                         ),
@@ -1632,7 +1867,7 @@ private fun PasskeyPromotionDialog(
                     when (promoState) {
                         PromoState.LOADING -> {
                             CircularProgressIndicator(
-                                color = WdwOrange,
+                                color = accent,
                                 modifier = Modifier.size(34.dp),
                                 strokeWidth = 3.dp,
                             )
@@ -1641,7 +1876,7 @@ private fun PasskeyPromotionDialog(
                             Icon(
                                 Icons.Default.Check,
                                 contentDescription = null,
-                                tint = Color(0xFF4CAF50),
+                                tint = successColor,
                                 modifier = Modifier.size(34.dp),
                             )
                         }
@@ -1649,7 +1884,7 @@ private fun PasskeyPromotionDialog(
                             Icon(
                                 Icons.Default.Close,
                                 contentDescription = null,
-                                tint = Color(0xFFFF5252),
+                                tint = dangerColor,
                                 modifier = Modifier.size(34.dp),
                             )
                         }
@@ -1657,7 +1892,7 @@ private fun PasskeyPromotionDialog(
                             Icon(
                                 WdwIcons.Fingerprint,
                                 contentDescription = null,
-                                tint = WdwOrange,
+                                tint = accent,
                                 modifier = Modifier.size(34.dp),
                             )
                         }
@@ -1691,7 +1926,11 @@ private fun PasskeyPromotionDialog(
                         else -> "Passkeys are a simpler, safer alternative to passwords. They can't be guessed, stolen, or leaked."
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    color = if (promoState == PromoState.ERROR) {
+                        dangerColor
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     textAlign = TextAlign.Center,
                     lineHeight = 20.sp,
                 )
@@ -1723,7 +1962,7 @@ private fun PasskeyPromotionDialog(
 
                     Spacer(Modifier.height(8.dp))
 
-                    // Learn more link
+                    // Learn more link (WCAG AA wdwAccentColor)
                     TextButton(
                         onClick = {
                             window.open(
@@ -1735,7 +1974,7 @@ private fun PasskeyPromotionDialog(
                     ) {
                         Text(
                             "Learn more about passkeys",
-                            color = WdwOrange,
+                            color = accent,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1743,7 +1982,7 @@ private fun PasskeyPromotionDialog(
 
                     Spacer(Modifier.height(16.dp))
 
-                    // Primary CTA
+                    // Primary CTA (WCAG AA wdwPrimaryButtonColors, clears error on retry)
                     Button(
                         onClick = {
                             promoState = PromoState.LOADING
@@ -1771,15 +2010,13 @@ private fun PasskeyPromotionDialog(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = WdwOrange,
-                        ),
+                        colors = wdwPrimaryButtonColors(isDark),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                         enabled = promoState != PromoState.LOADING,
                     ) {
                         Text(
-                            "Set Up Passkey",
+                            if (promoState == PromoState.ERROR) "Try Again" else "Set Up Passkey",
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(vertical = 4.dp),
@@ -1788,22 +2025,36 @@ private fun PasskeyPromotionDialog(
 
                     Spacer(Modifier.height(4.dp))
 
-                    // Dismiss
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = promoState != PromoState.LOADING,
+                    // Dismiss row: 30-day "Not Now" + permanent "Don't ask again"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            "Not now",
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        TextButton(
+                            onClick = onDismissNotNow,
+                            enabled = promoState != PromoState.LOADING,
+                        ) {
+                            Text(
+                                "Not Now",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        TextButton(
+                            onClick = onDontAskAgain,
+                            enabled = promoState != PromoState.LOADING,
+                        ) {
+                            Text(
+                                "Don't ask again",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 } else {
                     // Maintain minimum height during Loading/Success
-                    // to prevent dialog layout collapse. The 120dp
-                    // approximates the IDLE-state benefits list +
-                    // buttons block (~3 rows × 40dp).
+                    // to prevent dialog layout collapse.
                     Spacer(Modifier.height(120.dp))
                 }
             }
@@ -1824,7 +2075,7 @@ private fun PasskeyBenefitRow(
         Icon(
             icon,
             contentDescription = null,
-            tint = WdwOrange,
+            tint = wdwAccentColor(),
             modifier = Modifier
                 .size(20.dp)
                 .padding(top = 2.dp),
@@ -1840,7 +2091,7 @@ private fun PasskeyBenefitRow(
             Text(
                 text = desc,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 lineHeight = 16.sp,
             )
         }

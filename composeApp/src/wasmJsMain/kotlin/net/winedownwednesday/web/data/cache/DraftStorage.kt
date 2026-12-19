@@ -66,7 +66,54 @@ object DraftStorage {
         }
     }
 
+    fun saveRawSessionString(rawKey: String, value: String) {
+        if (rawKey.isBlank()) return
+        try {
+            window.sessionStorage.setItem(rawKey, value)
+        } catch (_: Throwable) {
+            // Ignore restricted storage or quota errors
+        }
+    }
+
+    fun loadRawSessionString(rawKey: String): String? {
+        if (rawKey.isBlank()) return null
+        return try {
+            window.sessionStorage.getItem(rawKey)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun removeRawSession(rawKey: String) {
+        if (rawKey.isBlank()) return
+        try {
+            window.sessionStorage.removeItem(rawKey)
+        } catch (_: Throwable) {
+            // Ignore restricted storage errors
+        }
+    }
+
+    fun clearRawSessionPrefix(rawPrefix: String) {
+        try {
+            val storage = window.sessionStorage
+            val keysToRemove = mutableListOf<String>()
+            val count = storage.length
+            for (i in 0 until count) {
+                val storageKey = storage.key(i)
+                if (storageKey != null && storageKey.startsWith(rawPrefix)) {
+                    keysToRemove.add(storageKey)
+                }
+            }
+            for (storageKey in keysToRemove) {
+                storage.removeItem(storageKey)
+            }
+        } catch (_: Throwable) {
+            // Ignore restricted storage errors
+        }
+    }
+
     fun clearAllUserDrafts() {
         clearPrefix("user:")
+        clearRawSessionPrefix("wdw_onboarding_draft_")
     }
 }

@@ -552,20 +552,23 @@ fun WdwConnectedToggleGroup(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val isDark = LocalIsDarkTheme.current
     val toggleColors = ToggleButtonDefaults.colors(
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = if (isDark) Color.White else MaterialTheme.colorScheme.onSurface,
-        checkedContainerColor = WdwOrangeButton,
+        checkedContainerColor = wdwBannerFill(isDark),
         checkedContentColor = Color.White,
+        disabledContainerColor = wdwDisabledButtonFill(isDark),
+        disabledContentColor = wdwDisabledButtonText(isDark),
     )
 
     Row(
         modifier = modifier
             .focusGroup()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type != KeyEventType.KeyDown || options.size <= 1) {
+                if (!enabled || keyEvent.type != KeyEventType.KeyDown || options.size <= 1) {
                     return@onPreviewKeyEvent false
                 }
                 when (keyEvent.key) {
@@ -594,8 +597,9 @@ fun WdwConnectedToggleGroup(
             ToggleButton(
                 checked = index == selectedIndex,
                 onCheckedChange = { checked ->
-                    if (checked) onSelect(index)
+                    if (enabled && checked) onSelect(index)
                 },
+                enabled = enabled,
                 shapes = shapes,
                 colors = toggleColors,
             ) {

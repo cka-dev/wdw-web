@@ -10,7 +10,7 @@ data class NotificationPreferences(
     val chatMessages: Boolean? = true,
     val communityUpdates: Boolean? = true,
     val rsvpConfirmations: Boolean? = true,
-    val marketing: Boolean? = true
+    val marketing: Boolean? = true,
 )
 
 @Serializable
@@ -19,7 +19,7 @@ data class UserProfileData(
     val email: String? = null,
     val phone: String? = null,
     val aboutMe: String? = null,
-    // Client-local only: used to serialize the bitmap for upload.
+    // Client-local only: used to preview/stage an uploaded bitmap before upload.
     // The server never returns this field (always null after save).
     @Serializable(with = ImageBitmapSerializer::class)
     val profileImageBitmap: Bitmap? = null,
@@ -40,17 +40,33 @@ data class UserProfileData(
     val interests: List<String>? = null,
     val favoriteWines: List<String>? = null,
     // ── Onboarding ──
-    val profileComplete: Boolean? = false,
+    val profileComplete: Boolean? = null,
+    // MUST default to null (NEVER false!) so partial server responses never
+    // revert an already-onboarded user (`true -> false`).
+    val isOnboardingComplete: Boolean? = null,
     val notificationPreferences: NotificationPreferences? = NotificationPreferences(),
 ) {
     /**
-     * Whether this user has completed the minimum
-     * onboarding requirements: name, email verified,
-     * and phone number.
+     * Effective onboarding completion state: honors explicit server/merged
+     * [isOnboardingComplete] (or [profileComplete]) when present, falling back
+     * to local minimum requirements (name, email, phone, verified email).
      */
-    val isOnboardingComplete: Boolean
-        get() = !name.isNullOrBlank()
-                && !email.isNullOrBlank()
-                && !phone.isNullOrBlank()
-                && isVerified == true
+    val isEffectivelyOnboardingComplete: Boolean
+        get() = isOnboardingComplete
+            ?: profileComplete
+            ?: (!name.isNullOrBlank() &&
+                !email.isNullOrBlank() &&
+                !phone.isNullOrBlank() &&
+                isVerified == true)
+
+    /**
+     * Count of interactive user passkeys, excluding silent Android Restore
+     * credentials labeled `"<Device> (Restore)"`.
+     */
+    val nonRestorePasskeyCount: Int
+        get() = if (passkeys.isNotEmpty()) {
+            passkeys.count { !it.label.endsWith(" (Restore)") }
+        } else {
+            passkeyCount
+        }
 }

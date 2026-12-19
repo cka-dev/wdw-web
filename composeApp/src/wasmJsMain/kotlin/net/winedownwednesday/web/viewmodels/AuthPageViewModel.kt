@@ -21,6 +21,9 @@ import net.winedownwednesday.web.FirebaseUser
 import net.winedownwednesday.web.JsStreamUser
 import net.winedownwednesday.web.PublicKeyCredential
 import net.winedownwednesday.web.StreamBridge
+import net.winedownwednesday.web.encodeBitmapToJpegBase64
+import net.winedownwednesday.web.extractFirebaseErrorCode
+import net.winedownwednesday.web.extractFirebaseErrorMessage
 import net.winedownwednesday.web.isNotificationPermissionGranted
 import net.winedownwednesday.web.data.models.AuthenticationResponse
 import net.winedownwednesday.web.data.models.ChangePasswordRequest
@@ -31,6 +34,7 @@ import net.winedownwednesday.web.data.models.FirebaseAuthResponse
 import net.winedownwednesday.web.data.models.NotificationPreferences
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
+import net.winedownwednesday.web.data.models.UpdateUserProfileRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.cache.DraftStorage
 import net.winedownwednesday.web.data.cache.LocalCacheStore
@@ -45,12 +49,34 @@ import net.winedownwednesday.web.awaitWebAuthnBridgeReady
 import net.winedownwednesday.web.myWebAuthnBridge
 import net.winedownwednesday.web.signalAcceptedPasskeysBestEffort
 import net.winedownwednesday.web.toBase64Url
+import net.winedownwednesday.web.utils.ONBOARDING_TOTAL_STEPS
+import net.winedownwednesday.web.utils.PASSKEY_PROMPT_COOLDOWN_MS
+import net.winedownwednesday.web.utils.RESEND_COOLDOWN_SECONDS
+import net.winedownwednesday.web.utils.STEP_ABOUT_AND_TASTES
+import net.winedownwednesday.web.utils.STEP_ESSENTIALS
+import net.winedownwednesday.web.utils.STEP_PROFILE_PHOTO
+import net.winedownwednesday.web.utils.STEP_VERIFY_EMAIL
+import net.winedownwednesday.web.utils.SemVer
+import net.winedownwednesday.web.utils.VerificationErrorKind
+import net.winedownwednesday.web.utils.computeInitialStep
+import net.winedownwednesday.web.utils.computeOnboardingComplete
+import net.winedownwednesday.web.utils.isNonUsPhoneNumber
+import net.winedownwednesday.web.utils.isValidEmailFormat
+import net.winedownwednesday.web.utils.mapFirebaseVerificationError
+import net.winedownwednesday.web.utils.normalizeAuthEmail
+import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
+import net.winedownwednesday.web.utils.parseCommaSeparatedTags
+import net.winedownwednesday.web.utils.remainingCooldownSeconds
+import net.winedownwednesday.web.utils.whatsNewSeenKey
 import kotlinx.browser.localStorage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.skia.Bitmap
+
+@JsFun("() => Date.now()")
+private external fun jsDateNowMs(): Double
 
 data class BlockedUserInfo(
     val id: String,
@@ -59,27 +85,43 @@ data class BlockedUserInfo(
 )
 
 data class OnboardingDraftState(
-    val currentStep: String = "WELCOME",
+    val currentStep: Int = STEP_ESSENTIALS,
     val name: String = "",
     val phone: String = "",
     val profession: String = "",
     val company: String = "",
     val interestsText: String = "",
     val favoriteWinesText: String = "",
+    val userEmail: String = "",
     val profileImageBitmap: Bitmap? = null,
     val profileImageUrl: String? = null,
-    val removeProfileImage: Boolean = false,
-    val isVerified: Boolean = false,
-    val isPollingVerification: Boolean = false,
-    val saveError: String? = null,
+    val imageRemoved: Boolean = false,
+    val emailVerified: Boolean = false,
+    val verificationEmailSent: Boolean = false,
+    val resendCooldownEndMs: Long = 0L,
+    val resendCooldownSeconds: Int = 0,
+    val isCheckingVerification: Boolean = false,
+    val isVerificationEmailPending: Boolean = false,
+    val isEncodingPhoto: Boolean = false,
+    val isSubmitting: Boolean = false,
+    val hasPrefilledProfile: Boolean = false,
+    val errorMessage: String? = null,
     val bitmapToCrop: Bitmap? = null,
     val seededForEmail: String? = null,
-)
+) {
+    val hasImage: Boolean
+        get() = !imageRemoved && (profileImageBitmap != null || !profileImageUrl.isNullOrBlank())
+
+    val isBusy: Boolean
+        get() = isSubmitting || isEncodingPhoto
+}
 
 data class ProfileEditDraftState(
     val isEditing: Boolean = false,
     val name: String = "",
     val phone: String = "",
+    val initialPhoneRaw: String? = null,
+    val phoneEdited: Boolean = false,
     val aboutMe: String = "",
     val profileImageBitmap: Bitmap? = null,
     val profileImageUrl: String? = null,
@@ -98,6 +140,8 @@ private data class ProfileEditDraftSnapshot(
     val isEditing: Boolean = false,
     val name: String = "",
     val phone: String = "",
+    val initialPhoneRaw: String? = null,
+    val phoneEdited: Boolean = false,
     val aboutMe: String = "",
     val removeProfileImage: Boolean = false,
     val birthDate: String? = null,
@@ -109,14 +153,19 @@ private data class ProfileEditDraftSnapshot(
 
 @Serializable
 private data class OnboardingDraftSnapshot(
-    val currentStep: String = "WELCOME",
+    val currentStep: Int = STEP_ESSENTIALS,
     val name: String = "",
     val phone: String = "",
     val profession: String = "",
     val company: String = "",
     val interestsText: String = "",
     val favoriteWinesText: String = "",
-    val removeProfileImage: Boolean = false,
+    val userEmail: String = "",
+    val profileImageUrl: String? = null,
+    val imageRemoved: Boolean = false,
+    val verificationEmailSent: Boolean = false,
+    val resendCooldownEndMs: Long = 0L,
+    val hasPrefilledProfile: Boolean = false,
 )
 
 private val AUTH_VM_NON_DIGIT_REGEX = Regex("[^0-9]")
@@ -125,15 +174,9 @@ private val AUTH_DRAFT_JSON = Json {
     encodeDefaults = true
 }
 private const val SEEDED_FALLBACK_EMAIL = "__seeded__"
-private val RESTORABLE_ONBOARDING_STEPS = setOf(
-    "WELCOME",
-    "NAME",
-    "EMAIL_VERIFY",
-    "PHONE",
-    "ABOUT_YOU",
-    "INTERESTS",
-    "PHOTO",
-)
+private const val ONBOARDING_SESSION_KEY_PREFIX = "wdw_onboarding_draft_"
+private const val VERIFICATION_RELOAD_TIMEOUT_MS = 5_000L
+private const val VERIFICATION_POLL_INTERVAL_MS = 8_000L
 
 class AuthPageViewModel(
     private val repository: AppRepository
@@ -149,6 +192,34 @@ class AuthPageViewModel(
 
     private val _email = MutableStateFlow("")
     val email = _email.asStateFlow()
+
+    private val _currentUid = MutableStateFlow<String?>(null)
+    val currentUid: StateFlow<String?> = _currentUid.asStateFlow()
+
+    private val _didResolveProfile = MutableStateFlow(false)
+    val didResolveProfile: StateFlow<Boolean> = _didResolveProfile.asStateFlow()
+
+    private val _justLoggedIn = MutableStateFlow(false)
+    val justLoggedIn: StateFlow<Boolean> = _justLoggedIn.asStateFlow()
+
+    private val _completedOnboardingInThisSession = MutableStateFlow(false)
+    val completedOnboardingInThisSession: StateFlow<Boolean> =
+        _completedOnboardingInThisSession.asStateFlow()
+
+    private val _armedPasskeyPromptAfterLogin = MutableStateFlow(false)
+    val armedPasskeyPromptAfterLogin: StateFlow<Boolean> =
+        _armedPasskeyPromptAfterLogin.asStateFlow()
+
+    private val _isLoggingOutState = MutableStateFlow(false)
+    val isLoggingOutState: StateFlow<Boolean> = _isLoggingOutState.asStateFlow()
+
+    private val _sessionRevokedEvents = MutableSharedFlow<String>(
+        replay = 0,
+        extraBufferCapacity = 1,
+    )
+    val sessionRevokedEvents: SharedFlow<String> = _sessionRevokedEvents.asSharedFlow()
+
+    internal var nowMsProvider: () -> Long = { jsDateNowMs().toLong() }
 
     private val _profileData = MutableStateFlow<UserProfileData?>(null)
     val profileData: StateFlow<UserProfileData?> = _profileData.asStateFlow()
@@ -171,6 +242,11 @@ class AuthPageViewModel(
     private var profileImageDecodeJob: Job? = null
     private var profileImageDecodeSeq: Long = 0L
     private var onboardingCompleteJob: Job? = null
+    private var verificationPollJob: Job? = null
+    private var foregroundCheckJob: Job? = null
+    private var resendCooldownJob: Job? = null
+    private var isVerificationStepForegrounded: Boolean = false
+    private var isOnboardingSubmitLocked: Boolean = false
     private data class PasskeySignalPayload(
         val rpId: String,
         val userId: String,
@@ -326,8 +402,28 @@ class AuthPageViewModel(
     private fun profileEditDraftKey(emailKey: String): String =
         "user:$emailKey:profile_edit"
 
-    private fun onboardingDraftKey(emailKey: String): String =
-        "user:$emailKey:onboarding"
+    private fun resolveActiveUid(): String? =
+        _currentUid.value?.trim()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { FirebaseBridge.getCurrentUser()?.toFirebaseUser()?.uid }
+                .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun resolveLiveAuthEmail(): String? =
+        runCatching { FirebaseBridge.getCurrentUser()?.toFirebaseUser()?.email }
+            .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun resolveLiveAuthEmailVerified(): Boolean =
+        runCatching { FirebaseBridge.getCurrentUser()?.toFirebaseUser()?.emailVerified == true }
+            .getOrDefault(false)
+
+    private fun onboardingDraftSessionKey(
+        explicitUid: String? = null,
+        explicitEmail: String? = null,
+    ): String? {
+        val uid = explicitUid?.trim()?.takeIf { it.isNotEmpty() } ?: resolveActiveUid()
+        if (uid != null) return "$ONBOARDING_SESSION_KEY_PREFIX$uid"
+        val emailKey = resolveOnboardingEmailKey(explicitEmail) ?: return null
+        return "${ONBOARDING_SESSION_KEY_PREFIX}email_$emailKey"
+    }
 
     private fun resolveProfileEditEmailKey(explicitEmail: String? = null): String? {
         val raw = explicitEmail?.takeIf { it.isNotBlank() }
@@ -341,6 +437,7 @@ class AuthPageViewModel(
         val seeded = _onboardingDraft.value.seededForEmail
             ?.takeIf { it.isNotBlank() && it != SEEDED_FALLBACK_EMAIL }
         val raw = explicitEmail?.takeIf { it.isNotBlank() }
+            ?: _onboardingDraft.value.userEmail.takeIf { it.isNotBlank() }
             ?: seeded
             ?: _profileData.value?.email?.takeIf { it.isNotBlank() }
             ?: _email.value.takeIf { it.isNotBlank() }
@@ -358,13 +455,12 @@ class AuthPageViewModel(
         }
     }
 
-    private fun loadOnboardingDraftSnapshot(emailKey: String): OnboardingDraftSnapshot? {
-        val key = onboardingDraftKey(emailKey)
-        val raw = DraftStorage.loadString(key) ?: return null
+    private fun loadOnboardingDraftSnapshot(storageKey: String): OnboardingDraftSnapshot? {
+        val raw = DraftStorage.loadRawSessionString(storageKey) ?: return null
         return try {
             AUTH_DRAFT_JSON.decodeFromString<OnboardingDraftSnapshot>(raw)
         } catch (_: Throwable) {
-            DraftStorage.remove(key)
+            DraftStorage.removeRawSession(storageKey)
             null
         }
     }
@@ -385,6 +481,8 @@ class AuthPageViewModel(
             isEditing = draft.isEditing,
             name = draft.name,
             phone = draft.phone,
+            initialPhoneRaw = draft.initialPhoneRaw,
+            phoneEdited = draft.phoneEdited,
             aboutMe = draft.aboutMe,
             removeProfileImage = draft.removeProfileImage,
             birthDate = draft.birthDate,
@@ -404,27 +502,30 @@ class AuthPageViewModel(
         draft: OnboardingDraftState,
         explicitEmail: String? = null,
     ) {
-        val emailKey = resolveOnboardingEmailKey(explicitEmail) ?: return
-        val key = onboardingDraftKey(emailKey)
-        if (draft.currentStep !in RESTORABLE_ONBOARDING_STEPS) {
-            DraftStorage.remove(key)
-            return
-        }
-        // Persist ONLY non-sensitive text/boolean fields (never Bitmap or passwords).
+        val storageKey = onboardingDraftSessionKey(explicitEmail = explicitEmail) ?: return
+        val clampedStep = draft.currentStep.coerceIn(0, ONBOARDING_TOTAL_STEPS - 1)
+        // Persist ONLY non-sensitive text/boolean/metadata fields (NEVER profileImageBitmap base64!).
         val snapshot = OnboardingDraftSnapshot(
-            currentStep = draft.currentStep,
+            currentStep = clampedStep,
             name = draft.name,
             phone = draft.phone,
             profession = draft.profession,
             company = draft.company,
             interestsText = draft.interestsText,
             favoriteWinesText = draft.favoriteWinesText,
-            removeProfileImage = draft.removeProfileImage,
+            userEmail = draft.userEmail.ifBlank {
+                explicitEmail ?: _email.value
+            },
+            profileImageUrl = draft.profileImageUrl,
+            imageRemoved = draft.imageRemoved,
+            verificationEmailSent = draft.verificationEmailSent,
+            resendCooldownEndMs = draft.resendCooldownEndMs,
+            hasPrefilledProfile = draft.hasPrefilledProfile,
         )
         try {
-            DraftStorage.saveString(key, AUTH_DRAFT_JSON.encodeToString(snapshot))
+            DraftStorage.saveRawSessionString(storageKey, AUTH_DRAFT_JSON.encodeToString(snapshot))
         } catch (_: Throwable) {
-            // Non-critical sessionStorage write failure
+            // Non-critical sessionStorage write failure (e.g. Safari private mode)
         }
     }
 
@@ -440,13 +541,13 @@ class AuthPageViewModel(
     }
 
     private fun clearOnboardingDraftStorage(explicitEmail: String? = null) {
+        onboardingDraftSessionKey(explicitEmail = explicitEmail)?.let {
+            DraftStorage.removeRawSession(it)
+        }
+        DraftStorage.clearRawSessionPrefix(ONBOARDING_SESSION_KEY_PREFIX)
         val explicitKey = DraftStorage.normalizeUserKey(explicitEmail)
         if (explicitKey != null) {
-            DraftStorage.remove(onboardingDraftKey(explicitKey))
-        }
-        val activeKey = resolveOnboardingEmailKey()
-        if (activeKey != null && activeKey != explicitKey) {
-            DraftStorage.remove(onboardingDraftKey(activeKey))
+            DraftStorage.remove("user:$explicitKey:onboarding")
         }
     }
 
@@ -460,8 +561,6 @@ class AuthPageViewModel(
 
         val current = _profileEditDraft.value
         if (current.isEditing) {
-            // Preserve unsaved edits; only backfill server avatar URL if none is set
-            // and the user has not picked a new bitmap or removed their photo.
             val serverAvatarUrl = profile?.profileImageUrl?.takeIf { it.isNotBlank() }
             if (serverAvatarUrl != null &&
                 !current.removeProfileImage &&
@@ -480,10 +579,17 @@ class AuthPageViewModel(
         }
 
         activeProfileEditEmailKey = emailKey
+        val restoredPhone = if (!snapshot.phoneEdited && isNonUsPhoneNumber(snapshot.initialPhoneRaw)) {
+            snapshot.initialPhoneRaw.orEmpty()
+        } else {
+            normalizeNanpPhoneDigits(snapshot.phone)
+        }
         _profileEditDraft.value = ProfileEditDraftState(
             isEditing = true,
             name = snapshot.name,
-            phone = snapshot.phone.replace(AUTH_VM_NON_DIGIT_REGEX, "").take(10),
+            phone = restoredPhone,
+            initialPhoneRaw = snapshot.initialPhoneRaw ?: profile?.phone,
+            phoneEdited = snapshot.phoneEdited,
             aboutMe = snapshot.aboutMe,
             profileImageBitmap = null,
             profileImageUrl = if (snapshot.removeProfileImage) null else profile?.profileImageUrl,
@@ -500,50 +606,81 @@ class AuthPageViewModel(
     }
 
     private fun loadHydratedOnboardingDraft(
-        emailKey: String,
         effectiveEmail: String,
         profile: UserProfileData?,
     ): OnboardingDraftState? {
-        val snapshot = loadOnboardingDraftSnapshot(emailKey) ?: return null
-        if (snapshot.currentStep !in RESTORABLE_ONBOARDING_STEPS) {
-            DraftStorage.remove(onboardingDraftKey(emailKey))
+        val storageKey = onboardingDraftSessionKey(explicitEmail = effectiveEmail) ?: return null
+        val snapshot = loadOnboardingDraftSnapshot(storageKey) ?: return null
+        // Defense-in-depth owner check (CP-3): wipe mismatched drafts immediately.
+        if (effectiveEmail.isNotBlank() &&
+            snapshot.userEmail.isNotBlank() &&
+            !snapshot.userEmail.equals(effectiveEmail, ignoreCase = true)
+        ) {
+            DraftStorage.removeRawSession(storageKey)
             return null
         }
-        return OnboardingDraftState(
-            currentStep = snapshot.currentStep,
+        val clampedStep = snapshot.currentStep.coerceIn(0, ONBOARDING_TOTAL_STEPS - 1)
+        val remaining = remainingCooldownSeconds(snapshot.resendCooldownEndMs, nowMsProvider())
+        val effectiveAvatar = when {
+            snapshot.imageRemoved -> null
+            !snapshot.profileImageUrl.isNullOrBlank() -> snapshot.profileImageUrl
+            else -> profile?.profileImageUrl
+        }
+        val verified = (profile?.isVerified == true) || resolveLiveAuthEmailVerified()
+        val restored = OnboardingDraftState(
+            currentStep = clampedStep,
             name = snapshot.name,
-            phone = snapshot.phone.replace(AUTH_VM_NON_DIGIT_REGEX, "").take(10),
+            phone = normalizeNanpPhoneDigits(snapshot.phone),
             profession = snapshot.profession,
             company = snapshot.company,
             interestsText = snapshot.interestsText,
             favoriteWinesText = snapshot.favoriteWinesText,
+            userEmail = effectiveEmail.ifBlank { snapshot.userEmail },
             profileImageBitmap = null,
-            profileImageUrl = if (snapshot.removeProfileImage) null else profile?.profileImageUrl,
-            removeProfileImage = snapshot.removeProfileImage,
-            isVerified = profile?.isVerified == true,
-            isPollingVerification = false,
-            saveError = null,
+            profileImageUrl = effectiveAvatar,
+            imageRemoved = snapshot.imageRemoved,
+            emailVerified = verified,
+            verificationEmailSent = snapshot.verificationEmailSent,
+            resendCooldownEndMs = if (remaining > 0) snapshot.resendCooldownEndMs else 0L,
+            resendCooldownSeconds = remaining,
+            hasPrefilledProfile = snapshot.hasPrefilledProfile,
+            errorMessage = null,
             bitmapToCrop = null,
             seededForEmail = effectiveEmail.ifBlank { SEEDED_FALLBACK_EMAIL },
         )
+        if (remaining > 0) {
+            startResendCooldownTimer(snapshot.resendCooldownEndMs)
+        }
+        return restored
     }
 
-    private fun syncSeededOnboardingServerFields(profile: UserProfileData?) {
+    private fun syncSeededOnboardingServerFields(
+        profile: UserProfileData?,
+        explicitEmail: String? = null,
+    ) {
         val current = _onboardingDraft.value
-        val serverVerified = profile?.isVerified == true
+        val refreshedEmail = resolveLiveAuthEmail()
+            ?: profile?.email?.takeIf { it.isNotBlank() }
+            ?: explicitEmail?.takeIf { it.isNotBlank() }
+            ?: current.userEmail
+        val liveVerified = (profile?.isVerified == true) || resolveLiveAuthEmailVerified()
         val serverAvatarUrl = profile?.profileImageUrl?.takeIf { it.isNotBlank() }
-        val needsVerifiedSync = serverVerified && !current.isVerified
+        val needsVerifiedSync = liveVerified && !current.emailVerified
+        val needsEmailSync = refreshedEmail.isNotBlank() && refreshedEmail != current.userEmail
         val needsAvatarBackfill = serverAvatarUrl != null &&
-            !current.removeProfileImage &&
+            !current.imageRemoved &&
             current.profileImageBitmap == null &&
             current.profileImageUrl.isNullOrBlank()
-        if (needsVerifiedSync || needsAvatarBackfill) {
+        if (needsVerifiedSync || needsEmailSync || needsAvatarBackfill) {
             _onboardingDraft.update { draft ->
                 draft.copy(
-                    isVerified = draft.isVerified || serverVerified,
-                    isPollingVerification = if (serverVerified) false else draft.isPollingVerification,
+                    userEmail = if (needsEmailSync) refreshedEmail else draft.userEmail,
+                    emailVerified = draft.emailVerified || liveVerified,
                     profileImageUrl = if (needsAvatarBackfill) serverAvatarUrl else draft.profileImageUrl,
                 )
+            }
+            if (needsVerifiedSync) {
+                stopVerificationPolling()
             }
         }
     }
@@ -552,60 +689,132 @@ class AuthPageViewModel(
         userEmail: String?,
         profile: UserProfileData?,
     ) {
-        val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() }
+        val effectiveEmail = resolveLiveAuthEmail()
+            ?: profile?.email?.takeIf { it.isNotBlank() }
             ?: userEmail?.takeIf { it.isNotBlank() }
             ?: return
-        val emailKey = DraftStorage.normalizeUserKey(effectiveEmail) ?: return
         val current = _onboardingDraft.value
-        if (current.seededForEmail != null &&
+        if (current.hasPrefilledProfile &&
+            current.seededForEmail != null &&
             current.seededForEmail.equals(effectiveEmail, ignoreCase = true)
         ) {
-            syncSeededOnboardingServerFields(profile)
+            syncSeededOnboardingServerFields(profile, effectiveEmail)
             return
         }
-        val hydrated = loadHydratedOnboardingDraft(emailKey, effectiveEmail, profile)
+        val hydrated = loadHydratedOnboardingDraft(effectiveEmail, profile)
         if (hydrated != null) {
             _onboardingDraft.value = hydrated
-            if (profile == null || !profile.isOnboardingComplete) {
-                _isOnboardingInProgress.value = true
-            }
         }
     }
 
-    fun startOnboardingIfNeeded(profile: UserProfileData?, userEmail: String) {
+    /**
+     * Prefills the 4-step Onboarding Wizard from [profile] with `hasPrefilledProfile`
+     * dirty-edit protection, `sessionStorage` reload recovery, email-owner verification,
+     * and Smart Step Resume (`computeInitialStep`).
+     */
+    fun prefillOnboardingFromProfile(profile: UserProfileData?, userEmail: String) {
         _isOnboardingInProgress.value = true
-        val effectiveEmail = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
+        val effectiveEmail = resolveLiveAuthEmail()
+            ?: profile?.email?.takeIf { it.isNotBlank() }
+            ?: userEmail.trim()
         val current = _onboardingDraft.value
-        if (current.seededForEmail != null &&
-            (effectiveEmail.isBlank() || current.seededForEmail.equals(effectiveEmail, ignoreCase = true))
-        ) {
-            syncSeededOnboardingServerFields(profile)
+
+        // Owner mismatch guard on in-memory draft (CP-3)
+        val hasOwnerMismatch = current.userEmail.isNotBlank() &&
+            effectiveEmail.isNotBlank() &&
+            !current.userEmail.equals(effectiveEmail, ignoreCase = true)
+        if (hasOwnerMismatch) {
+            stopAllOnboardingBackgroundTasks()
+            clearOnboardingDraftStorage(current.userEmail)
+            _onboardingDraft.value = OnboardingDraftState()
+        } else if (current.hasPrefilledProfile) {
+            // Dirty-edit protection: NEVER overwrite user-edited fields or currentStep once prefilled.
+            syncSeededOnboardingServerFields(profile, effectiveEmail)
             return
         }
-        val emailKey = DraftStorage.normalizeUserKey(effectiveEmail)
-        val hydrated = if (emailKey != null) {
-            loadHydratedOnboardingDraft(emailKey, effectiveEmail, profile)
+
+        // Attempt sessionStorage reload hydration first
+        val hydrated = if (effectiveEmail.isNotBlank()) {
+            loadHydratedOnboardingDraft(effectiveEmail, profile)
         } else {
             null
         }
         if (hydrated != null) {
-            _onboardingDraft.value = hydrated
+            val nextDraft = if (!hydrated.hasPrefilledProfile && hydrated.currentStep == STEP_ESSENTIALS && profile != null) {
+                val mergedName = hydrated.name.ifBlank { profile.name.orEmpty() }
+                val mergedPhone = hydrated.phone.ifBlank { normalizeNanpPhoneDigits(profile.phone) }
+                val mergedProf = hydrated.profession.ifBlank { profile.profession.orEmpty() }
+                val mergedComp = hydrated.company.ifBlank { profile.company.orEmpty() }
+                val mergedInterests = hydrated.interestsText.ifBlank {
+                    profile.interests?.joinToString(", ").orEmpty()
+                }
+                val mergedWines = hydrated.favoriteWinesText.ifBlank {
+                    profile.favoriteWines?.joinToString(", ").orEmpty()
+                }
+                val mergedVerified = hydrated.emailVerified || (profile.isVerified == true)
+                hydrated.copy(
+                    currentStep = computeInitialStep(
+                        name = mergedName,
+                        normalizedPhone = mergedPhone,
+                        emailVerified = mergedVerified,
+                        profession = mergedProf,
+                        company = mergedComp,
+                        interests = mergedInterests,
+                        favoriteWines = mergedWines,
+                    ),
+                    name = mergedName,
+                    phone = mergedPhone,
+                    profession = mergedProf,
+                    company = mergedComp,
+                    interestsText = mergedInterests,
+                    favoriteWinesText = mergedWines,
+                    emailVerified = mergedVerified,
+                    hasPrefilledProfile = true,
+                )
+            } else {
+                hydrated
+            }
+            _onboardingDraft.value = nextDraft
+            persistOrClearOnboardingDraft(nextDraft, explicitEmail = effectiveEmail)
             return
         }
+
+        val name = profile?.name.orEmpty()
+        val normalizedPhone = normalizeNanpPhoneDigits(profile?.phone)
+        val profession = profile?.profession.orEmpty()
+        val company = profile?.company.orEmpty()
+        val interests = profile?.interests?.joinToString(", ").orEmpty()
+        val favoriteWines = profile?.favoriteWines?.joinToString(", ").orEmpty()
+        val emailVerified = (profile?.isVerified == true) || resolveLiveAuthEmailVerified()
+        val initialStep = if (profile != null || emailVerified) {
+            computeInitialStep(
+                name = name,
+                normalizedPhone = normalizedPhone,
+                emailVerified = emailVerified,
+                profession = profession,
+                company = company,
+                interests = interests,
+                favoriteWines = favoriteWines,
+            )
+        } else {
+            STEP_ESSENTIALS
+        }
+
         val freshDraft = OnboardingDraftState(
-            currentStep = "WELCOME",
-            name = profile?.name ?: "",
-            phone = profile?.phone?.replace(AUTH_VM_NON_DIGIT_REGEX, "")?.take(10) ?: "",
-            profession = profile?.profession ?: "",
-            company = profile?.company ?: "",
-            interestsText = profile?.interests?.joinToString(", ") ?: "",
-            favoriteWinesText = profile?.favoriteWines?.joinToString(", ") ?: "",
+            currentStep = initialStep,
+            name = name,
+            phone = normalizedPhone,
+            profession = profession,
+            company = company,
+            interestsText = interests,
+            favoriteWinesText = favoriteWines,
+            userEmail = effectiveEmail,
             profileImageBitmap = profile?.profileImageBitmap,
             profileImageUrl = profile?.profileImageUrl,
-            removeProfileImage = false,
-            isVerified = profile?.isVerified == true,
-            isPollingVerification = false,
-            saveError = null,
+            imageRemoved = false,
+            emailVerified = emailVerified,
+            hasPrefilledProfile = (profile != null),
+            errorMessage = null,
             bitmapToCrop = null,
             seededForEmail = effectiveEmail.ifBlank { SEEDED_FALLBACK_EMAIL },
         )
@@ -613,40 +822,698 @@ class AuthPageViewModel(
         persistOrClearOnboardingDraft(freshDraft, explicitEmail = effectiveEmail)
     }
 
+    fun startOnboardingIfNeeded(profile: UserProfileData?, userEmail: String) {
+        prefillOnboardingFromProfile(profile, userEmail)
+    }
+
     fun updateOnboardingDraft(transform: (OnboardingDraftState) -> OnboardingDraftState) {
         _onboardingDraft.update(transform)
         persistOrClearOnboardingDraft(_onboardingDraft.value)
     }
 
-    fun scheduleOnboardingCompletion() {
-        val epoch = sessionEpoch
-        cancelProfileImageDecode()
-        onboardingCompleteJob?.cancel()
-        clearOnboardingDraftStorage()
-        clearProfileEditDraftStorage()
-        activeProfileEditEmailKey = null
-        _profileEditDraft.value = ProfileEditDraftState()
-        _onboardingDraft.update {
-            it.copy(
-                currentStep = "COMPLETE",
-                saveError = null,
-                bitmapToCrop = null,
-            )
-        }
-        onboardingCompleteJob = viewModelScope.launch {
-            delay(1500L)
-            if (epoch != sessionEpoch) return@launch
-            finishOnboarding()
-            if (_onboardingRedirectHome.subscriptionCount.value > 0) {
-                _onboardingRedirectHome.tryEmit(Unit)
+    fun updateOnboardingName(value: String) = updateOnboardingDraft {
+        it.copy(name = value, errorMessage = null)
+    }
+
+    fun updateOnboardingPhone(value: String) = updateOnboardingDraft {
+        it.copy(phone = normalizeNanpPhoneDigits(value), errorMessage = null)
+    }
+
+    fun updateOnboardingProfession(value: String) = updateOnboardingDraft {
+        it.copy(profession = value, errorMessage = null)
+    }
+
+    fun updateOnboardingCompany(value: String) = updateOnboardingDraft {
+        it.copy(company = value, errorMessage = null)
+    }
+
+    fun updateOnboardingInterests(value: String) = updateOnboardingDraft {
+        it.copy(interestsText = value, errorMessage = null)
+    }
+
+    fun updateOnboardingFavoriteWines(value: String) = updateOnboardingDraft {
+        it.copy(favoriteWinesText = value, errorMessage = null)
+    }
+
+    fun clearOnboardingError() {
+        _onboardingDraft.update { it.copy(errorMessage = null) }
+    }
+
+    fun setOnboardingEncodingPhoto(encoding: Boolean) {
+        _onboardingDraft.update { it.copy(isEncodingPhoto = encoding) }
+    }
+
+    fun setOnboardingBitmapToCrop(bitmap: Bitmap?) {
+        _onboardingDraft.update { draft ->
+            // Guard: never open cropper overlay if user already navigated off Step 3.
+            if (bitmap != null && draft.currentStep != STEP_PROFILE_PHOTO) {
+                draft.copy(isEncodingPhoto = false, bitmapToCrop = null)
+            } else {
+                draft.copy(bitmapToCrop = bitmap, isEncodingPhoto = false)
             }
         }
     }
 
-    fun finishOnboarding() {
+    /**
+     * Stores a newly chosen/cropped avatar bitmap in memory while preserving any
+     * existing server `profileImageUrl` untouched so a page reload never wipes it (A-4).
+     */
+    fun setOnboardingPhotoBitmap(bitmap: Bitmap) {
+        updateOnboardingDraft { draft ->
+            draft.copy(
+                profileImageBitmap = bitmap,
+                imageRemoved = false,
+                bitmapToCrop = null,
+                isEncodingPhoto = false,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun removeOnboardingPhoto() {
+        cancelProfileImageDecode()
+        updateOnboardingDraft { draft ->
+            draft.copy(
+                profileImageBitmap = null,
+                profileImageUrl = null,
+                imageRemoved = true,
+                bitmapToCrop = null,
+                isEncodingPhoto = false,
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun goToOnboardingStep(step: Int) {
+        val clamped = step.coerceIn(0, ONBOARDING_TOTAL_STEPS - 1)
+        val prev = _onboardingDraft.value.currentStep
+        if (prev == STEP_VERIFY_EMAIL && clamped != STEP_VERIFY_EMAIL) {
+            stopVerificationPolling()
+        }
+        if (prev == STEP_PROFILE_PHOTO && clamped != STEP_PROFILE_PHOTO) {
+            cancelProfileImageDecode()
+        }
+        updateOnboardingDraft {
+            it.copy(
+                currentStep = clamped,
+                errorMessage = null,
+                bitmapToCrop = if (clamped != STEP_PROFILE_PHOTO) null else it.bitmapToCrop,
+                isEncodingPhoto = if (clamped != STEP_PROFILE_PHOTO) false else it.isEncodingPhoto,
+            )
+        }
+    }
+
+    fun nextOnboardingStep() {
+        val next = (_onboardingDraft.value.currentStep + 1).coerceAtMost(ONBOARDING_TOTAL_STEPS - 1)
+        goToOnboardingStep(next)
+    }
+
+    fun previousOnboardingStep() {
+        val prev = (_onboardingDraft.value.currentStep - 1).coerceAtLeast(STEP_ESSENTIALS)
+        goToOnboardingStep(prev)
+    }
+
+    fun stopVerificationPolling() {
+        isVerificationStepForegrounded = false
+        verificationPollJob?.cancel()
+        verificationPollJob = null
+        foregroundCheckJob?.cancel()
+        foregroundCheckJob = null
+        _onboardingDraft.update { it.copy(isCheckingVerification = false) }
+    }
+
+    fun stopAllOnboardingBackgroundTasks() {
+        stopVerificationPolling()
+        resendCooldownJob?.cancel()
+        resendCooldownJob = null
         cancelProfileImageDecode()
         onboardingCompleteJob?.cancel()
         onboardingCompleteJob = null
+        _onboardingDraft.update {
+            it.copy(
+                isCheckingVerification = false,
+                isVerificationEmailPending = false,
+                isEncodingPhoto = false,
+                bitmapToCrop = null,
+            )
+        }
+    }
+
+    private fun startResendCooldownTimer(endMs: Long) {
+        resendCooldownJob?.cancel()
+        val epoch = sessionEpoch
+        val initialRemaining = remainingCooldownSeconds(endMs, nowMsProvider())
+        _onboardingDraft.update {
+            it.copy(
+                resendCooldownEndMs = if (initialRemaining > 0) endMs else 0L,
+                resendCooldownSeconds = initialRemaining,
+            )
+        }
+        if (initialRemaining <= 0) return
+        resendCooldownJob = viewModelScope.launch {
+            while (epoch == sessionEpoch) {
+                delay(1_000L)
+                if (epoch != sessionEpoch) break
+                val rem = remainingCooldownSeconds(endMs, nowMsProvider())
+                _onboardingDraft.update {
+                    it.copy(
+                        resendCooldownSeconds = rem,
+                        resendCooldownEndMs = if (rem > 0) endMs else 0L,
+                    )
+                }
+                if (rem <= 0) break
+            }
+        }
+    }
+
+    private suspend fun forceRefreshVerifiedIdToken(): Boolean {
+        return try {
+            val token = withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
+                FirebaseBridge.getIdToken(true).await<JsAny?>()?.toString()
+            }
+            !token.isNullOrBlank() && token != "null"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private suspend fun handleVerificationSessionRevoked(message: String) {
+        stopAllOnboardingBackgroundTasks()
+        _onboardingDraft.update { it.copy(errorMessage = message) }
+        _sessionRevokedEvents.tryEmit(message)
+        logout()
+    }
+
+    /**
+     * Reloads live Firebase Auth verification state with a bounded 5s timeout.
+     * Whenever `emailVerified == true` is observed, forces `getIdToken(true)` (CP-1)
+     * and refreshes the Firestore profile.
+     */
+    private suspend fun performVerificationReload(
+        userInitiated: Boolean,
+        epoch: Long,
+    ): Boolean {
+        if (!NetworkMonitor.isOnline.value) {
+            if (userInitiated && epoch == sessionEpoch) {
+                _onboardingDraft.update {
+                    it.copy(
+                        errorMessage = "You're offline. Reconnect to check your email verification status.",
+                    )
+                }
+            }
+            return false
+        }
+        val reloaded = try {
+            withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
+                FirebaseBridge.reloadCurrentUser().await<JsAny?>()?.toFirebaseUser()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (epoch != sessionEpoch) return false
+            val mapped = mapFirebaseVerificationError(
+                code = extractFirebaseErrorCode(t),
+                message = extractFirebaseErrorMessage(t),
+                isOnline = NetworkMonitor.isOnline.value,
+                fallback = "Couldn't check verification status. Please try again.",
+            )
+            if (mapped.kind == VerificationErrorKind.SESSION_REVOKED) {
+                handleVerificationSessionRevoked(mapped.userMessage)
+            } else if (userInitiated) {
+                _onboardingDraft.update { it.copy(errorMessage = mapped.userMessage) }
+            }
+            return false
+        }
+
+        if (epoch != sessionEpoch) return false
+        val refreshedEmail = reloaded?.email?.takeIf { it.isNotBlank() }
+        val isVerifiedNow = (reloaded?.emailVerified == true) || (_profileData.value?.isVerified == true)
+
+        if (refreshedEmail != null) {
+            _onboardingDraft.update { it.copy(userEmail = refreshedEmail) }
+        }
+
+        if (isVerifiedNow) {
+            // Mandatory CP-1 JWT force refresh whenever emailVerified === true
+            forceRefreshVerifiedIdToken()
+            if (epoch != sessionEpoch) return false
+            stopVerificationPolling()
+            _onboardingDraft.update {
+                it.copy(
+                    emailVerified = true,
+                    errorMessage = null,
+                    isCheckingVerification = false,
+                )
+            }
+            persistOrClearOnboardingDraft(_onboardingDraft.value)
+            _profileData.update { prof -> prof?.copy(isVerified = true) }
+            val targetEmail = refreshedEmail ?: _onboardingDraft.value.userEmail.ifBlank { _email.value }
+            if (targetEmail.isNotBlank()) {
+                fetchProfile(targetEmail, force = true)
+            }
+            return true
+        }
+
+        if (userInitiated && epoch == sessionEpoch) {
+            _onboardingDraft.update {
+                it.copy(
+                    errorMessage = "Your email isn't verified yet. Click the link we sent to your inbox (check spam/junk), then click \"I've Verified\" again.",
+                )
+            }
+        }
+        return false
+    }
+
+    fun checkVerificationNow(userInitiated: Boolean = true) {
+        val draft = _onboardingDraft.value
+        if (draft.isCheckingVerification || draft.emailVerified) return
+        val epoch = sessionEpoch
+        foregroundCheckJob?.cancel()
+        foregroundCheckJob = viewModelScope.launch {
+            _onboardingDraft.update {
+                it.copy(
+                    isCheckingVerification = true,
+                    errorMessage = if (userInitiated) null else it.errorMessage,
+                )
+            }
+            try {
+                performVerificationReload(userInitiated = userInitiated, epoch = epoch)
+            } finally {
+                if (epoch == sessionEpoch) {
+                    _onboardingDraft.update { it.copy(isCheckingVerification = false) }
+                    if (foregroundCheckJob == currentCoroutineContext()[Job]) {
+                        foregroundCheckJob = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendOnboardingVerificationEmail(auto: Boolean = false) {
+        val draft = _onboardingDraft.value
+        if (draft.isVerificationEmailPending || draft.emailVerified) return
+        val currentRemaining = remainingCooldownSeconds(draft.resendCooldownEndMs, nowMsProvider())
+        if (currentRemaining > 0) {
+            startResendCooldownTimer(draft.resendCooldownEndMs)
+            return
+        }
+        if (!NetworkMonitor.isOnline.value) {
+            if (!auto) {
+                _onboardingDraft.update {
+                    it.copy(
+                        errorMessage = "An internet connection is required to send a verification email.",
+                    )
+                }
+            }
+            return
+        }
+        val epoch = sessionEpoch
+        viewModelScope.launch {
+            _isSendingVerificationEmail.value = true
+            _onboardingDraft.update {
+                it.copy(isVerificationEmailPending = true, errorMessage = null)
+            }
+            try {
+                val result = withTimeoutOrNull(10_000L) {
+                    FirebaseBridge.sendEmailVerification().await<JsAny?>()
+                    true
+                }
+                if (epoch != sessionEpoch) return@launch
+                if (result == true) {
+                    val cooldownEnd = nowMsProvider() + RESEND_COOLDOWN_SECONDS * 1_000L
+                    updateOnboardingDraft {
+                        it.copy(
+                            verificationEmailSent = true,
+                            resendCooldownEndMs = cooldownEnd,
+                            resendCooldownSeconds = RESEND_COOLDOWN_SECONDS,
+                            errorMessage = null,
+                        )
+                    }
+                    startResendCooldownTimer(cooldownEnd)
+                } else {
+                    _onboardingDraft.update {
+                        it.copy(errorMessage = "Verification email request timed out. Please try again.")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (epoch != sessionEpoch) return@launch
+                val mapped = mapFirebaseVerificationError(
+                    code = extractFirebaseErrorCode(t),
+                    message = extractFirebaseErrorMessage(t),
+                    isOnline = NetworkMonitor.isOnline.value,
+                )
+                when (mapped.kind) {
+                    VerificationErrorKind.RATE_LIMITED -> {
+                        val cooldownEnd = nowMsProvider() + RESEND_COOLDOWN_SECONDS * 1_000L
+                        updateOnboardingDraft {
+                            it.copy(
+                                resendCooldownEndMs = cooldownEnd,
+                                resendCooldownSeconds = RESEND_COOLDOWN_SECONDS,
+                                errorMessage = mapped.userMessage,
+                            )
+                        }
+                        startResendCooldownTimer(cooldownEnd)
+                    }
+                    VerificationErrorKind.SESSION_REVOKED -> {
+                        handleVerificationSessionRevoked(mapped.userMessage)
+                    }
+                    else -> {
+                        _onboardingDraft.update { it.copy(errorMessage = mapped.userMessage) }
+                    }
+                }
+            } finally {
+                if (epoch == sessionEpoch) {
+                    _isSendingVerificationEmail.value = false
+                    _onboardingDraft.update { it.copy(isVerificationEmailPending = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Called when Step 1 mounts OR when the browser tab becomes visible/focused on Step 1.
+     * Reloads live Firebase status first, auto-sends once if unverified & not yet sent,
+     * and starts a deduplicated 8-second foreground polling loop.
+     */
+    fun onVerificationStepForegrounded() {
+        isVerificationStepForegrounded = true
+        val liveEmail = resolveLiveAuthEmail()
+        if (!liveEmail.isNullOrBlank()) {
+            _onboardingDraft.update { it.copy(userEmail = liveEmail) }
+        }
+        val initialDraft = _onboardingDraft.value
+        if (initialDraft.emailVerified) return
+        if (initialDraft.resendCooldownEndMs > 0L) {
+            startResendCooldownTimer(initialDraft.resendCooldownEndMs)
+        }
+        val epoch = sessionEpoch
+        foregroundCheckJob?.cancel()
+        foregroundCheckJob = viewModelScope.launch {
+            try {
+                if (NetworkMonitor.isOnline.value) {
+                    val verified = performVerificationReload(userInitiated = false, epoch = epoch)
+                    if (verified || epoch != sessionEpoch) return@launch
+                }
+                val afterCheck = _onboardingDraft.value
+                if (!isVerificationStepForegrounded ||
+                    afterCheck.currentStep != STEP_VERIFY_EMAIL ||
+                    afterCheck.emailVerified
+                ) {
+                    return@launch
+                }
+                val remaining = remainingCooldownSeconds(afterCheck.resendCooldownEndMs, nowMsProvider())
+                if (!afterCheck.verificationEmailSent &&
+                    remaining == 0 &&
+                    !afterCheck.isVerificationEmailPending &&
+                    NetworkMonitor.isOnline.value
+                ) {
+                    sendOnboardingVerificationEmail(auto = true)
+                }
+                if (isVerificationStepForegrounded &&
+                    _onboardingDraft.value.currentStep == STEP_VERIFY_EMAIL &&
+                    !_onboardingDraft.value.emailVerified
+                ) {
+                    startVerificationPollLoop(epoch)
+                }
+            } finally {
+                if (epoch == sessionEpoch && foregroundCheckJob == currentCoroutineContext()[Job]) {
+                    foregroundCheckJob = null
+                }
+            }
+        }
+    }
+
+    fun onVerificationStepBackgrounded() {
+        stopVerificationPolling()
+    }
+
+    private fun startVerificationPollLoop(epoch: Long) {
+        if (verificationPollJob?.isActive == true) return
+        verificationPollJob = viewModelScope.launch {
+            try {
+                while (epoch == sessionEpoch &&
+                    isVerificationStepForegrounded &&
+                    _onboardingDraft.value.currentStep == STEP_VERIFY_EMAIL &&
+                    !_onboardingDraft.value.emailVerified
+                ) {
+                    delay(VERIFICATION_POLL_INTERVAL_MS)
+                    if (epoch != sessionEpoch ||
+                        !isVerificationStepForegrounded ||
+                        _onboardingDraft.value.currentStep != STEP_VERIFY_EMAIL ||
+                        _onboardingDraft.value.emailVerified
+                    ) {
+                        break
+                    }
+                    if (!NetworkMonitor.isOnline.value) continue
+                    val verified = performVerificationReload(userInitiated = false, epoch = epoch)
+                    if (verified) break
+                }
+            } finally {
+                if (epoch == sessionEpoch && verificationPollJob == currentCoroutineContext()[Job]) {
+                    verificationPollJob = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Submits the 4-step Onboarding Wizard with synchronous re-entrancy lock,
+     * submit-time `emailVerified` guard, JWT force refresh, dedicated DTO,
+     * post-save merge, and fresh-install What's New suppression before navigating Home.
+     */
+    fun completeOnboarding(onComplete: (Boolean) -> Unit = {}) {
+        val current = _onboardingDraft.value
+        if (isOnboardingSubmitLocked || current.isSubmitting || current.isEncodingPhoto) {
+            return
+        }
+        isOnboardingSubmitLocked = true
+        _onboardingDraft.update { it.copy(isSubmitting = true, errorMessage = null) }
+        val epoch = sessionEpoch
+
+        viewModelScope.launch {
+            try {
+                val activeEmail = resolveLiveAuthEmail()
+                    ?: current.userEmail.takeIf { it.isNotBlank() }
+                    ?: _email.value.takeIf { it.isNotBlank() }
+                if (activeEmail.isNullOrBlank()) {
+                    handleVerificationSessionRevoked("Your session has expired. Please sign in again.")
+                    onComplete(false)
+                    return@launch
+                }
+
+                val trimmedName = _onboardingDraft.value.name.trim()
+                val normalizedPhone = normalizeNanpPhoneDigits(_onboardingDraft.value.phone)
+                if (trimmedName.isEmpty() || normalizedPhone.length != 10) {
+                    _onboardingDraft.update {
+                        it.copy(
+                            currentStep = STEP_ESSENTIALS,
+                            errorMessage = "Please enter your full name and a valid 10-digit phone number.",
+                        )
+                    }
+                    onComplete(false)
+                    return@launch
+                }
+
+                if (!NetworkMonitor.isOnline.value) {
+                    _onboardingDraft.update {
+                        it.copy(
+                            errorMessage = "An internet connection is required to finish setting up your profile.",
+                        )
+                    }
+                    onComplete(false)
+                    return@launch
+                }
+
+                // Mandatory submit-time reload + email verification guard (A-2 & CP-1)
+                val reloadedUser = try {
+                    withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
+                        FirebaseBridge.reloadCurrentUser().await<JsAny?>()?.toFirebaseUser()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    if (epoch != sessionEpoch) {
+                        onComplete(false)
+                        return@launch
+                    }
+                    val mapped = mapFirebaseVerificationError(
+                        code = extractFirebaseErrorCode(t),
+                        message = extractFirebaseErrorMessage(t),
+                        isOnline = NetworkMonitor.isOnline.value,
+                        fallback = "Couldn't verify your session. Please try again.",
+                    )
+                    if (mapped.kind == VerificationErrorKind.SESSION_REVOKED) {
+                        handleVerificationSessionRevoked(mapped.userMessage)
+                        onComplete(false)
+                        return@launch
+                    }
+                    null
+                }
+                if (epoch != sessionEpoch) {
+                    onComplete(false)
+                    return@launch
+                }
+
+                val existingProfile = _profileData.value
+                val liveVerified = reloadedUser?.emailVerified == true
+                val verifiedNow = liveVerified || (existingProfile?.isVerified == true)
+                if (!verifiedNow) {
+                    _onboardingDraft.update {
+                        it.copy(
+                            currentStep = STEP_VERIFY_EMAIL,
+                            emailVerified = false,
+                            errorMessage = "Please verify your email address before completing your profile.",
+                        )
+                    }
+                    persistOrClearOnboardingDraft(_onboardingDraft.value, explicitEmail = activeEmail)
+                    onComplete(false)
+                    return@launch
+                }
+
+                if (liveVerified) {
+                    forceRefreshVerifiedIdToken()
+                    if (epoch != sessionEpoch) {
+                        onComplete(false)
+                        return@launch
+                    }
+                }
+
+                val latestDraft = _onboardingDraft.value
+                val encodedBase64 = latestDraft.profileImageBitmap?.let { bmp ->
+                    try {
+                        encodeBitmapToJpegBase64(bmp, maxDim = 512, quality = 80)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                if (latestDraft.profileImageBitmap != null && encodedBase64 == null) {
+                    _onboardingDraft.update {
+                        it.copy(errorMessage = "Couldn't process that photo. Please try a different image.")
+                    }
+                    onComplete(false)
+                    return@launch
+                }
+
+                val resolvedImageUrl = when {
+                    latestDraft.imageRemoved -> null
+                    encodedBase64 != null -> ""
+                    else -> latestDraft.profileImageUrl
+                }
+                val parsedInterests = parseCommaSeparatedTags(latestDraft.interestsText)
+                val parsedWines = parseCommaSeparatedTags(latestDraft.favoriteWinesText)
+                val canonicalEmail = reloadedUser?.email?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: activeEmail
+
+                val request = UpdateUserProfileRequest(
+                    name = trimmedName,
+                    email = canonicalEmail,
+                    phone = normalizedPhone,
+                    aboutMe = existingProfile?.aboutMe,
+                    birthDate = existingProfile?.birthDate,
+                    profession = latestDraft.profession.trim().ifBlank { null },
+                    company = latestDraft.company.trim().ifBlank { null },
+                    interests = parsedInterests,
+                    favoriteWines = parsedWines,
+                    profileImageBitmap = encodedBase64,
+                    profileImageUrl = resolvedImageUrl,
+                    removeProfileImage = if (latestDraft.imageRemoved) true else null,
+                    isOnboardingComplete = true,
+                    eventRsvps = existingProfile?.eventRsvps,
+                    notificationPreferences = existingProfile?.notificationPreferences,
+                )
+
+                beginSave()
+                val result = try {
+                    repository.saveProfileToServer(request)
+                } finally {
+                    endSave(epoch)
+                }
+                if (epoch != sessionEpoch) {
+                    onComplete(false)
+                    return@launch
+                }
+
+                when (result) {
+                    is ApiResult.Success -> {
+                        val merged = mergeProfileSaveResponse(
+                            existing = existingProfile,
+                            sent = request,
+                            server = result.data,
+                            liveVerified = verifiedNow,
+                        )
+                        _profileData.value = merged
+                        _profileFetchFailed.value = false
+                        _didResolveProfile.value = true
+                        LocalCacheStore.saveUserProfile(canonicalEmail, merged)
+
+                        stopAllOnboardingBackgroundTasks()
+                        clearOnboardingDraftStorage(canonicalEmail)
+                        clearProfileEditDraftStorage(canonicalEmail)
+                        activeProfileEditEmailKey = null
+                        _profileEditDraft.value = ProfileEditDraftState()
+
+                        // Fresh-install What's New suppression BEFORE navigating Home (zero race)
+                        suppressWhatsNewForFreshOnboarding(resolveActiveUid())
+
+                        _completedOnboardingInThisSession.value = true
+                        _armedPasskeyPromptAfterLogin.value = false
+                        _showPasskeyPromotion.value = false
+                        _isOnboardingInProgress.value = false
+                        _onboardingDraft.value = OnboardingDraftState()
+
+                        // Refresh in background for any server-computed fields (member status, etc.)
+                        fetchProfile(canonicalEmail, force = true)
+                        _onboardingRedirectHome.tryEmit(Unit)
+                        onComplete(true)
+                    }
+                    is ApiResult.Error -> {
+                        _onboardingDraft.update {
+                            it.copy(errorMessage = result.message)
+                        }
+                        onComplete(false)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (epoch == sessionEpoch) {
+                    _onboardingDraft.update {
+                        it.copy(
+                            errorMessage = "We couldn't save your profile. Please check your connection and try again.",
+                        )
+                    }
+                }
+                onComplete(false)
+            } finally {
+                if (epoch == sessionEpoch) {
+                    isOnboardingSubmitLocked = false
+                    _onboardingDraft.update { it.copy(isSubmitting = false) }
+                }
+            }
+        }
+    }
+
+    private fun suppressWhatsNewForFreshOnboarding(uid: String?) {
+        val key = whatsNewSeenKey(uid)
+        val candidate = SemVer.maxCanonical(
+            BuildConfig.VERSION,
+            repository.whatsNew.value?.version,
+        ) ?: BuildConfig.VERSION
+        try {
+            val existing = localStorage.getItem(key)
+            val best = SemVer.maxCanonical(existing, candidate) ?: candidate
+            localStorage.setItem(key, best)
+        } catch (_: Throwable) {
+            // Non-critical storage write
+        }
+    }
+
+    fun finishOnboarding() {
+        stopAllOnboardingBackgroundTasks()
         clearOnboardingDraftStorage()
         clearProfileEditDraftStorage()
         activeProfileEditEmailKey = null
@@ -662,10 +1529,18 @@ class AuthPageViewModel(
             return
         }
         activeProfileEditEmailKey = resolveProfileEditEmailKey(effectiveEmail)
+        val rawPhone = profile?.phone
+        val initialDisplayPhone = if (isNonUsPhoneNumber(rawPhone)) {
+            rawPhone.orEmpty()
+        } else {
+            normalizeNanpPhoneDigits(rawPhone)
+        }
         val freshDraft = ProfileEditDraftState(
             isEditing = true,
             name = profile?.name ?: "",
-            phone = profile?.phone?.replace(AUTH_VM_NON_DIGIT_REGEX, "")?.take(10) ?: "",
+            phone = initialDisplayPhone,
+            initialPhoneRaw = rawPhone,
+            phoneEdited = false,
             aboutMe = profile?.aboutMe ?: "",
             profileImageBitmap = profile?.profileImageBitmap,
             profileImageUrl = profile?.profileImageUrl,
@@ -757,18 +1632,39 @@ class AuthPageViewModel(
     val showPasskeyPromotion: StateFlow<Boolean> =
         _showPasskeyPromotion.asStateFlow()
 
+    fun consumeJustLoggedIn() {
+        _justLoggedIn.value = false
+    }
+
     /**
      * Hides the passkey promotion dialog after successful passkey setup
      * without permanently persisting dismissal in localStorage.
      */
     fun closePasskeyPromotion() {
         _showPasskeyPromotion.value = false
+        _armedPasskeyPromptAfterLogin.value = false
     }
 
+    /**
+     * Dismisses Passkey Prompt with a 30-day UID-scoped cooldown ("Not Now").
+     */
     fun dismissPasskeyPromotion() {
         _showPasskeyPromotion.value = false
-        markPasskeyPromoDismissed(_email.value) // Scoped per user
+        _armedPasskeyPromptAfterLogin.value = false
+        markPasskeyPromoNotNow(resolveActiveUid(), _email.value)
     }
+
+    /**
+     * Permanently opts out of Passkey Prompt for this UID ("Don't ask again").
+     */
+    fun dismissPasskeyPromotionPermanently() {
+        _showPasskeyPromotion.value = false
+        _armedPasskeyPromptAfterLogin.value = false
+        markPasskeyPromoDontAskAgain(resolveActiveUid(), _email.value)
+    }
+
+    fun isPasskeyPromptSuppressedByUser(): Boolean =
+        hasPasskeyPromoSuppressed(resolveActiveUid(), _email.value)
 
 
     init {
@@ -895,6 +1791,7 @@ class AuthPageViewModel(
                                 clearSessionState()
                             }
                             wasAuthenticated = true
+                            _currentUid.value = firebaseUser.uid.takeIf { it.isNotBlank() }
                             setEmail(userEmail)
                             if (_profileData.value == null &&
                                 !inFlightProfileEmail.equals(userEmail, ignoreCase = true)
@@ -960,7 +1857,7 @@ class AuthPageViewModel(
                     if (cached != null && _profileData.value == null) {
                         _profileData.value = cached.data
                         hydrateProfileEditDraftIfPresent(userEmail, cached.data)
-                        if (!cached.data.isOnboardingComplete) {
+                        if (!cached.data.isEffectivelyOnboardingComplete) {
                             hydrateOnboardingDraftIfPresent(userEmail, cached.data)
                         }
                     }
@@ -970,8 +1867,9 @@ class AuthPageViewModel(
                         val currentProfile = _profileData.value
                         _profileFetchFailed.value = (currentProfile == null)
                         if (currentProfile != null) {
+                            _didResolveProfile.value = true
                             hydrateProfileEditDraftIfPresent(userEmail, currentProfile)
-                            if (!currentProfile.isOnboardingComplete) {
+                            if (!currentProfile.isEffectivelyOnboardingComplete) {
                                 hydrateOnboardingDraftIfPresent(userEmail, currentProfile)
                             }
                         }
@@ -981,22 +1879,32 @@ class AuthPageViewModel(
                 when (val result = repository.fetchProfileResult(userEmail)) {
                     is ProfileFetchResult.Found -> {
                         if (epoch != sessionEpoch || fetchSeq != profileFetchSeq) return@launch
-                        _profileData.value = result.profile
+                        val prev = _profileData.value
+                        val mergedProfile = result.profile.copy(
+                            isOnboardingComplete = result.profile.isOnboardingComplete
+                                ?: prev?.isOnboardingComplete,
+                            isVerified = (result.profile.isVerified == true) ||
+                                (prev?.isVerified == true) ||
+                                resolveLiveAuthEmailVerified(),
+                        )
+                        _profileData.value = mergedProfile
                         _profileFetchFailed.value = false
-                        LocalCacheStore.saveUserProfile(userEmail, result.profile)
-                        hydrateProfileEditDraftIfPresent(userEmail, result.profile)
-                        if (result.profile.isOnboardingComplete) {
+                        _didResolveProfile.value = true
+                        LocalCacheStore.saveUserProfile(userEmail, mergedProfile)
+                        hydrateProfileEditDraftIfPresent(userEmail, mergedProfile)
+                        if (mergedProfile.isEffectivelyOnboardingComplete) {
                             if (!_isOnboardingInProgress.value) {
                                 clearOnboardingDraftStorage(userEmail)
                             }
                         } else {
-                            hydrateOnboardingDraftIfPresent(userEmail, result.profile)
+                            hydrateOnboardingDraftIfPresent(userEmail, mergedProfile)
                         }
                     }
                     is ProfileFetchResult.NotFound -> {
                         if (epoch != sessionEpoch || fetchSeq != profileFetchSeq) return@launch
                         _profileData.value = null
                         _profileFetchFailed.value = false
+                        _didResolveProfile.value = true
                         hydrateProfileEditDraftIfPresent(userEmail, null)
                         hydrateOnboardingDraftIfPresent(userEmail, null)
                     }
@@ -1004,9 +1912,12 @@ class AuthPageViewModel(
                         if (epoch != sessionEpoch || fetchSeq != profileFetchSeq) return@launch
                         val currentProfile = _profileData.value
                         _profileFetchFailed.value = (currentProfile == null)
+                        // A-1/I-1: Never set didResolveProfile = true on initial online fetch failure
+                        // when currentProfile == null!
                         if (currentProfile != null) {
+                            _didResolveProfile.value = true
                             hydrateProfileEditDraftIfPresent(userEmail, currentProfile)
-                            if (!currentProfile.isOnboardingComplete) {
+                            if (!currentProfile.isEffectivelyOnboardingComplete) {
                                 hydrateOnboardingDraftIfPresent(userEmail, currentProfile)
                             }
                         }
@@ -1027,6 +1938,121 @@ class AuthPageViewModel(
         }
     }
 
+    private fun buildUpdateRequestFromProfile(
+        profile: UserProfileData,
+        existing: UserProfileData? = _profileData.value,
+        overrideOnboardingComplete: Boolean? = null,
+    ): UpdateUserProfileRequest {
+        val encodedBase64 = profile.profileImageBitmap?.let { bmp ->
+            runCatching { encodeBitmapToJpegBase64(bmp, maxDim = 512, quality = 80) }.getOrNull()
+        }
+        val imageRemoved = profile.removeProfileImage == true
+        val resolvedImageUrl = when {
+            imageRemoved -> null
+            encodedBase64 != null -> ""
+            else -> profile.profileImageUrl
+        }
+        val canonicalEmail = resolveLiveAuthEmail()
+            ?: profile.email?.takeIf { it.isNotBlank() }
+            ?: existing?.email?.takeIf { it.isNotBlank() }
+            ?: _email.value
+        val computedOnboarding = overrideOnboardingComplete ?: computeOnboardingComplete(
+            existingComplete = existing?.isOnboardingComplete ?: profile.isOnboardingComplete,
+            name = profile.name,
+            phone = profile.phone,
+            isVerified = (profile.isVerified == true) ||
+                (existing?.isVerified == true) ||
+                resolveLiveAuthEmailVerified(),
+        )
+        return UpdateUserProfileRequest(
+            name = profile.name?.trim()?.ifBlank { null },
+            email = canonicalEmail,
+            phone = profile.phone?.trim()?.ifBlank { null },
+            aboutMe = profile.aboutMe,
+            birthDate = profile.birthDate,
+            profession = profile.profession?.trim()?.ifBlank { null },
+            company = profile.company?.trim()?.ifBlank { null },
+            interests = profile.interests,
+            favoriteWines = profile.favoriteWines,
+            profileImageBitmap = encodedBase64,
+            profileImageUrl = resolvedImageUrl,
+            removeProfileImage = if (imageRemoved) true else null,
+            isOnboardingComplete = computedOnboarding,
+            eventRsvps = profile.eventRsvps ?: existing?.eventRsvps,
+            notificationPreferences = profile.notificationPreferences
+                ?: existing?.notificationPreferences,
+        )
+    }
+
+    private fun mergeProfileSaveResponse(
+        existing: UserProfileData?,
+        sent: UpdateUserProfileRequest,
+        server: UserProfileData?,
+        liveVerified: Boolean,
+    ): UserProfileData {
+        val imageRemoved = sent.removeProfileImage == true
+        val mergedAvatarUrl = when {
+            imageRemoved -> null
+            !server?.profileImageUrl.isNullOrBlank() -> server.profileImageUrl
+            !sent.profileImageUrl.isNullOrBlank() -> sent.profileImageUrl
+            else -> existing?.profileImageUrl
+        }
+        val mergedVerified = (server?.isVerified == true) ||
+            (existing?.isVerified == true) ||
+            liveVerified
+        val mergedComplete = server?.isOnboardingComplete
+            ?: server?.profileComplete
+            ?: sent.isOnboardingComplete
+            ?: existing?.isOnboardingComplete
+        return UserProfileData(
+            name = server?.name ?: sent.name,
+            email = server?.email ?: sent.email ?: existing?.email,
+            phone = server?.phone ?: sent.phone,
+            aboutMe = if (sent.aboutMe == null && server?.aboutMe == null) null
+                else server?.aboutMe ?: sent.aboutMe,
+            profileImageBitmap = null,
+            profileImageUrl = mergedAvatarUrl,
+            removeProfileImage = null,
+            birthDate = if (sent.birthDate == null && server?.birthDate == null) null
+                else server?.birthDate ?: sent.birthDate,
+            isVerified = mergedVerified,
+            isMember = server?.isMember ?: existing?.isMember ?: false,
+            hasPassword = server?.hasPassword ?: existing?.hasPassword ?: false,
+            hasPasskey = server?.hasPasskey ?: existing?.hasPasskey ?: false,
+            passkeyCount = if ((server?.passkeyCount ?: 0) > 0) {
+                server?.passkeyCount ?: 0
+            } else {
+                existing?.passkeyCount ?: 0
+            },
+            passkeys = if (!server?.passkeys.isNullOrEmpty()) {
+                server.passkeys
+            } else {
+                existing?.passkeys.orEmpty()
+            },
+            eventRsvps = server?.eventRsvps?.takeIf { it.isNotEmpty() }
+                ?: sent.eventRsvps
+                ?: existing?.eventRsvps
+                ?: emptyMap(),
+            blockedEmails = server?.blockedEmails?.takeIf { it.isNotEmpty() }
+                ?: existing?.blockedEmails
+                ?: emptyList(),
+            profession = if (sent.profession == null && server?.profession == null) null
+                else server?.profession ?: sent.profession,
+            company = if (sent.company == null && server?.company == null) null
+                else server?.company ?: sent.company,
+            interests = if (sent.interests == null && server?.interests == null) null
+                else server?.interests ?: sent.interests,
+            favoriteWines = if (sent.favoriteWines == null && server?.favoriteWines == null) null
+                else server?.favoriteWines ?: sent.favoriteWines,
+            profileComplete = mergedComplete,
+            isOnboardingComplete = mergedComplete,
+            notificationPreferences = server?.notificationPreferences
+                ?: sent.notificationPreferences
+                ?: existing?.notificationPreferences
+                ?: NotificationPreferences(),
+        )
+    }
+
     fun saveProfile(
         userProfileData: UserProfileData,
         skipOptimisticUpdate: Boolean = false,
@@ -1040,30 +2066,42 @@ class AuthPageViewModel(
             val previousProfile = _profileData.value
             val imageChanged = userProfileData.profileImageBitmap != null ||
                 userProfileData.removeProfileImage == true
+            val liveVerified = (userProfileData.isVerified == true) ||
+                (previousProfile?.isVerified == true) ||
+                resolveLiveAuthEmailVerified()
+            val computedOnboarding = computeOnboardingComplete(
+                existingComplete = previousProfile?.isOnboardingComplete
+                    ?: userProfileData.isOnboardingComplete,
+                name = userProfileData.name,
+                phone = userProfileData.phone,
+                isVerified = liveVerified,
+            )
+            val request = buildUpdateRequestFromProfile(
+                profile = userProfileData,
+                existing = previousProfile,
+                overrideOnboardingComplete = computedOnboarding,
+            )
             val shouldOptimisticallyUpdate = !imageChanged && !skipOptimisticUpdate
-            val optimisticLocal = userProfileData.copy(
-                profileImageBitmap = null,
-                removeProfileImage = null,
-                profileImageUrl = when {
-                    userProfileData.removeProfileImage == true -> null
-                    userProfileData.profileImageBitmap != null ->
-                        previousProfile?.profileImageUrl ?: userProfileData.profileImageUrl
-                    else -> userProfileData.profileImageUrl
-                },
+            val optimisticLocal = mergeProfileSaveResponse(
+                existing = previousProfile,
+                sent = request,
+                server = null,
+                liveVerified = liveVerified,
             )
             if (shouldOptimisticallyUpdate) {
                 _profileData.value = optimisticLocal
             }
             beginSave()
             try {
-                val success = repository.saveProfileToServer(userProfileData)
+                val result = repository.saveProfileToServer(request)
+                val success = result is ApiResult.Success
                 if (epoch != sessionEpoch) {
                     onResult(false)
                     return@launch
                 }
-                if (success) {
+                if (result is ApiResult.Success) {
                     invalidateInFlightProfileFetch()
-                    val targetEmail = userProfileData.email
+                    val targetEmail = request.email
                         ?.takeIf { it.isNotBlank() }
                         ?: _email.value
                     clearProfileEditDraftStorage(targetEmail)
@@ -1072,7 +2110,16 @@ class AuthPageViewModel(
                         activeProfileEditEmailKey = null
                         _profileEditDraft.value = ProfileEditDraftState()
                     }
-                    if (imageChanged && targetEmail.isNotBlank()) {
+                    val merged = mergeProfileSaveResponse(
+                        existing = previousProfile,
+                        sent = request,
+                        server = result.data,
+                        liveVerified = liveVerified,
+                    )
+                    if (imageChanged && targetEmail.isNotBlank() &&
+                        result.data?.profileImageUrl.isNullOrBlank() &&
+                        request.removeProfileImage != true
+                    ) {
                         // Avoid flashing null avatar before refreshed URL arrives (AUTH-05).
                         val refreshed = try {
                             repository.fetchProfileResult(targetEmail)
@@ -1090,22 +2137,33 @@ class AuthPageViewModel(
                                 val cleanRefreshed = refreshed.profile.copy(
                                     profileImageBitmap = null,
                                     removeProfileImage = null,
+                                    isOnboardingComplete = refreshed.profile.isOnboardingComplete
+                                        ?: merged.isOnboardingComplete,
                                 )
                                 _profileData.value = cleanRefreshed
                                 _profileFetchFailed.value = false
+                                _didResolveProfile.value = true
                                 LocalCacheStore.saveUserProfile(targetEmail, cleanRefreshed)
                             }
                             else -> {
-                                _profileData.value = optimisticLocal
+                                _profileData.value = merged
                                 _profileFetchFailed.value = false
-                                LocalCacheStore.saveUserProfile(targetEmail, optimisticLocal)
+                                _didResolveProfile.value = true
+                                LocalCacheStore.saveUserProfile(targetEmail, merged)
                             }
                         }
                     } else {
-                        _profileData.value = optimisticLocal
+                        _profileData.value = merged
                         _profileFetchFailed.value = false
+                        _didResolveProfile.value = true
                         if (targetEmail.isNotBlank()) {
-                            LocalCacheStore.saveUserProfile(targetEmail, optimisticLocal)
+                            LocalCacheStore.saveUserProfile(targetEmail, merged)
+                        }
+                        if (targetEmail.isNotBlank() &&
+                            merged.isEffectivelyOnboardingComplete &&
+                            previousProfile?.isEffectivelyOnboardingComplete != true
+                        ) {
+                            fetchProfile(targetEmail, force = true)
                         }
                     }
                 } else if (shouldOptimisticallyUpdate && saveSeq == profileSaveSeq) {
@@ -1133,16 +2191,17 @@ class AuthPageViewModel(
     }
 
     suspend fun signInWithCustomToken(token: String, email: String) {
-        if (email.isBlank()) return
+        val normalizedEmail = normalizeAuthEmail(email)
+        if (normalizedEmail.isBlank()) return
         // Clear any prior user's profile/blocked/IndexedDB caches before signing in,
         // while preserving the typed email so a failure doesn't erase the user's input (AUTH-11),
         // and without self-cancelling the calling authJob coroutine.
-        clearSessionState(preserveEmail = email, cancelAuthJob = false)
+        clearSessionState(preserveEmail = normalizedEmail, cancelAuthJob = false)
         isSigningIn = true
         _uiState.value = LoginUIState.Loading
         val epoch = sessionEpoch
         val fetchSeq = ++profileFetchSeq
-        inFlightProfileEmail = email
+        inFlightProfileEmail = normalizedEmail
         _isFetchingProfile.value = true
         try {
             // Recover gracefully if initial boot happened offline before Firebase Auth loaded
@@ -1153,12 +2212,15 @@ class AuthPageViewModel(
             }
             if (epoch != sessionEpoch) return
 
-            FirebaseBridge.signInWithCustomToken(token).await<JsAny?>()
+            val signedInUser = FirebaseBridge.signInWithCustomToken(token)
+                .await<JsAny?>()?.toFirebaseUser()
             if (epoch != sessionEpoch) return
             wasAuthenticated = true
+            _currentUid.value = signedInUser?.uid?.takeIf { it.isNotBlank() }
+                ?: resolveActiveUid()
 
             val profileResult = try {
-                repository.fetchProfileResult(email)
+                repository.fetchProfileResult(normalizedEmail)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -1167,26 +2229,36 @@ class AuthPageViewModel(
             when (profileResult) {
                 is ProfileFetchResult.Found -> {
                     if (epoch != sessionEpoch) return
-                    _profileData.value = profileResult.profile
+                    val merged = profileResult.profile.copy(
+                        isVerified = (profileResult.profile.isVerified == true) ||
+                            (signedInUser?.emailVerified == true),
+                    )
+                    _profileData.value = merged
                     _profileFetchFailed.value = false
-                    LocalCacheStore.saveUserProfile(email, profileResult.profile)
+                    _didResolveProfile.value = true
+                    LocalCacheStore.saveUserProfile(normalizedEmail, merged)
                 }
                 is ProfileFetchResult.NotFound -> {
                     if (epoch != sessionEpoch) return
                     _profileData.value = null
                     _profileFetchFailed.value = false
+                    _didResolveProfile.value = true
                 }
                 is ProfileFetchResult.NetworkError -> {
                     if (epoch != sessionEpoch) return
-                    val cached = LocalCacheStore.loadUserProfile(email)
+                    val cached = LocalCacheStore.loadUserProfile(normalizedEmail)
                     if (epoch != sessionEpoch) return
-                    if (cached != null) _profileData.value = cached.data
+                    if (cached != null) {
+                        _profileData.value = cached.data
+                        _didResolveProfile.value = true
+                    }
                     _profileFetchFailed.value = (_profileData.value == null)
                 }
             }
             if (epoch != sessionEpoch) return
-            setEmail(email)
-            registerFcmTokenIfPermitted(email)
+            setEmail(normalizedEmail)
+            _justLoggedIn.value = true
+            registerFcmTokenIfPermitted(normalizedEmail)
             _uiState.value = LoginUIState.Authenticated
         } catch (e: CancellationException) {
             throw e
@@ -1201,7 +2273,7 @@ class AuthPageViewModel(
                 isSigningIn = false
             }
             if (fetchSeq == profileFetchSeq) {
-                if (inFlightProfileEmail.equals(email, ignoreCase = true)) {
+                if (inFlightProfileEmail.equals(normalizedEmail, ignoreCase = true)) {
                     inFlightProfileEmail = null
                 }
                 _isFetchingProfile.value = false
@@ -1210,8 +2282,9 @@ class AuthPageViewModel(
     }
 
     fun registerPasskeyV2(email: String) {
-        if (email.isBlank()) {
-            _uiState.value = LoginUIState.Error("Email is required")
+        val normalizedEmail = normalizeAuthEmail(email)
+        if (!isValidEmailFormat(normalizedEmail)) {
+            _uiState.value = LoginUIState.Error("Enter a valid email address")
             return
         }
         if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
@@ -1219,7 +2292,7 @@ class AuthPageViewModel(
         authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
             try {
-                when (val result = repository.generatePasskeyRegistrationOptions(email)) {
+                when (val result = repository.generatePasskeyRegistrationOptions(normalizedEmail)) {
                     is ApiResult.Error -> {
                         if (epoch == sessionEpoch) {
                             _uiState.value = LoginUIState.Error(result.message)
@@ -1258,10 +2331,10 @@ class AuthPageViewModel(
 
                         val verificationResponse: ApiResult<FirebaseAuthResponse> =
                             repository.verifyPasskeyRegistrationWithToken(
-                                registrationResponse, email)
+                                registrationResponse, normalizedEmail)
                         if (epoch != sessionEpoch) return@launch
                         if (verificationResponse is ApiResult.Success) {
-                            signInWithCustomToken(verificationResponse.data.token, email)
+                            signInWithCustomToken(verificationResponse.data.token, normalizedEmail)
                         } else {
                             val msg = (verificationResponse as? ApiResult.Error)?.message
                                 ?: "Passkey registration failed"
@@ -1282,8 +2355,9 @@ class AuthPageViewModel(
     }
 
     fun authenticateWithPasskeyV2(email: String) {
-        if (email.isBlank()) {
-            _uiState.value = LoginUIState.Error("Email is required")
+        val normalizedEmail = normalizeAuthEmail(email)
+        if (!isValidEmailFormat(normalizedEmail)) {
+            _uiState.value = LoginUIState.Error("Enter a valid email address")
             return
         }
         if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
@@ -1291,7 +2365,7 @@ class AuthPageViewModel(
         authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
             try {
-                when (val result = repository.generatePasskeyAuthenticationOptions(email)) {
+                when (val result = repository.generatePasskeyAuthenticationOptions(normalizedEmail)) {
                     is ApiResult.Error -> {
                         if (epoch == sessionEpoch) {
                             _uiState.value = LoginUIState.Error(result.message)
@@ -1326,10 +2400,10 @@ class AuthPageViewModel(
 
                         val verificationResponse: ApiResult<FirebaseAuthResponse> =
                             repository.verifyPasskeyAuthenticationWithToken(
-                                authenticationResponse, email)
+                                authenticationResponse, normalizedEmail)
                         if (epoch != sessionEpoch) return@launch
                         if (verificationResponse is ApiResult.Success) {
-                            signInWithCustomToken(verificationResponse.data.token, email)
+                            signInWithCustomToken(verificationResponse.data.token, normalizedEmail)
                         } else {
                             val msg = (verificationResponse as? ApiResult.Error)?.message
                                 ?: "Passkey authentication failed"
@@ -1350,17 +2424,24 @@ class AuthPageViewModel(
     }
 
     fun registerWithEmailPassword(email: String, password: String) {
-        if (email.isBlank() || password.isBlank()) return
+        val normalizedEmail = normalizeAuthEmail(email)
+        if (!isValidEmailFormat(normalizedEmail)) {
+            _uiState.value = LoginUIState.Error("Enter a valid email address")
+            return
+        }
+        if (password.isBlank()) return
         if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
         val epoch = sessionEpoch
         authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
             try {
-                val result = repository.registerWithEmailPassword(EmailPasswordRequest(email, password))
+                val result = repository.registerWithEmailPassword(
+                    EmailPasswordRequest(normalizedEmail, password)
+                )
                 if (epoch != sessionEpoch) return@launch
                 when (result) {
                     is ApiResult.Success -> {
-                        signInWithCustomToken(result.data.token, email)
+                        signInWithCustomToken(result.data.token, normalizedEmail)
                     }
                     is ApiResult.Error -> {
                         _uiState.value = LoginUIState.Error(result.message)
@@ -1370,33 +2451,41 @@ class AuthPageViewModel(
                 throw e
             } catch (t: Throwable) {
                 if (epoch == sessionEpoch) {
-                    _uiState.value = LoginUIState.Error(t.safeErrorMessage("Registration failed"))
+                    _uiState.value = LoginUIState.Error(t.safeErrorMessage("Registration failed. Please try again."))
                 }
             }
         }
     }
 
     fun signInWithEmailPassword(email: String, password: String) {
-        if (email.isBlank() || password.isBlank()) return
+        val normalizedEmail = normalizeAuthEmail(email)
+        if (!isValidEmailFormat(normalizedEmail)) {
+            _uiState.value = LoginUIState.Error("Enter a valid email address")
+            return
+        }
+        if (password.isBlank()) return
         if (_uiState.value is LoginUIState.Loading || authJob?.isActive == true) return
         val epoch = sessionEpoch
         authJob = viewModelScope.launch {
             _uiState.value = LoginUIState.Loading
             try {
-                val result = repository.signInWithEmailPassword(EmailPasswordRequest(email, password))
+                val result = repository.signInWithEmailPassword(
+                    EmailPasswordRequest(normalizedEmail, password)
+                )
                 if (epoch != sessionEpoch) return@launch
                 when (result) {
                     is ApiResult.Success -> {
-                        signInWithCustomToken(result.data.token, email)
-                        // M3: guard — only promote when sign-in fully succeeded
-                        // M1: skip when user has already dismissed the dialog
+                        signInWithCustomToken(result.data.token, normalizedEmail)
+                        // Arm Passkey Upgrade Prompt ONLY on returning password sign-in;
+                        // AppNavigation evaluates strict startup interstitial priority & settle gate.
                         if (_uiState.value is LoginUIState.Authenticated) {
                             val profile = _profileData.value
-                            if (!hasPasskeyPromoDismissed(email) &&
+                            val uid = resolveActiveUid()
+                            if (!hasPasskeyPromoSuppressed(uid, normalizedEmail) &&
                                 profile != null &&
-                                profile.passkeyCount == 0 &&
-                                !profile.hasPasskey
+                                profile.nonRestorePasskeyCount == 0
                             ) {
+                                _armedPasskeyPromptAfterLogin.value = true
                                 _showPasskeyPromotion.value = true
                             }
                         }
@@ -1409,7 +2498,7 @@ class AuthPageViewModel(
                 throw e
             } catch (t: Throwable) {
                 if (epoch == sessionEpoch) {
-                    _uiState.value = LoginUIState.Error(t.safeErrorMessage("Sign in failed"))
+                    _uiState.value = LoginUIState.Error(t.safeErrorMessage("Sign in failed. Please try again."))
                 }
             }
         }
@@ -1488,9 +2577,9 @@ class AuthPageViewModel(
     }
 
     fun sendPasswordResetEmail(email: String, onResult: (Boolean) -> Unit = {}) {
-        val trimmed = email.trim()
-        if (trimmed.isBlank()) {
-            _passwordResetError.value = "Please enter your email address."
+        val normalized = normalizeAuthEmail(email)
+        if (!isValidEmailFormat(normalized)) {
+            _passwordResetError.value = "Enter a valid email address"
             onResult(false)
             return
         }
@@ -1501,7 +2590,7 @@ class AuthPageViewModel(
             _passwordResetError.value = null
             _passwordResetSent.value = false
             try {
-                val success = repository.sendPasswordResetEmail(trimmed)
+                val success = repository.sendPasswordResetEmail(normalized)
                 if (epoch != sessionEpoch) {
                     onResult(false)
                     return@launch
@@ -1592,6 +2681,7 @@ class AuthPageViewModel(
     suspend fun logout() {
         if (isLoggingOut) return
         isLoggingOut = true
+        _isLoggingOutState.value = true
         try {
             // Snapshot email/FCM token and clear local UI/session state immediately so
             // slow or offline FCM unregistration never leaves the user looking logged in (AUTH-20).
@@ -1627,6 +2717,7 @@ class AuthPageViewModel(
             }
         } finally {
             isLoggingOut = false
+            _isLoggingOutState.value = false
         }
     }
 
@@ -1750,7 +2841,9 @@ class AuthPageViewModel(
         viewModelScope.launch {
             beginSave()
             try {
-                val success = repository.saveProfileToServer(updatedProfile)
+                val success = repository.saveProfileToServer(
+                    buildUpdateRequestFromProfile(updatedProfile, existing = oldProfile)
+                ) is ApiResult.Success
                 if (epoch != sessionEpoch) {
                     onResult(false)
                     return@launch
@@ -1823,7 +2916,9 @@ class AuthPageViewModel(
         viewModelScope.launch {
             beginSave()
             try {
-                val success = repository.saveProfileToServer(updatedProfile)
+                val success = repository.saveProfileToServer(
+                    buildUpdateRequestFromProfile(updatedProfile, existing = oldProfile)
+                ) is ApiResult.Success
                 if (epoch != sessionEpoch) {
                     onResult(false)
                     return@launch
@@ -2000,6 +3095,40 @@ class AuthPageViewModel(
     }
 
     /**
+     * Reloads live Firebase Auth verification status on ProfilePage mount or
+     * foreground return (`visibilitychange`), force-refreshing the JWT (`getIdToken(true)`)
+     * whenever `emailVerified === true` is observed (CP-1).
+     */
+    fun syncLiveEmailVerificationForProfile() {
+        if (_uiState.value !is LoginUIState.Authenticated) return
+        if (!NetworkMonitor.isOnline.value) return
+        val epoch = sessionEpoch
+        viewModelScope.launch {
+            val reloaded = try {
+                withTimeoutOrNull(VERIFICATION_RELOAD_TIMEOUT_MS) {
+                    FirebaseBridge.reloadCurrentUser().await<JsAny?>()?.toFirebaseUser()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (epoch != sessionEpoch) return@launch
+            if (reloaded?.emailVerified == true) {
+                forceRefreshVerifiedIdToken()
+                if (epoch != sessionEpoch) return@launch
+                val wasVerified = _profileData.value?.isVerified == true
+                _profileData.update { prof -> prof?.copy(isVerified = true) }
+                _onboardingDraft.update { it.copy(emailVerified = true) }
+                val targetEmail = reloaded.email?.takeIf { it.isNotBlank() } ?: _email.value
+                if (!wasVerified && targetEmail.isNotBlank()) {
+                    fetchProfile(targetEmail, force = true)
+                }
+            }
+        }
+    }
+
+    /**
      * Suspends while checking server-side verification status.
      * Returns `true` if verified, `false` if definitively not verified, or `null`
      * on network error / session change so callers never revert a verified state (AUTH-15).
@@ -2013,11 +3142,13 @@ class AuthPageViewModel(
                     if (epoch != sessionEpoch) return null
                     _profileData.value = result.profile
                     _profileFetchFailed.value = false
+                    _didResolveProfile.value = true
                     LocalCacheStore.saveUserProfile(email, result.profile)
                     val verified = result.profile.isVerified == true
                     if (verified) {
+                        forceRefreshVerifiedIdToken()
                         _onboardingDraft.update {
-                            it.copy(isVerified = true, isPollingVerification = false)
+                            it.copy(emailVerified = true)
                         }
                     }
                     verified
@@ -2160,6 +3291,8 @@ class AuthPageViewModel(
         preserveEmail: String = "",
         cancelAuthJob: Boolean = true,
     ) {
+        val previousUid = resolveActiveUid()
+        val previousEmail = _email.value
         advanceSessionEpoch()
         profileFetchSeq++
         profileSaveSeq++
@@ -2167,6 +3300,7 @@ class AuthPageViewModel(
         isSigningIn = false
         wasAuthenticated = false
         autoOpenedEditForNewUser = false
+        isOnboardingSubmitLocked = false
         if (cancelAuthJob) {
             val activeJob = authJob
             if (activeJob != null && activeJob != currentCoroutineContext()[Job]) {
@@ -2180,15 +3314,18 @@ class AuthPageViewModel(
         initAuthJob = null
         blockedResolveJob?.cancel()
         blockedResolveJob = null
-        cancelProfileImageDecode()
-        onboardingCompleteJob?.cancel()
-        onboardingCompleteJob = null
+        stopAllOnboardingBackgroundTasks()
         invalidateInFlightPasskeyFetch()
         cancelPasskeySignalSync(resetDedup = true)
         pendingRsvpRollbacks.clear()
         _uiState.value = LoginUIState.Idle
         _isNewUser.value = false
         _email.value = preserveEmail
+        _currentUid.value = null
+        _didResolveProfile.value = false
+        _justLoggedIn.value = false
+        _completedOnboardingInThisSession.value = false
+        _armedPasskeyPromptAfterLogin.value = false
         _profileData.value = null
         _profileFetchFailed.value = false
         _isFetchingProfile.value = false
@@ -2199,6 +3336,7 @@ class AuthPageViewModel(
         _profileEditDraft.value = ProfileEditDraftState()
         activeProfileEditEmailKey = null
         DraftStorage.clearAllUserDrafts()
+        clearPerUserAndLegacyInterstitialStorage(previousUid, previousEmail)
         _isDeletingAccount.value = false
         _isSendingPasswordReset.value = false
         _passwordResetSent.value = false
@@ -2219,6 +3357,36 @@ class AuthPageViewModel(
         _isLoadingPasskeys.value = false
         _isAddingPasskey.value = false
         LocalCacheStore.clearAllUserCaches()
+    }
+
+    private fun clearPerUserAndLegacyInterstitialStorage(uid: String?, email: String?) {
+        try {
+            val keysToRemove = mutableListOf<String>()
+            val normEmail = email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val cleanUid = uid?.trim()?.takeIf { it.isNotEmpty() }
+            val len = localStorage.length
+            for (i in 0 until len) {
+                val k = localStorage.key(i) ?: continue
+                val isLegacyUnscoped = k == "wdw_whats_new_seen_version" ||
+                    (k.startsWith("event_promo_seen_") && k.removePrefix("event_promo_seen_").all(Char::isDigit)) ||
+                    (k.startsWith("event_promo_urgency_seen_") && k.removePrefix("event_promo_urgency_seen_").all(Char::isDigit))
+                val isCurrentUserPromo = (cleanUid != null && (
+                    k.startsWith("wdw_event_promo_seen_${cleanUid}_") ||
+                        k.startsWith("wdw_event_promo_urgency_seen_${cleanUid}_")
+                    )) || (normEmail != null && (
+                    k.startsWith("event_promo_seen_${normEmail}_") ||
+                        k.startsWith("event_promo_urgency_seen_${normEmail}_")
+                    ))
+                if (isLegacyUnscoped || isCurrentUserPromo) {
+                    keysToRemove.add(k)
+                }
+            }
+            for (k in keysToRemove) {
+                localStorage.removeItem(k)
+            }
+        } catch (_: Throwable) {
+            // Non-critical storage cleanup
+        }
     }
 
     fun deleteAccount(
@@ -2283,7 +3451,9 @@ class AuthPageViewModel(
         viewModelScope.launch {
             beginSave()
             try {
-                val success = repository.saveProfileToServer(updatedProfile)
+                val success = repository.saveProfileToServer(
+                    buildUpdateRequestFromProfile(updatedProfile, existing = oldProfile)
+                ) is ApiResult.Success
                 if (epoch != sessionEpoch) return@launch
                 if (success) {
                     invalidateInFlightProfileFetch()
@@ -2648,39 +3818,62 @@ class AuthPageViewModel(
         )
     }
 
-    // ─── Passkey promo localStorage helpers ─────────────────────────────
+    // ─── Passkey promo localStorage helpers (UID-scoped, 30-day cooldown + opt-out) ───
 
-    private fun passkeyPromoDismissedKey(email: String): String =
+    private fun passkeyPromoScope(uid: String?, email: String?): String? =
+        uid?.trim()?.takeIf { it.isNotEmpty() }
+            ?: email?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+    private fun passkeyDontAskKey(scope: String): String =
+        "${PASSKEY_PROMPT_DONT_ASK_PREFIX}$scope"
+
+    private fun passkeyDismissedAtKey(scope: String): String =
+        "${PASSKEY_PROMPT_DISMISSED_AT_PREFIX}$scope"
+
+    private fun legacyPasskeyPromoDismissedKey(email: String): String =
         "$PASSKEY_PROMO_DISMISSED_PREFIX${email.trim().lowercase()}"
 
-    /**
-     * Returns true if this specific user has previously tapped "Not now" on the
-     * passkey promotion dialog (persisted per user in localStorage).
-     */
-    private fun hasPasskeyPromoDismissed(email: String): Boolean {
-        if (email.isBlank()) return false
+    private fun hasPasskeyPromoSuppressed(uid: String?, email: String?): Boolean {
+        val scope = passkeyPromoScope(uid, email) ?: return false
         return try {
-            localStorage.getItem(passkeyPromoDismissedKey(email)) == "true"
-        } catch (_: Throwable) { false }
+            if (localStorage.getItem(passkeyDontAskKey(scope)) == "true") return true
+            val dismissedAt = localStorage.getItem(passkeyDismissedAtKey(scope))?.toLongOrNull()
+            if (dismissedAt != null && (nowMsProvider() - dismissedAt) < PASSKEY_PROMPT_COOLDOWN_MS) {
+                return true
+            }
+            val cleanEmail = email?.trim()?.lowercase().orEmpty()
+            cleanEmail.isNotEmpty() &&
+                localStorage.getItem(legacyPasskeyPromoDismissedKey(cleanEmail)) == "true"
+        } catch (_: Throwable) {
+            false
+        }
     }
 
-    /**
-     * Persists the dismissal choice per user to localStorage so the dialog
-     * does not appear again on future sign-ins for this account without
-     * suppressing prompts for other users on a shared browser.
-     */
-    private fun markPasskeyPromoDismissed(email: String) {
-        if (email.isBlank()) return
+    private fun markPasskeyPromoNotNow(uid: String?, email: String?) {
+        val scope = passkeyPromoScope(uid, email) ?: return
         try {
-            localStorage.setItem(
-                passkeyPromoDismissedKey(email), "true"
-            )
-        } catch (_: Throwable) { /* non-critical; ignore */ }
+            localStorage.setItem(passkeyDismissedAtKey(scope), nowMsProvider().toString())
+        } catch (_: Throwable) {
+            /* non-critical; ignore */
+        }
+    }
+
+    private fun markPasskeyPromoDontAskAgain(uid: String?, email: String?) {
+        val scope = passkeyPromoScope(uid, email) ?: return
+        try {
+            localStorage.setItem(passkeyDontAskKey(scope), "true")
+        } catch (_: Throwable) {
+            /* non-critical; ignore */
+        }
     }
 
     companion object {
         private const val PASSKEY_PROMO_DISMISSED_PREFIX =
             "wdw_passkey_promo_dismissed:"
+        private const val PASSKEY_PROMPT_DONT_ASK_PREFIX =
+            "wdw_passkey_prompt_dont_ask_"
+        private const val PASSKEY_PROMPT_DISMISSED_AT_PREFIX =
+            "wdw_passkey_prompt_dismissed_at_"
     }
 
 }

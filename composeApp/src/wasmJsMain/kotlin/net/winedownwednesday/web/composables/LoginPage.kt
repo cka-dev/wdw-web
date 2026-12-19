@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -53,15 +54,21 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.utils.isValidEmailFormat
+import net.winedownwednesday.web.utils.normalizeAuthEmail
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 
@@ -117,6 +124,7 @@ fun LoginScreen(
     }
 
     val isDark = LocalIsDarkTheme.current
+    val isLoading = uiState is LoginUIState.Loading
     val accent = wdwAccentColor(isDark)
     val meshBackdrop = rememberWdwHeroMeshPainter(isDark = isDark)
 
@@ -169,6 +177,7 @@ fun LoginScreen(
                         WdwConnectedToggleGroup(
                             options = listOf("Sign In", "Create Account"),
                             selectedIndex = if (isRegistering) 1 else 0,
+                            enabled = !isLoading,
                             onSelect = { idx ->
                                 val nextReg = idx == 1
                                 if (nextReg != isRegistering) {
@@ -251,13 +260,41 @@ fun LoginScreen(
 
                                     Spacer(modifier = Modifier.height(20.dp))
 
-                                    val isLoading = uiState is LoginUIState.Loading
+                                    val rawEmail = emailState.text.toString()
+                                    val normalizedEmail = normalizeAuthEmail(rawEmail)
+                                    val isEmailValid = isValidEmailFormat(normalizedEmail)
+                                    val showEmailError = rawEmail.trim().isNotEmpty() && !isEmailValid
+
+                                    fun submitPasskey() {
+                                        if (isLoading || !isEmailValid) return
+                                        if (isRegistering) {
+                                            viewModel.registerPasskeyV2(email = normalizedEmail)
+                                        } else {
+                                            viewModel.authenticateWithPasskeyV2(email = normalizedEmail)
+                                        }
+                                    }
 
                                     OutlinedTextField(
                                         state = emailState,
                                         label = { Text("Email") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                         enabled = !isLoading,
+                                        isError = showEmailError,
+                                        supportingText = if (showEmailError) {
+                                            {
+                                                Text(
+                                                    text = "Enter a valid email address",
+                                                    color = wdwDangerColor(isDark),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Email,
+                                            imeAction = ImeAction.Done,
+                                        ),
+                                        onKeyboardAction = { submitPasskey() },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .onKeyEvent { event ->
@@ -265,14 +302,7 @@ fun LoginScreen(
                                                     return@onKeyEvent false
                                                 }
                                                 return@onKeyEvent if (event.key.keyCode == Key.Enter.keyCode) {
-                                                    val currentEmail = emailState.text.toString().trim()
-                                                    if (currentEmail.isNotBlank()) {
-                                                        if (isRegistering) {
-                                                            viewModel.registerPasskeyV2(email = currentEmail)
-                                                        } else {
-                                                            viewModel.authenticateWithPasskeyV2(email = currentEmail)
-                                                        }
-                                                    }
+                                                    submitPasskey()
                                                     true
                                                 } else {
                                                     false
@@ -284,18 +314,13 @@ fun LoginScreen(
                                     Spacer(modifier = Modifier.height(20.dp))
 
                                     Button(
-                                        onClick = {
-                                            val currentEmail = emailState.text.toString().trim()
-                                            if (isRegistering) {
-                                                viewModel.registerPasskeyV2(email = currentEmail)
-                                            } else {
-                                                viewModel.authenticateWithPasskeyV2(email = currentEmail)
-                                            }
-                                        },
-                                        enabled = !isLoading && emailState.text.isNotBlank(),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { submitPasskey() },
+                                        enabled = !isLoading && isEmailValid,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = wdwBurgundyButtonColors(),
+                                        colors = wdwBurgundyButtonColors(isDark),
                                     ) {
                                         Icon(
                                             imageVector = WdwIcons.Fingerprint,
@@ -320,7 +345,9 @@ fun LoginScreen(
                                         enabled = !isLoading,
                                         shape = RoundedCornerShape(12.dp),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp),
                                     ) {
                                         Text(
                                             text = if (isRegistering)
@@ -331,20 +358,21 @@ fun LoginScreen(
                                         )
                                     }
 
-                                    when (uiState) {
+                                    when (val state = uiState) {
                                         is LoginUIState.Error -> {
                                             Text(
-                                                (uiState as LoginUIState.Error).message,
-                                                color = MaterialTheme.colorScheme.error,
+                                                text = state.message,
+                                                color = wdwDangerColor(isDark),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(top = 12.dp)
                                                     .background(
-                                                        MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                                                        wdwDangerSurface(isDark),
                                                         RoundedCornerShape(8.dp)
                                                     )
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                    .semantics { liveRegion = LiveRegionMode.Polite },
                                                 textAlign = TextAlign.Center
                                             )
                                         }

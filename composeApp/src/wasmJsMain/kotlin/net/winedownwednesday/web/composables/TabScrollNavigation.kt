@@ -377,6 +377,7 @@ internal fun Route.toTabLabel(compact: Boolean = false): String = when (this) {
     Route.Wines -> "The Cellar"
     Route.Messaging -> "Bubbly Chat"
     Route.Login -> "Member Login"
+    Route.Onboarding -> "Profile Setup"
     Route.Profile -> "Profile"
     Route.Settings -> "Settings"
 }

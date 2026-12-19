@@ -34,6 +34,7 @@ import kotlin.js.Promise
         fireUserOnObserve: false,
         signInDelayMs: 0,
         fetchCalls: [],
+        fetchDetails: [],
         streamDisconnectCount: 0,
         firebaseSignOutCount: 0,
         webAuthnRejectMsg: null,
@@ -53,6 +54,14 @@ import kotlin.js.Promise
         aiChatBotResponseJson: null,
         aiChatBotDelayMs: 0,
         aiRewriteResult: null,
+        emailVerified: false,
+        reloadCalls: 0,
+        reloadDelayMs: 0,
+        reloadErrorCode: null,
+        reloadErrorMessage: null,
+        sendVerificationCalls: 0,
+        sendVerificationErrorCode: null,
+        sendVerificationErrorMessage: null,
         routes: routes,
     };
     window.__wdwTestState = state;
@@ -65,6 +74,25 @@ import kotlin.js.Promise
         waitUntilInitialized: async () => true,
         hasPersistedSession: async () => state.hasPersistedSession,
         getCurrentUser: () => state.currentUser,
+        reloadCurrentUser: async () => {
+            state.reloadCalls += 1;
+            if (state.reloadDelayMs > 0) {
+                await new Promise(r => setTimeout(r, state.reloadDelayMs));
+            }
+            if (!state.currentUser) {
+                throw new Error('[auth/user-token-expired] No user signed in');
+            }
+            if (state.reloadErrorCode || state.reloadErrorMessage) {
+                const c = state.reloadErrorCode;
+                const m = state.reloadErrorMessage || 'Reload failed';
+                throw new Error(c ? ('[' + c + '] ' + m) : m);
+            }
+            state.currentUser = {
+                ...state.currentUser,
+                emailVerified: Boolean(state.emailVerified),
+            };
+            return state.currentUser;
+        },
         getIdToken: async (forceRefresh) => {
             if (forceRefresh === true) {
                 state.forceRefreshIdTokenCalls = (state.forceRefreshIdTokenCalls || 0) + 1;
@@ -92,7 +120,11 @@ import kotlin.js.Promise
                 await new Promise(r => setTimeout(r, state.signInDelayMs));
             }
             const email = state.pendingSignInEmail || 'tester@winedown.app';
-            state.currentUser = { uid: 'uid_' + email.replace(/[^a-z0-9]/gi, '_'), email: email };
+            state.currentUser = {
+                uid: 'uid_' + email.replace(/[^a-z0-9]/gi, '_'),
+                email: email,
+                emailVerified: Boolean(state.emailVerified),
+            };
             return state.currentUser;
         },
         signOut: async () => {
@@ -100,7 +132,18 @@ import kotlin.js.Promise
             state.currentUser = null;
             return true;
         },
-        sendEmailVerification: async () => true,
+        sendEmailVerification: async () => {
+            state.sendVerificationCalls += 1;
+            if (!state.currentUser) {
+                throw new Error('[auth/user-token-expired] No user signed in');
+            }
+            if (state.sendVerificationErrorCode || state.sendVerificationErrorMessage) {
+                const c = state.sendVerificationErrorCode;
+                const m = state.sendVerificationErrorMessage || 'Send failed';
+                throw new Error(c ? ('[' + c + '] ' + m) : m);
+            }
+            return true;
+        },
         requestNotificationPermission: async () => 'denied',
         getFcmToken: async () => null,
         setupForegroundNotifications: () => {},
@@ -393,6 +436,17 @@ import kotlin.js.Promise
             return window.__wdwTestOrigFetch(input, init);
         }
         state.fetchCalls.push(url);
+        let bodyStr = '';
+        if (init && init.body != null) {
+            if (typeof init.body === 'string') {
+                bodyStr = init.body;
+            } else if (init.body instanceof Uint8Array || ArrayBuffer.isView(init.body)) {
+                try { bodyStr = new TextDecoder().decode(init.body); } catch (_) {}
+            } else if (init.body instanceof ArrayBuffer) {
+                try { bodyStr = new TextDecoder().decode(new Uint8Array(init.body)); } catch (_) {}
+            }
+        }
+        state.fetchDetails.push({ url: url, body: bodyStr });
         for (const pattern of Object.keys(routes)) {
             if (url.includes(pattern)) {
                 const cfg = routes[pattern];
@@ -450,6 +504,16 @@ internal external fun installTestBridgeHarness()
         st.aiChatBotResponseJson = null;
         st.aiChatBotDelayMs = 0;
         st.aiRewriteResult = null;
+        st.emailVerified = false;
+        st.reloadCalls = 0;
+        st.reloadDelayMs = 0;
+        st.reloadErrorCode = null;
+        st.reloadErrorMessage = null;
+        st.sendVerificationCalls = 0;
+        st.sendVerificationErrorCode = null;
+        st.sendVerificationErrorMessage = null;
+        st.fetchCalls = [];
+        st.fetchDetails = [];
         st.routes = Object.create(null);
     }
     if ('__wdwTestOrigLoadBridge' in window) {
@@ -933,6 +997,44 @@ internal external fun getMockStreamDisconnectCount(): Int
 
 @JsFun("() => (window.__wdwTestState && window.__wdwTestState.forceRefreshIdTokenCalls) || 0")
 internal external fun getMockForceRefreshIdTokenCalls(): Int
+
+@JsFun("(verified) => { const st = window.__wdwTestState; if (st) { st.emailVerified = Boolean(verified); if (st.currentUser) { st.currentUser = { ...st.currentUser, emailVerified: Boolean(verified) }; } } }")
+internal external fun setMockEmailVerified(verified: Boolean)
+
+@JsFun("(delayMs, errorCode, errorMessage) => { const st = window.__wdwTestState; if (st) { st.reloadDelayMs = delayMs; st.reloadErrorCode = errorCode || null; st.reloadErrorMessage = errorMessage || null; } }")
+internal external fun jsSetMockReloadBehavior(delayMs: Int, errorCode: String?, errorMessage: String?)
+
+internal fun setMockReloadBehavior(
+    delayMs: Int = 0,
+    errorCode: String? = null,
+    errorMessage: String? = null,
+) = jsSetMockReloadBehavior(delayMs, errorCode, errorMessage)
+
+@JsFun("(errorCode, errorMessage) => { const st = window.__wdwTestState; if (st) { st.sendVerificationErrorCode = errorCode || null; st.sendVerificationErrorMessage = errorMessage || null; } }")
+internal external fun jsSetMockSendVerificationError(errorCode: String?, errorMessage: String?)
+
+internal fun setMockSendVerificationError(
+    errorCode: String? = null,
+    errorMessage: String? = null,
+) = jsSetMockSendVerificationError(errorCode, errorMessage)
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.reloadCalls) || 0")
+internal external fun getMockReloadCalls(): Int
+
+@JsFun("() => (window.__wdwTestState && window.__wdwTestState.sendVerificationCalls) || 0")
+internal external fun getMockSendVerificationCalls(): Int
+
+@JsFun("() => { const st = window.__wdwTestState; if (st) { st.reloadCalls = 0; st.sendVerificationCalls = 0; st.forceRefreshIdTokenCalls = 0; } }")
+internal external fun resetMockVerificationCounters()
+
+@JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return 0; return st.fetchDetails.filter(d => d.url.includes(pattern)).length; }")
+internal external fun getMockFetchCallCountFor(pattern: String): Int
+
+@JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return ''; for (let i = st.fetchDetails.length - 1; i >= 0; i--) { if (st.fetchDetails[i].url.includes(pattern)) return st.fetchDetails[i].body || ''; } return ''; }")
+internal external fun getLastMockFetchBodyFor(pattern: String): String
+
+@JsFun("() => { const st = window.__wdwTestState; if (st) { st.fetchCalls = []; st.fetchDetails = []; } }")
+internal external fun clearMockFetchCaptures()
 
 @JsFun("() => Boolean(window.__wdwTestState && typeof window.__wdwTestState.lastStreamTokenProvider === 'function')")
 internal external fun hasMockStreamTokenProvider(): Boolean

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -69,13 +70,19 @@ import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import io.github.vinceglb.filekit.readBytes
+import kotlinx.browser.document
 import kotlinx.coroutines.launch
+import org.w3c.dom.events.Event
 import kotlin.time.Instant
 import net.winedownwednesday.web.utils.WdwDateClock
 import net.winedownwednesday.web.utils.WdwLocalDate
+import net.winedownwednesday.web.utils.computeOnboardingComplete
+import net.winedownwednesday.web.utils.formatPhoneNumberForDisplay
+import net.winedownwednesday.web.utils.isNonUsPhoneNumber
+import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
+import net.winedownwednesday.web.utils.parseCommaSeparatedTags
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.NetworkMonitor
-import net.winedownwednesday.web.formatPhoneNumber
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.ProfileEditDraftState
 import org.jetbrains.compose.resources.painterResource
@@ -86,6 +93,9 @@ import wdw_web.composeapp.generated.resources.Res
 import wdw_web.composeapp.generated.resources.placeholder
 import androidx.compose.ui.unit.sp
 
+@JsFun("() => typeof document !== 'undefined' && document.visibilityState === 'visible'")
+private external fun jsProfileDocumentVisible(): Boolean
+
 @Composable
 fun ProfilePage(
     isCompactScreen: Boolean,
@@ -95,6 +105,7 @@ fun ProfilePage(
     viewModel: AuthPageViewModel,
     onNavigateToSettings: () -> Unit = {},
     onNavigateHome: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val userProfile by viewModel.profileData.collectAsStateWithLifecycle()
@@ -105,16 +116,23 @@ fun ProfilePage(
     val isSendingVerification by viewModel.isSendingVerificationEmail.collectAsStateWithLifecycle()
     val isInitialLoadComplete by viewModel.initialLoadComplete.collectAsStateWithLifecycle()
     val editDraft by viewModel.profileEditDraft.collectAsStateWithLifecycle()
-    val isOnboardingInProgress by viewModel.isOnboardingInProgress.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
+    val editMode = editDraft.isEditing
 
-    // Keep OnboardingWizard mounted throughout save/failure/reconnect until
-    // finishOnboarding() runs after the COMPLETE celebration screen (AUTH-03).
-    val shouldShowWizard = flags.onboardingEnforcement && (
-        isOnboardingInProgress ||
-            (isNewUser && userProfile?.isOnboardingComplete != true)
-    )
-    val editMode = shouldShowWizard || editDraft.isEditing
+    // Live email verification sync on mount and when returning to the tab so users who
+    // click their verification email outside the onboarding wizard see verified state immediately.
+    DisposableEffect(viewModel) {
+        viewModel.syncLiveEmailVerificationForProfile()
+        val visibilityListener: (Event) -> Unit = {
+            if (jsProfileDocumentVisible()) {
+                viewModel.syncLiveEmailVerificationForProfile()
+            }
+        }
+        document.addEventListener("visibilitychange", visibilityListener)
+        onDispose {
+            document.removeEventListener("visibilitychange", visibilityListener)
+        }
+    }
 
     // Wait for initialLoadComplete (feature flags hydrated) before auto-opening
     // flat edit mode so onboardingEnforcement=true never races with default false (P3-AUTH-03).
@@ -124,8 +142,7 @@ fun ProfilePage(
         }
     }
 
-    // Consume one-shot post-onboarding redirect driven by viewModelScope so
-    // leaving ProfilePage mid-save or during COMPLETE still completes finishOnboarding() (P3-AUTH-04).
+    // Consume one-shot post-onboarding redirect driven by viewModelScope if fired.
     val latestOnNavigateHome by rememberUpdatedState(onNavigateHome)
     LaunchedEffect(viewModel) {
         viewModel.onboardingRedirectHome.collect {
@@ -194,100 +211,101 @@ fun ProfilePage(
                             .padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        // Single stable item key so the wizard is never
-                        // destroyed/recreated on profile refresh.
+                        // Single stable item key so profile editing survives refreshes.
                         item(key = "profile_section") {
                             if (editMode) {
-                                if (shouldShowWizard) {
-                                    OnboardingWizard(
-                                        profile = userProfile,
-                                        userEmail = userEmail,
-                                        onComplete = { updatedProfile, onSaveResult ->
-                                            viewModel.saveProfile(
-                                                updatedProfile,
-                                                skipOptimisticUpdate = true,
-                                            ) { success ->
-                                                onSaveResult(success)
-                                                if (success) {
-                                                    showToast("Profile saved!")
-                                                } else {
-                                                    showToast("Error saving profile.", isError = true)
-                                                }
+                                ProfileEditSection(
+                                    profile = userProfile,
+                                    draft = editDraft,
+                                    editMode = editMode,
+                                    isSaving = isProfileSaving,
+                                    isSendingVerification = isSendingVerification,
+                                    onUpdateDraft = viewModel::updateProfileEditDraft,
+                                    onDecodeImage = viewModel::launchProfileImageDecode,
+                                    onSave = { updatedProfile ->
+                                        val startEpoch = viewModel.sessionEpochFlow.value
+                                        viewModel.saveProfile(
+                                            updatedProfile,
+                                            skipOptimisticUpdate = true,
+                                        ) { success ->
+                                            if (viewModel.sessionEpochFlow.value != startEpoch) {
+                                                return@saveProfile
                                             }
-                                        },
-                                        onEmailVerification = { onSendResult ->
-                                            viewModel.sendVerificationEmail(userEmail) { success ->
-                                                onSendResult(success)
-                                                if (success) {
-                                                    showToast("Verification email sent. Please check your inbox.")
-                                                } else {
-                                                    showToast(
-                                                        "Error sending verification email. Please try again.",
-                                                        isError = true,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        viewModel = viewModel
-                                    )
-                                } else {
-                                    ProfileEditSection(
-                                        profile = userProfile,
-                                        draft = editDraft,
-                                        editMode = editMode,
-                                        isSaving = isProfileSaving,
-                                        isSendingVerification = isSendingVerification,
-                                        onUpdateDraft = viewModel::updateProfileEditDraft,
-                                        onDecodeImage = viewModel::launchProfileImageDecode,
-                                        onSave = { updatedProfile ->
-                                            val startEpoch = viewModel.sessionEpochFlow.value
-                                            viewModel.saveProfile(
-                                                updatedProfile,
-                                                skipOptimisticUpdate = true,
-                                            ) { success ->
-                                                if (viewModel.sessionEpochFlow.value != startEpoch) {
-                                                    return@saveProfile
-                                                }
-                                                if (success) {
-                                                    viewModel.discardProfileEdit()
-                                                    showToast("Profile saved!")
-                                                } else {
-                                                    showToast("Error saving profile.", isError = true)
-                                                }
-                                            }
-                                        },
-                                        onCancel = {
-                                            viewModel.discardProfileEdit()
-                                        },
-                                        isNewUser = isNewUser,
-                                        userEmail = userEmail,
-                                        onEmailVerification = {
-                                            viewModel.sendVerificationEmail(userEmail) { success ->
-                                                if (success) {
-                                                    showToast("Verification email sent. Please check your inbox.")
-                                                } else {
-                                                    showToast(
-                                                        "Error sending verification email. Please try again.",
-                                                        isError = true,
-                                                    )
-                                                }
+                                            if (success) {
+                                                viewModel.discardProfileEdit()
+                                                showToast("Profile saved!")
+                                            } else {
+                                                showToast("Error saving profile.", isError = true)
                                             }
                                         }
-                                    )
-                                }
-                                // Only show the saving bar for the flat edit form,
-                                // not the wizard (which has its own COMPLETE spinner).
-                                if (!shouldShowWizard) {
-                                    AnimatedVisibility(visible = isProfileSaving) {
-                                        Spacer(modifier = Modifier.height(16.dp))
-                                        LinearProgressBar()
+                                    },
+                                    onCancel = {
+                                        viewModel.discardProfileEdit()
+                                    },
+                                    isNewUser = isNewUser,
+                                    userEmail = userEmail,
+                                    onEmailVerification = {
+                                        viewModel.sendVerificationEmail(userEmail) { success ->
+                                            if (success) {
+                                                showToast("Verification email sent. Please check your inbox.")
+                                            } else {
+                                                showToast(
+                                                    "Error sending verification email. Please try again.",
+                                                    isError = true,
+                                                )
+                                            }
+                                        }
                                     }
+                                )
+                                AnimatedVisibility(visible = isProfileSaving) {
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    LinearProgressBar()
                                 }
                             } else {
                                 val currentProfile = userProfile
                                 if (currentProfile != null &&
-                                    (!isProfileLoading || currentProfile.isOnboardingComplete)
+                                    (!isProfileLoading || currentProfile.isEffectivelyOnboardingComplete)
                                 ) {
+                                    if (flags.onboardingEnforcement && !currentProfile.isEffectivelyOnboardingComplete) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = wdwAccentSurface(isDark),
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                wdwAccentColor(isDark).copy(alpha = 0.4f),
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 14.dp),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(14.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Finish setting up your profile",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = "Complete your name, phone number, and email verification to unlock Event RSVPs and Bubbly Chat.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Button(
+                                                    onClick = onOpenOnboarding,
+                                                    colors = wdwPrimaryButtonColors(isDark),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 44.dp),
+                                                ) {
+                                                    Text("Continue Setup Wizard")
+                                                }
+                                            }
+                                        }
+                                    }
                                     ProfileReadSection(
                                         profile = currentProfile,
                                         editMode = editMode,
@@ -328,7 +346,7 @@ fun ProfilePage(
                             item(key = "profile_actions") {
                                 val canEditProfile =
                                     (userProfile != null &&
-                                        (!isProfileLoading || userProfile?.isOnboardingComplete == true)) ||
+                                        (!isProfileLoading || userProfile?.isEffectivelyOnboardingComplete == true)) ||
                                     (isNewUser && !isProfileLoading && !profileFetchFailed)
                                 Row(
                                     modifier = Modifier
@@ -399,9 +417,9 @@ fun ProfileReadSection(
     onEdit: () -> Unit,
     viewModel: AuthPageViewModel
 ) {
-    val formattedPhone = formatPhoneNumber(profile.phone ?: "")
-    val statusSuccess = if (LocalIsDarkTheme.current) Color(0xFF4CAF50) else Color(0xFF2E7D32)
-    val statusFail = MaterialTheme.colorScheme.error
+    val formattedPhone = formatPhoneNumberForDisplay(profile.phone)
+    val statusSuccess = wdwSuccessColor()
+    val statusFail = wdwDangerColor()
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -575,17 +593,36 @@ fun ProfileEditSection(
     val hasPassword = profile?.hasPassword ?: false
     val hasPasskey = profile?.hasPasskey ?: false
 
+    val preserveNonUsPhone = isNonUsPhoneNumber(draft.initialPhoneRaw) &&
+        (!draft.phoneEdited || isNonUsPhoneNumber(draft.phone))
+    val effectivePhone = when {
+        !draft.phoneEdited && isNonUsPhoneNumber(draft.initialPhoneRaw) ->
+            draft.initialPhoneRaw?.trim()?.takeIf { it.isNotEmpty() }
+        isNonUsPhoneNumber(draft.phone) ->
+            draft.phone.trim().takeIf { it.isNotEmpty() }
+        else ->
+            normalizeNanpPhoneDigits(draft.phone).takeIf { it.isNotEmpty() }
+    }
+    val parsedInterests = parseCommaSeparatedTags(draft.interestsText)
+    val parsedFavoriteWines = parseCommaSeparatedTags(draft.favoriteWinesText)
+    val computedOnboarding = computeOnboardingComplete(
+        existingComplete = profile?.isOnboardingComplete,
+        name = draft.name,
+        phone = effectivePhone,
+        isVerified = isVerified,
+    )
+
     val baseProfile = profile ?: UserProfileData(
         name = draft.name,
         email = email,
-        phone = draft.phone.ifBlank { null },
+        phone = effectivePhone,
         aboutMe = draft.aboutMe.ifBlank { null },
     )
     val updatedProfile = baseProfile.copy(
-        name = draft.name,
+        name = draft.name.trim(),
         email = email,
-        phone = draft.phone.ifBlank { null },
-        aboutMe = draft.aboutMe.ifBlank { null },
+        phone = effectivePhone,
+        aboutMe = draft.aboutMe.trim().ifBlank { null },
         profileImageBitmap = draft.profileImageBitmap,
         profileImageUrl = draft.profileImageUrl,
         removeProfileImage = if (draft.removeProfileImage) true else null,
@@ -594,22 +631,20 @@ fun ProfileEditSection(
         isMember = isMember,
         hasPassword = hasPassword,
         hasPasskey = hasPasskey,
+        isOnboardingComplete = computedOnboarding,
         eventRsvps = profile?.eventRsvps ?: emptyMap(),
         blockedEmails = profile?.blockedEmails ?: emptyList(),
-        profession = draft.profession.ifBlank { null },
-        company = draft.company.ifBlank { null },
-        interests = draft.interestsText.split(",")
-            .map { it.trim() }.filter { it.isNotEmpty() }
-            .ifEmpty { null },
-        favoriteWines = draft.favoriteWinesText.split(",")
-            .map { it.trim() }.filter { it.isNotEmpty() }
-            .ifEmpty { null },
+        profession = draft.profession.trim().ifBlank { null },
+        company = draft.company.trim().ifBlank { null },
+        interests = parsedInterests,
+        favoriteWines = parsedFavoriteWines,
     )
 
-    val accent = wdwAccentColor()
-    val fieldColors = wdwOutlinedTextFieldColors()
-    val statusSuccess = if (LocalIsDarkTheme.current) Color(0xFF4CAF50) else Color(0xFF2E7D32)
-    val statusFail = MaterialTheme.colorScheme.error
+    val isDark = LocalIsDarkTheme.current
+    val accent = wdwAccentColor(isDark)
+    val fieldColors = wdwOutlinedTextFieldColors(isDark)
+    val statusSuccess = wdwSuccessColor(isDark)
+    val statusFail = wdwDangerColor(isDark)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -682,14 +717,35 @@ fun ProfileEditSection(
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            WdwPhoneOutlinedTextField(
-                phone = draft.phone,
-                onPhoneChange = { value -> onUpdateDraft { it.copy(phone = value) } },
-                label = { Text("Phone *") },
-                enabled = !isSaving,
-                isError = draft.phone.isBlank(),
-                colors = fieldColors
-            )
+            if (preserveNonUsPhone) {
+                WdwOutlinedTextField(
+                    value = draft.phone,
+                    onValueChange = { value ->
+                        onUpdateDraft { it.copy(phone = value, phoneEdited = true) }
+                    },
+                    label = { Text("Phone *") },
+                    enabled = !isSaving,
+                    isError = draft.phone.isBlank(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    colors = fieldColors,
+                )
+            } else {
+                WdwPhoneOutlinedTextField(
+                    phone = draft.phone,
+                    onPhoneChange = { value ->
+                        onUpdateDraft {
+                            it.copy(
+                                phone = normalizeNanpPhoneDigits(value),
+                                phoneEdited = true,
+                            )
+                        }
+                    },
+                    label = { Text("Phone *") },
+                    enabled = !isSaving,
+                    isError = draft.phone.isBlank(),
+                    colors = fieldColors,
+                )
+            }
 
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -801,13 +857,30 @@ fun ProfileEditSection(
             }
 
             if (enforced && !isVerified) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "⚠️ Email verification is required " +
-                            "to access messaging and events",
-                    color = accent,
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = wdwAccentSurface(isDark),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = WdwIcons.MarkEmailRead,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Email verification is required to access messaging and events",
+                            color = accent,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -853,21 +926,19 @@ fun ProfileEditSection(
                     Text(if (isSaving) "Saving..." else "Save")
                 }
 
-                if (!enforced || !isNewUser) {
-                    Button(
-                        onClick = { onCancel() },
-                        enabled = !isSaving,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    ) {
-                        Text(
-                            text = if (isNewUser) "Skip for now" else "Discard Changes"
-                        )
-                    }
+                Button(
+                    onClick = { onCancel() },
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    )
+                ) {
+                    Text(
+                        text = if (isNewUser && !enforced) "Skip for now" else "Discard Changes"
+                    )
                 }
             }
         }
