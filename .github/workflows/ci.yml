@@ -93,6 +93,7 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew \
+            --stacktrace \
             -Dorg.gradle.jvmargs=-Xmx3g \
             -Dkotlin.daemon.jvmargs=-Xmx3g \
             :composeApp:compileKotlinWasmJs \

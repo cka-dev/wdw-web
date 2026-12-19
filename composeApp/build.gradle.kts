@@ -1,5 +1,6 @@
 import java.security.MessageDigest
 import java.util.Base64
+import kotlin.time.Duration.Companion.minutes
 import org.gradle.language.jvm.tasks.ProcessResources
 import org.jetbrains.kotlin.gradle.ExperimentalJsTestDsl
 import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
@@ -27,6 +28,9 @@ kotlin {
             }
             @OptIn(ExperimentalJsTestDsl::class)
             test {
+                // Default 30s applies to the entire browser test session (startup + all suites);
+                // give headless software-rendered Chromium & WebKit on CI runners comfortable headroom.
+                timeout.set(2.minutes)
                 chromium("chromium")
                 webkit("webkit")
             }
@@ -145,12 +149,15 @@ tasks.named<ProcessResources>("wasmJsProcessResources") {
 // ── Serialize heavy Wasm executable linking tasks ───────────────────────────────
 // Gradle 9 Configuration Cache executes independent tasks in parallel by default;
 // running test + production Wasm links concurrently inside the same Kotlin daemon
-// can spike heap past -Xmx limits (especially on CI's -Xmx3g).
+// can spike heap past -Xmx limits (especially on CI's -Xmx3g), and running
+// production Wasm compilation / Binaryen wasm-opt alongside wasmJsBrowserTest
+// starves headless Chromium/WebKit on 4-core CI runners.
 tasks.matching { it.name == "compileProductionExecutableKotlinWasmJs" }.configureEach {
     mustRunAfter(
         tasks.matching {
             it.name == "compileTestDevelopmentExecutableKotlinWasmJs" ||
-                it.name == "compileDevelopmentExecutableKotlinWasmJs"
+                it.name == "compileDevelopmentExecutableKotlinWasmJs" ||
+                it.name == "wasmJsBrowserTest"
         }
     )
 }
