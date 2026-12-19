@@ -384,7 +384,11 @@ window.wdwFirebaseBridge = {
             await this.waitUntilInitialized();
         }
         if (!this.modularSignInWithCustomToken) throw new Error("Auth not initialized");
-        return await this.modularSignInWithCustomToken(this.auth, token);
+        const cred = await this.modularSignInWithCustomToken(this.auth, token);
+        const u = (cred && cred.user) || this.auth?.currentUser;
+        return u
+            ? { uid: u.uid || '', email: u.email || null, emailVerified: Boolean(u.emailVerified) }
+            : null;
     },
 
     /**
@@ -414,11 +418,15 @@ window.wdwFirebaseBridge = {
     signOut: async function() {
         try { localStorage.removeItem('wdw_has_session'); } catch (_) {}
         if (!this.auth) throw new Error("Auth not initialized");
-        return await this.auth.signOut();
+        await this.auth.signOut();
+        return true;
     },
 
     getCurrentUser: function() {
-        return this.auth?.currentUser;
+        const u = this.auth?.currentUser;
+        return u
+            ? { uid: u.uid || '', email: u.email || null, emailVerified: Boolean(u.emailVerified) }
+            : null;
     },
 
     reloadCurrentUser: async function() {
@@ -428,7 +436,9 @@ window.wdwFirebaseBridge = {
         try {
             await this.auth.currentUser.reload();
             const u = this.auth.currentUser;
-            return u ? { uid: u.uid, email: u.email, emailVerified: !!u.emailVerified } : null;
+            return u
+                ? { uid: u.uid || '', email: u.email || null, emailVerified: Boolean(u.emailVerified) }
+                : null;
         } catch (err) {
             const code = err && typeof err.code === 'string' ? err.code : '';
             const msg = (err && err.message) ? err.message : String(err);
@@ -481,7 +491,11 @@ window.wdwFirebaseBridge = {
                 // Warm App Check in the background for authenticated sessions
                 this._ensureAppCheck().catch(() => {});
             }
-            callback(user ? { uid: user.uid, email: user.email, emailVerified: !!user.emailVerified } : null);
+            callback(
+                user
+                    ? { uid: user.uid || '', email: user.email || null, emailVerified: Boolean(user.emailVerified) }
+                    : null
+            );
         });
         return this._authUnsubscribe;
     },

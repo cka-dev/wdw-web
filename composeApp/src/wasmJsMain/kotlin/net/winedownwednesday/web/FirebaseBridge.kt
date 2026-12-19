@@ -10,8 +10,8 @@ external object FirebaseBridge {
 
     fun getFcmToken(): Promise<JsAny?>
 
-    fun signInWithCustomToken(token: String): Promise<JsAny>
-    fun signOut(): Promise<JsAny>
+    fun signInWithCustomToken(token: String): Promise<JsAny?>
+    fun signOut(): Promise<JsAny?>
     fun getCurrentUser(): JsAny?
     fun reloadCurrentUser(): Promise<JsAny?>
     fun getIdToken(): Promise<JsString?>
@@ -19,7 +19,7 @@ external object FirebaseBridge {
     fun observeAuthState(callback: (JsAny?) -> Unit)
     fun clearAuthObserver()
     fun hasPersistedSession(): Promise<JsBoolean>
-    fun waitUntilInitialized(): Promise<JsAny>
+    fun waitUntilInitialized(): Promise<JsAny?>
     fun setupForegroundNotifications()
     fun sendEmailVerification(): Promise<JsAny?>
     fun getAppCheckToken(): Promise<JsString?>
@@ -36,9 +36,42 @@ external interface FbResponse : JsAny {
 }
 
 external interface FirebaseUser : JsAny {
-    val uid: String
+    val uid: String?
     val email: String?
     val emailVerified: Boolean?
+}
+
+data class ParsedFirebaseUser(
+    val uid: String?,
+    val email: String?,
+    val emailVerified: Boolean,
+)
+
+@JsFun("(obj) => { const u = (obj && obj.user) ? obj.user : obj; return (u && typeof u.uid === 'string') ? u.uid : null; }")
+private external fun jsExtractFirebaseUid(obj: JsAny?): String?
+
+@JsFun("(obj) => { const u = (obj && obj.user) ? obj.user : obj; return (u && typeof u.email === 'string') ? u.email : null; }")
+private external fun jsExtractFirebaseEmail(obj: JsAny?): String?
+
+@JsFun("(obj) => { const u = (obj && obj.user) ? obj.user : obj; return Boolean(u && u.emailVerified === true); }")
+private external fun jsExtractFirebaseEmailVerified(obj: JsAny?): Boolean
+
+/**
+ * Safely extracts Firebase Auth user fields from either a flat user object
+ * (`{ uid, email, emailVerified }`) or a Firebase SDK `UserCredential`
+ * (`{ user: { uid, email, emailVerified } }`) without ever risking a
+ * WasmGC `RuntimeError: illegal cast` on `undefined` properties.
+ */
+fun JsAny?.toSafeFirebaseUser(): ParsedFirebaseUser? {
+    if (this == null) return null
+    val uid = jsExtractFirebaseUid(this)?.trim()?.takeIf { it.isNotEmpty() }
+    val email = jsExtractFirebaseEmail(this)?.trim()?.takeIf { it.isNotEmpty() }
+    if (uid == null && email == null) return null
+    return ParsedFirebaseUser(
+        uid = uid,
+        email = email,
+        emailVerified = jsExtractFirebaseEmailVerified(this),
+    )
 }
 
 private val FIREBASE_BRACKET_CODE_REGEX = Regex("^\\[(auth/[a-z0-9-]+)]\\s*", RegexOption.IGNORE_CASE)

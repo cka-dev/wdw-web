@@ -30,7 +30,7 @@ import kotlinx.serialization.json.put
 import net.winedownwednesday.web.AiBridge
 import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.FirebaseBridge
-import net.winedownwednesday.web.FirebaseUser
+import net.winedownwednesday.web.toSafeFirebaseUser
 import net.winedownwednesday.web.JsAudioPlaybackState
 import net.winedownwednesday.web.JsChannelMediaItem
 import net.winedownwednesday.web.JsChannelMember
@@ -982,7 +982,7 @@ class MessagingViewModel(
     private fun fallbackStreamUserId(): String? {
         return try {
             FirebaseBridge.getCurrentUser()
-                ?.unsafeCast<FirebaseUser>()
+                .toSafeFirebaseUser()
                 ?.uid
                 ?.takeIf { it.isNotBlank() }
                 ?.let { sanitizeStreamUserId(it) }
@@ -1662,7 +1662,7 @@ class MessagingViewModel(
             ?.takeIf { it.isNotBlank() }
             ?: try {
                 FirebaseBridge.getCurrentUser()
-                    ?.unsafeCast<FirebaseUser>()
+                    .toSafeFirebaseUser()
                     ?.email
                     ?.takeIf { it.isNotBlank() }
             } catch (_: Throwable) { null }
@@ -4119,9 +4119,9 @@ class MessagingViewModel(
             _vinoRsvpLoading.update { it + messageId }
             try {
                 // Resolve the user's email from Firebase Auth
-                val userEmail = net.winedownwednesday.web.FirebaseBridge
+                val userEmail = FirebaseBridge
                     .getCurrentUser()
-                    ?.unsafeCast<net.winedownwednesday.web.FirebaseUser>()
+                    .toSafeFirebaseUser()
                     ?.email
                 if (userEmail.isNullOrBlank()) {
                     showModerationFeedback(

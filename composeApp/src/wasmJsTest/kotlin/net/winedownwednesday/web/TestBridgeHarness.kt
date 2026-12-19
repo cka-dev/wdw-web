@@ -125,12 +125,14 @@ import kotlin.js.Promise
                 email: email,
                 emailVerified: Boolean(state.emailVerified),
             };
-            return state.currentUser;
+            // Mirror real Firebase JS SDK UserCredential shape ({ user: ... })
+            // so Kotlin/Wasm unwrapping is continuously verified under tests.
+            return { user: state.currentUser, providerId: null, operationType: 'signIn' };
         },
         signOut: async () => {
             state.firebaseSignOutCount += 1;
             state.currentUser = null;
-            return true;
+            return undefined;
         },
         sendEmailVerification: async () => {
             state.sendVerificationCalls += 1;

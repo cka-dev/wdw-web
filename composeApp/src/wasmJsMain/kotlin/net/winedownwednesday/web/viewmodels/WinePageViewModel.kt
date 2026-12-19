@@ -21,6 +21,7 @@ import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.AiBridgeExt
 import net.winedownwednesday.web.awaitAiBridgeReady
 import net.winedownwednesday.web.FirebaseBridge
+import net.winedownwednesday.web.toSafeFirebaseUser
 import net.winedownwednesday.web.data.Wine
 import net.winedownwednesday.web.data.models.FlagReviewRequest
 import net.winedownwednesday.web.data.models.SubmitReviewRequest
@@ -230,7 +231,7 @@ class WinePageViewModel(
         }
         val fromFirebase = try {
             FirebaseBridge.getCurrentUser()
-                ?.unsafeCast<net.winedownwednesday.web.FirebaseUser>()
+                .toSafeFirebaseUser()
                 ?.email
         } catch (_: Throwable) {
             null
@@ -642,7 +643,7 @@ class WinePageViewModel(
             val trimmedName = userName?.trim()?.takeIf { it.isNotEmpty() }
             val currentEmail = try {
                 FirebaseBridge.getCurrentUser()
-                    ?.unsafeCast<net.winedownwednesday.web.FirebaseUser>()
+                    .toSafeFirebaseUser()
                     ?.email ?: ""
             } catch (_: Throwable) { "" }
 
