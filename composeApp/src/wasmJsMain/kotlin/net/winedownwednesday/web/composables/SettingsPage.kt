@@ -36,7 +36,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,7 +56,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -82,7 +80,6 @@ import org.koin.compose.koinInject
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.OutlinedTextFieldDefaults
 
 enum class SettingsCategory(val label: String, val icon: ImageVector) {
     NOTIFICATIONS("Notifications", Icons.Default.Notifications),
@@ -298,7 +295,7 @@ fun SettingsPage(
 
                 if (isCompactScreen) {
                     // Compact: stacked cards in the parent composition with stable keys
-                    // so async feature-flag changes never shift slots (AUTH-13) and
+                    // so slot indices stay fixed across recompositions (AUTH-13) and
                     // movableContentOf transfers live FocusTargetNode across 840dp.
                     Box(modifier = Modifier.fillMaxSize()) {
                         Column(
@@ -350,6 +347,11 @@ fun SettingsPage(
                                     onClearPasskeyError = {
                                         selectedCategoryName = SettingsCategory.SECURITY.name
                                         viewModel.clearPasskeyError()
+                                    },
+                                    onRetryPasskeys = {
+                                        selectedCategoryName = SettingsCategory.SECURITY.name
+                                        viewModel.clearPasskeyError()
+                                        viewModel.fetchPasskeys(force = true)
                                     },
                                 )
                             }
@@ -503,6 +505,10 @@ fun SettingsPage(
                                                 onRequestDeletePasskey = { deletePasskeyId = it },
                                                 onAddPasskey = { viewModel.addAdditionalPasskey() },
                                                 onClearPasskeyError = { viewModel.clearPasskeyError() },
+                                                onRetryPasskeys = {
+                                                    viewModel.clearPasskeyError()
+                                                    viewModel.fetchPasskeys(force = true)
+                                                },
                                             )
                                             SettingsCategory.PRIVACY -> PrivacySection(
                                                 blockedUsers = blockedUsers,
@@ -670,7 +676,6 @@ private fun NotificationsSection(
     isSaving: Boolean,
     onTogglePreference: (String, Boolean) -> Unit
 ) {
-    val accent = wdwAccentColor()
     val switchColors = SwitchDefaults.colors(
         checkedThumbColor = Color.White,
         checkedTrackColor = WdwOrangeButton,
@@ -810,6 +815,7 @@ private fun SecuritySection(
     onRequestDeletePasskey: (String) -> Unit,
     onAddPasskey: () -> Unit,
     onClearPasskeyError: () -> Unit,
+    onRetryPasskeys: () -> Unit,
 ) {
     val isPasskeyBusy = isLoadingPasskeys || isAddingPasskey
     val accent = wdwAccentColor()
@@ -911,12 +917,23 @@ private fun SecuritySection(
                         color = errorColor,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onClearPasskeyError) {
-                        Text(
-                            "Dismiss",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (hasPasskey && passkeys.isEmpty() && !isPasskeyBusy) {
+                            TextButton(onClick = onRetryPasskeys) {
+                                Text(
+                                    "Retry",
+                                    color = accent,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                        TextButton(onClick = onClearPasskeyError) {
+                            Text(
+                                "Dismiss",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
             }

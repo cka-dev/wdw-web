@@ -282,7 +282,7 @@ fun EventsPage(
     }
 
     val attemptOpenRsvp: (Event) -> Unit = { targetEvent ->
-        if (!isSubmittingRsvp) {
+        if (!isSubmittingRsvp && !cancellingEventIds.contains(targetEvent.id)) {
             hapticVibrate(HapticDuration.MEDIUM, HapticCategory.ALERTS)
             when {
                 !isUserAuthenticated -> {
@@ -632,9 +632,11 @@ fun EventsPage(
                     isCompactScreen = sizeInfo.useCompactNav,
                     isDetailVisible = isDetailVisible,
                     onDismissRequest = { viewModel.setSelectedEvent(null) },
-                    onRsvpClick = { attemptOpenRsvp(event) },
+                    onRsvpClick = { if (isDetailVisible) attemptOpenRsvp(event) },
                     userHasRsvped = detailHasRsvped,
-                    onCancelRsvpClick = { viewModel.setEventForCancelRsvp(event) },
+                    onCancelRsvpClick = {
+                        if (isDetailVisible) viewModel.setEventForCancelRsvp(event)
+                    },
                     isCancelling = cancellingEventIds.contains(event.id),
                     galleryOpen = galleryOpen,
                     galleryPageIndex = galleryPageIndex,
@@ -655,126 +657,126 @@ fun EventsPage(
     val cancelTarget = eventForCancelRsvp
     if (cancelTarget != null) {
         val isCancellingTarget = cancellingEventIds.contains(cancelTarget.id)
-        Dialog(onDismissRequest = {
-            if (!isCancellingTarget) viewModel.setEventForCancelRsvp(null)
-        }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.padding(16.dp)
+        WdwModalDialog(
+            onDismissRequest = {
+                if (!isCancellingTarget) viewModel.setEventForCancelRsvp(null)
+            },
+            maxWidth = 440.dp,
+            dismissOnBackPress = !isCancellingTarget,
+            dismissOnClickOutside = !isCancellingTarget,
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Text(
+                    text = "Cancel Registration?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Are you sure you want to cancel your registration for " +
+                        "\"${cancelTarget.name}\"?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Cancel Registration?",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Are you sure you want to cancel your registration for " +
-                            "\"${cancelTarget.name}\"?",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Button(
+                        onClick = { viewModel.setEventForCancelRsvp(null) },
+                        enabled = !isCancellingTarget,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Button(
-                            onClick = { viewModel.setEventForCancelRsvp(null) },
-                            enabled = !isCancellingTarget,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = MaterialTheme.colorScheme.onSurface
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Keep")
-                        }
-                        Button(
-                            enabled = !isCancellingTarget,
-                            onClick = {
-                                val email = userProfileData?.email ?: authPageViewModel.email.value
-                                if (email.isBlank()) {
-                                    viewModel.setEventForCancelRsvp(null)
-                                    viewModel.showToast(
-                                        "Unable to cancel. Please try again.",
-                                        isError = true,
-                                    )
-                                    return@Button
-                                }
-                                if (!NetworkMonitor.isOnline.value) {
-                                    viewModel.setEventForCancelRsvp(null)
-                                    viewModel.showToast(
-                                        "You're offline. Reconnect to cancel your RSVP.",
-                                        isError = true,
-                                    )
-                                    return@Button
-                                }
-                                val targetId = cancelTarget.id
-                                val authEpoch = authPageViewModel.sessionEpochFlow.value
+                        Text("Keep")
+                    }
+                    Button(
+                        enabled = !isCancellingTarget,
+                        onClick = {
+                            val email = userProfileData?.email ?: authPageViewModel.email.value
+                            if (email.isBlank()) {
                                 viewModel.setEventForCancelRsvp(null)
-                                viewModel.markCancellingEvent(targetId, true)
-                                val prevSnapshot = authPageViewModel
-                                    .applyOptimisticCancelRsvp(targetId)
-                                viewModel.cancelRsvpForEvent(targetId, email) { serverOk ->
-                                    if (authPageViewModel.sessionEpochFlow.value != authEpoch) {
-                                        return@cancelRsvpForEvent
-                                    }
-                                    if (serverOk) {
-                                        viewModel.clearRsvpDraft(targetId, email)
-                                        authPageViewModel.removeRsvpFromProfile(
-                                            eventId = targetId,
-                                            expectedEpoch = authEpoch,
-                                            onResult = { profileOk ->
-                                                if (authPageViewModel.sessionEpochFlow.value == authEpoch) {
-                                                    viewModel.markCancellingEvent(targetId, false)
-                                                    if (!profileOk) {
-                                                        authPageViewModel.fetchProfile(email, force = true)
-                                                    }
-                                                    hapticVibrate(
-                                                        HapticDuration.MEDIUM,
-                                                        HapticCategory.ALERTS
-                                                    )
-                                                    viewModel.showToast(
-                                                        "Registration cancelled.",
-                                                        isError = false,
-                                                    )
-                                                }
-                                            },
-                                        )
-                                    } else {
-                                        viewModel.markCancellingEvent(targetId, false)
-                                        authPageViewModel.restoreProfileSnapshot(
-                                            snapshot = prevSnapshot,
-                                            expectedEpoch = authEpoch,
-                                        )
-                                        hapticVibrate(
-                                            HapticDuration.HEAVY,
-                                            HapticCategory.ALERTS
-                                        )
-                                        viewModel.showToast(
-                                            "Failed to cancel. Please try again.",
-                                            isError = true,
-                                        )
-                                    }
+                                viewModel.showToast(
+                                    "Unable to cancel. Please try again.",
+                                    isError = true,
+                                )
+                                return@Button
+                            }
+                            if (!NetworkMonitor.isOnline.value) {
+                                viewModel.setEventForCancelRsvp(null)
+                                viewModel.showToast(
+                                    "You're offline. Reconnect to cancel your RSVP.",
+                                    isError = true,
+                                )
+                                return@Button
+                            }
+                            val targetId = cancelTarget.id
+                            val authEpoch = authPageViewModel.sessionEpochFlow.value
+                            viewModel.setEventForCancelRsvp(null)
+                            viewModel.markCancellingEvent(targetId, true)
+                            val prevSnapshot = authPageViewModel
+                                .applyOptimisticCancelRsvp(targetId)
+                            viewModel.cancelRsvpForEvent(targetId, email) { serverOk ->
+                                if (authPageViewModel.sessionEpochFlow.value != authEpoch) {
+                                    return@cancelRsvpForEvent
                                 }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFE53935),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Yes, Cancel")
-                        }
+                                if (serverOk) {
+                                    viewModel.clearRsvpDraft(targetId, email)
+                                    authPageViewModel.removeRsvpFromProfile(
+                                        eventId = targetId,
+                                        expectedEpoch = authEpoch,
+                                        onResult = { profileOk ->
+                                            if (authPageViewModel.sessionEpochFlow.value == authEpoch) {
+                                                viewModel.markCancellingEvent(targetId, false)
+                                                if (!profileOk) {
+                                                    authPageViewModel.fetchProfile(email, force = true)
+                                                }
+                                                hapticVibrate(
+                                                    HapticDuration.MEDIUM,
+                                                    HapticCategory.ALERTS
+                                                )
+                                                viewModel.showToast(
+                                                    "Registration cancelled.",
+                                                    isError = false,
+                                                )
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    viewModel.markCancellingEvent(targetId, false)
+                                    authPageViewModel.restoreProfileSnapshot(
+                                        snapshot = prevSnapshot,
+                                        expectedEpoch = authEpoch,
+                                    )
+                                    hapticVibrate(
+                                        HapticDuration.HEAVY,
+                                        HapticCategory.ALERTS
+                                    )
+                                    viewModel.showToast(
+                                        "Failed to cancel. Please try again.",
+                                        isError = true,
+                                    )
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Yes, Cancel")
                     }
                 }
             }
@@ -1078,8 +1080,8 @@ fun EventCard(
                     horizontalArrangement = Arrangement.End,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Cancel RSVP button (shown when RSVP'd; confirmation hoisted to EventsPage)
-                    if (userHasRsvped) {
+                    // Cancel RSVP button (kept visible as disabled "Cancelling…" while in flight)
+                    if (userHasRsvped || isCancelling) {
                         Button(
                             enabled = !isCancelling,
                             onClick = onCancelRsvpClick,
@@ -1101,6 +1103,7 @@ fun EventCard(
                     }
 
                     Button(
+                        enabled = !isCancelling,
                         onClick = { onRsvpClick() },
                         colors = wdwPrimaryButtonColors(),
                         shape = RoundedCornerShape(8.dp)
@@ -1162,46 +1165,6 @@ fun EventDetailPopup(
             modifier = Modifier.fillMaxWidth()
         )
     }
-}
-
-@Composable
-fun LargeScreenEventDetailPopup(
-    selectedEvent: Event,
-    onDismissRequest: () -> Unit,
-    onRsvpClick: () -> Unit,
-    userHasRsvped: Boolean = false,
-    isDetailVisible: Boolean = true,
-    modifier: Modifier = Modifier
-) {
-    EventDetailPopup(
-        event = selectedEvent,
-        isCompactScreen = false,
-        onDismissRequest = onDismissRequest,
-        onRsvpClick = onRsvpClick,
-        userHasRsvped = userHasRsvped,
-        isDetailVisible = isDetailVisible,
-        modifier = modifier,
-    )
-}
-
-@Composable
-fun CompactScreenEventDetailPopup(
-    event: Event,
-    onDismissRequest: () -> Unit,
-    onRsvpClick: () -> Unit,
-    userHasRsvped: Boolean = false,
-    isDetailVisible: Boolean = true,
-    modifier: Modifier = Modifier
-) {
-    EventDetailPopup(
-        event = event,
-        isCompactScreen = true,
-        onDismissRequest = onDismissRequest,
-        onRsvpClick = onRsvpClick,
-        userHasRsvped = userHasRsvped,
-        isDetailVisible = isDetailVisible,
-        modifier = modifier,
-    )
 }
 
 @Composable
@@ -1368,6 +1331,7 @@ fun EventDetailContent(
                         DisableSelection {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
+                                    enabled = !isCancelling,
                                     onClick = { onRsvpClick() },
                                     colors = wdwPrimaryButtonColors(),
                                     shape = RoundedCornerShape(12.dp),
@@ -1379,7 +1343,7 @@ fun EventDetailContent(
                                         modifier = Modifier.padding(vertical = 2.dp),
                                     )
                                 }
-                                if (userHasRsvped && onCancelRsvpClick != null) {
+                                if ((userHasRsvped || isCancelling) && onCancelRsvpClick != null) {
                                     OutlinedButton(
                                         enabled = !isCancelling,
                                         onClick = onCancelRsvpClick,
