@@ -127,25 +127,15 @@ fun SettingsPage(
     val isAddingPasskey by viewModel.isAddingPasskey.collectAsStateWithLifecycle()
     val passkeyError by viewModel.passkeyError.collectAsStateWithLifecycle()
 
-    val flags = LocalFeatureFlags.current
-    val visibleCategories = SettingsCategory.entries.filter {
-        if (it == SettingsCategory.NOTIFICATIONS) flags.notificationPreferences else true
-    }
+    val visibleCategories = SettingsCategory.entries
 
     // Hoisted & saveable above isCompactScreen so 840dp resizes and tab switches
     // preserve category, scroll positions, dialogs, and Danger Zone draft (AUTH-04, AUTH-16).
     var selectedCategoryName by rememberSaveable {
-        mutableStateOf((visibleCategories.firstOrNull() ?: SettingsCategory.SECURITY).name)
+        mutableStateOf(SettingsCategory.NOTIFICATIONS.name)
     }
     val selectedCategory = visibleCategories.firstOrNull { it.name == selectedCategoryName }
-        ?: visibleCategories.firstOrNull()
-        ?: SettingsCategory.SECURITY
-
-    LaunchedEffect(visibleCategories) {
-        if (visibleCategories.none { it.name == selectedCategoryName }) {
-            selectedCategoryName = (visibleCategories.firstOrNull() ?: SettingsCategory.SECURITY).name
-        }
-    }
+        ?: SettingsCategory.NOTIFICATIONS
 
     val compactScrollState = rememberScrollState()
     val detailScrollState = rememberScrollState()
@@ -258,8 +248,8 @@ fun SettingsPage(
     // switching sidebar tabs does not trigger duplicate network fetches (AUTH-04, AUTH-16).
     val hasPasskey = userProfile?.hasPasskey ?: false
     val passkeyCount = userProfile?.passkeyCount ?: 0
-    LaunchedEffect(flags.passkeyEnhancements, hasPasskey, passkeyCount) {
-        if (flags.passkeyEnhancements && hasPasskey) {
+    LaunchedEffect(hasPasskey, passkeyCount) {
+        if (hasPasskey) {
             viewModel.fetchPasskeys()
         }
     }
@@ -318,17 +308,15 @@ fun SettingsPage(
                                 .padding(bottom = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            if (flags.notificationPreferences) {
-                                key("notifications") {
-                                    NotificationsSection(
-                                        preferences = userProfile?.notificationPreferences,
-                                        isSaving = isSavingProfile,
-                                        onTogglePreference = { key, value ->
-                                            selectedCategoryName = SettingsCategory.NOTIFICATIONS.name
-                                            viewModel.updateNotificationPreference(key, value)
-                                        }
-                                    )
-                                }
+                            key("notifications") {
+                                NotificationsSection(
+                                    preferences = userProfile?.notificationPreferences,
+                                    isSaving = isSavingProfile,
+                                    onTogglePreference = { key, value ->
+                                        selectedCategoryName = SettingsCategory.NOTIFICATIONS.name
+                                        viewModel.updateNotificationPreference(key, value)
+                                    }
+                                )
                             }
                             key("security") {
                                 SecuritySection(
@@ -336,7 +324,6 @@ fun SettingsPage(
                                     hasPasskey = hasPasskey,
                                     passkeyCount = passkeyCount,
                                     passkeys = passkeys,
-                                    isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
                                     isLoadingPasskeys = isLoadingPasskeys,
                                     isAddingPasskey = isAddingPasskey,
                                     passkeyError = passkeyError,
@@ -507,7 +494,6 @@ fun SettingsPage(
                                                 hasPasskey = hasPasskey,
                                                 passkeyCount = passkeyCount,
                                                 passkeys = passkeys,
-                                                isPasskeyEnhancementsEnabled = flags.passkeyEnhancements,
                                                 isLoadingPasskeys = isLoadingPasskeys,
                                                 isAddingPasskey = isAddingPasskey,
                                                 passkeyError = passkeyError,
@@ -815,7 +801,6 @@ private fun SecuritySection(
     hasPasskey: Boolean,
     passkeyCount: Int,
     passkeys: List<PasskeyInfo>,
-    isPasskeyEnhancementsEnabled: Boolean,
     isLoadingPasskeys: Boolean,
     isAddingPasskey: Boolean,
     passkeyError: String?,
@@ -879,174 +864,116 @@ private fun SecuritySection(
             }
 
             // ── Passkey section ──
-            if (isPasskeyEnhancementsEnabled) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Prefer the live list size for immediate
-                // optimistic updates; fall back to profile count
-                // while the list is still loading.
-                val displayCount = if (passkeys.isNotEmpty())
-                    passkeys.size else passkeyCount
+            // Prefer the live list size for immediate
+            // optimistic updates; fall back to profile count
+            // while the list is still loading.
+            val displayCount = if (passkeys.isNotEmpty())
+                passkeys.size else passkeyCount
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Passkeys ($displayCount/8)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (isPasskeyBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = accent
+                    )
+                }
+            }
+
+            // Passkey error banner
+            if (passkeyError != null) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            errorColor.copy(alpha = 0.14f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Passkeys ($displayCount/8)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (isPasskeyBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = accent
-                        )
-                    }
-                }
-
-                // Passkey error banner
-                if (passkeyError != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                errorColor.copy(alpha = 0.14f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            passkeyError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = errorColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onClearPasskeyError) {
-                            Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-
-                if (isLoadingPasskeys && passkeys.isEmpty()) {
-                    ShimmerHost {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            repeat(passkeyCount.coerceIn(1, 3)) {
-                                PasskeyRowSkeleton()
-                            }
-                        }
-                    }
-                } else if (passkeys.isEmpty() && !hasPasskey) {
-                    Text(
-                        "No passkeys registered. Add one for faster, more secure login.",
+                        passkeyError,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = errorColor,
+                        modifier = Modifier.weight(1f)
                     )
+                    TextButton(onClick = onClearPasskeyError) {
+                        Text(
+                            "Dismiss",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+
+            if (isLoadingPasskeys && passkeys.isEmpty()) {
+                ShimmerHost {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(passkeyCount.coerceIn(1, 3)) {
+                            PasskeyRowSkeleton()
+                        }
+                    }
+                }
+            } else if (passkeys.isEmpty() && !hasPasskey) {
+                Text(
+                    "No passkeys registered. Add one for faster, more secure login.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = onAddPasskey,
+                    enabled = !isPasskeyBusy
+                ) {
+                    Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = accent)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add Passkey", color = accent)
+                }
+            } else {
+                passkeys.forEach { passkey ->
+                    key(passkey.id) {
+                        PasskeyCard(
+                            passkey = passkey,
+                            onRequestDelete = { onRequestDeletePasskey(passkey.id) },
+                            onRequestRename = { onRequestRenamePasskey(passkey.id) },
+                        )
+                    }
+                }
+
+                if (displayCount < 8) {
                     TextButton(
                         onClick = onAddPasskey,
                         enabled = !isPasskeyBusy
                     ) {
                         Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = accent)
                         Spacer(Modifier.width(4.dp))
-                        Text("Add Passkey", color = accent)
+                        Text("Add Another Passkey", color = accent)
                     }
+                    Text(
+                        "You can register up to 8 passkeys",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 } else {
-                    passkeys.forEach { passkey ->
-                        key(passkey.id) {
-                            PasskeyCard(
-                                passkey = passkey,
-                                onRequestDelete = { onRequestDeletePasskey(passkey.id) },
-                                onRequestRename = { onRequestRenamePasskey(passkey.id) },
-                            )
-                        }
-                    }
-
-                    if (displayCount < 8) {
-                        TextButton(
-                            onClick = onAddPasskey,
-                            enabled = !isPasskeyBusy
-                        ) {
-                            Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = accent)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add Another Passkey", color = accent)
-                        }
-                        Text(
-                            "You can register up to 8 passkeys",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text(
-                            "Maximum passkeys reached (8/8)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent
-                        )
-                    }
-                }
-            } else {
-                // Legacy single-row passkey status — uses addAdditionalPasskey so
-                // adding a passkey while authenticated never resets _uiState to Loading (AUTH-09).
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Passkey", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.width(80.dp))
-                        Icon(
-                            if (hasPasskey) Icons.Default.Check else WdwIcons.Cancel,
-                            contentDescription = if (hasPasskey) "Registered" else "Not registered",
-                            tint = if (hasPasskey) statusSuccess else errorColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    if (!hasPasskey) {
-                        TextButton(
-                            onClick = onAddPasskey,
-                            enabled = !isPasskeyBusy,
-                        ) {
-                            Text(
-                                if (isAddingPasskey) "Adding..." else "Add Passkey",
-                                color = accent
-                            )
-                        }
-                    }
-                }
-                if (passkeyError != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                errorColor.copy(alpha = 0.14f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            passkeyError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = errorColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onClearPasskeyError) {
-                            Text(
-                                "Dismiss",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
+                    Text(
+                        "Maximum passkeys reached (8/8)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent
+                    )
                 }
             }
         }

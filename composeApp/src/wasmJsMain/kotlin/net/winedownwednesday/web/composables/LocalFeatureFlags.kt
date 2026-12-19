@@ -12,7 +12,7 @@ import net.winedownwednesday.web.data.models.FeatureFlags
  * Usage:
  * ```
  * val flags = LocalFeatureFlags.current
- * if (flags.deleteDmConversations) { /* show feature */ }
+ * if (flags.chatTimestamps) { /* show feature */ }
  * ```
  */
 val LocalFeatureFlags = compositionLocalOf { FeatureFlags() }

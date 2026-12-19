@@ -405,12 +405,8 @@ private fun MembersListDetailLayout(
     userProfileData:   UserProfileData?,
     footerSlot:        @Composable () -> Unit = {},
 ) {
-    val memberInfoFlags = LocalFeatureFlags.current
-    val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
+    val includeEmailInSearch =
         userProfileData?.isMember == true && uiState is LoginUIState.Authenticated
-    } else {
-        true
-    }
     val filteredSections = remember(memberSections, searchQuery, includeEmailInSearch) {
         memberSections.mapNotNull { section ->
             val filtered = section.members.filter {
@@ -642,12 +638,8 @@ private fun MembersGridLayout(
     userProfileData:   UserProfileData?,
     footerSlot:        @Composable () -> Unit = {},
 ) {
-    val memberInfoFlags = LocalFeatureFlags.current
-    val includeEmailInSearch = if (memberInfoFlags.memberInfoGating) {
+    val includeEmailInSearch =
         userProfileData?.isMember == true && uiState is LoginUIState.Authenticated
-    } else {
-        true
-    }
     val filteredSections = remember(memberSections, searchQuery, includeEmailInSearch) {
         memberSections.mapNotNull { section ->
             val filtered = section.members.filter {
@@ -1042,16 +1034,8 @@ private fun MemberDetailPane(
             ) {
                 MemberDetailField("Role",  member.role)
 
-                val isMemberViewer = userProfileData?.isMember == true
-                        && uiState == LoginUIState.Authenticated
-                val memberInfoFlags = LocalFeatureFlags.current
-                // When memberInfoGating is ON, only members see contact info.
-                // When OFF, contact info is always visible (ungated).
-                val showContactInfo = if (memberInfoFlags.memberInfoGating) {
-                    isMemberViewer
-                } else {
-                    true
-                }
+                val showContactInfo = userProfileData?.isMember == true &&
+                    uiState == LoginUIState.Authenticated
                 AnimatedVisibility(visible = showContactInfo) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         MemberDetailField("Email",    member.email)
@@ -1060,7 +1044,7 @@ private fun MemberDetailPane(
                     }
                 }
                 AnimatedVisibility(
-                    visible = memberInfoFlags.memberInfoGating && !showContactInfo
+                    visible = !showContactInfo
                 ) {
                     Text(
                         text = "Contact details visible to members only",

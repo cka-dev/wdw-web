@@ -786,7 +786,6 @@ fun AppNavigation(
         val showPasskeyPromo by authViewModel
             .showPasskeyPromotion.collectAsStateWithLifecycle()
         val isPasskeyDialogVisible = authAndProfileSettled &&
-            featureFlags.autoPasskeyPrompt &&
             showPasskeyPromo &&
             isLoggedIn &&
             !showContactForm &&

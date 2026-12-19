@@ -218,12 +218,7 @@ fun HomePage(
     val spotlightCarouselIndex by viewModel.spotlightCarouselIndex.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isManualRefreshing.collectAsStateWithLifecycle()
 
-    val featureFlags = LocalFeatureFlags.current
-    val canViewMemberBirthdays = if (featureFlags.memberInfoGating) {
-        isLoggedIn && userProfileData?.isMember == true
-    } else {
-        true
-    }
+    val canViewMemberBirthdays = isLoggedIn && userProfileData?.isMember == true
     val showPastFallback = eventsLoaded &&
         upcomingEvents.isEmpty() &&
         lastError == null &&

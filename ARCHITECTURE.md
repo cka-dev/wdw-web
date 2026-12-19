@@ -83,10 +83,10 @@ To prevent leaking project identifiers and credentials, four JS files are exclud
 - **Shared Backend Logic**: All authentication and credential management (except Passkey verification) happens server-side via Cloud Functions (`changePassword`, `linkPasswordToAccount`, login/registration, and passkey verification).
 - **Custom Token Pattern**: Upon successful validation (Password or Passkey), the backend returns a Firebase Custom Token. The client uses `signInWithCustomToken` to establish the Firebase session.
 - **Bearer Auth Enforcement**: Authenticated endpoints attach `Authorization: Bearer <idToken>` (alongside `X-Firebase-AppCheck` when available), including Profile (`fetchUserProfile`, `updateUserProfile`), FCM (`registerFcmInstanceId`, `unRegisterFcmInstanceId`), Password management (`linkPasswordToAccount`, `changePassword`), RSVP (`addRsvpToEvent`, `cancelRsvp`), Passkeys (`generatePasskeyRegistrationOptions`, `verifyPasskeyRegistrationWithToken`, `getPasskeys`, `deletePasskey`, `renamePasskey`), Stream token (`generateStreamToken`), Moderation (`blockUser`, `unblockUser`, `flagUser`, `flagMessage`, `getBlockedUsers`), Wine Reviews, and `deleteAccount`.
-- **Multi-Passkey Support (`passkeyEnhancements` flag)** & **Auto Passkey Prompt (`autoPasskeyPrompt` flag)**:
+- **Multi-Passkey Support** & **Auto Passkey Prompt** *(permanently enabled; legacy client flags retired)*:
     - Biometric/Hardware key login scoped to the production domain.
     - Users can register multiple passkeys across devices, view saved passkeys with platform-specific icons (`PasskeyInfo` via `GET /getPasskeys`), rename passkeys (`POST /renamePasskey`), and delete passkeys (`POST /deletePasskey`).
-    - When `autoPasskeyPrompt` is enabled, `PasskeyPromotionDialog` in `AppNavigation.kt` prompts authenticated password-only users to set up a passkey (participating in the modal priority chain: `WhatsNew > Passkey > EventPromo`).
+    - `PasskeyPromotionDialog` in `AppNavigation.kt` prompts authenticated password-only users to set up a passkey (participating in the modal priority chain: `WhatsNew > Passkey > EventPromo`).
 - **Device Tracking**: `fetchUserProfile` (`UserProfileRequest`) and `generateStreamToken` send explicit `{ platform: "web", appVersion: BuildConfig.VERSION }` metadata, and web FCM devices are registered via `registerFcmInstanceId` whenever notification permission is already granted or enabled from Chat (no uninvited browser permission prompts).
 - **Credential Management**: The web client offers a dynamic "Settings/Profile" UI that adapts based on user capabilities (e.g., "Add Passkey", passkey list management, password linking for passkey-only accounts, and password change when a password exists).
 - **Password Support**: Standard email/password login, registration, and management via Ktor API calls.
@@ -100,7 +100,7 @@ To prevent leaking project identifiers and credentials, four JS files are exclud
 - **Cleanup**: Tokens are automatically unregistered from the backend upon logout.
 
 ### Content Modules
-- **Event Management & RSVP**: List view with server-first RSVP submission (`addRsvpToEvent` returning `ApiResult<Unit>` with `Authorization: Bearer <idToken>`) and **RSVP Cancellation** (`cancelRsvp` with Bearer auth, gated by `rsvpCancellation` flag) for authenticated users, featuring strict admin-side validation, `rsvpDeadline` enforcement, chronological descending default sorts, and native `HtmlElementView` `<video>` playback in event galleries (`KmpVideoPlayer`).
+- **Event Management & RSVP**: List view with server-first RSVP submission (`addRsvpToEvent` returning `ApiResult<Unit>` with `Authorization: Bearer <idToken>`) and **RSVP Cancellation** (`cancelRsvp` with Bearer auth, permanently enabled on both upcoming RSVP'd `EventCard` items and `EventDetailPopup` modals) for authenticated users, featuring strict admin-side validation, `rsvpDeadline` enforcement, chronological descending default sorts, and native `HtmlElementView` `<video>` playback in event galleries (`KmpVideoPlayer`).
 - **Content Sharing & Deep Linking**: All major content types (Events, Wines, Members, Blog, Podcasts) support sharing via `ShareUtils.kt`:
     - **Share URLs**: Path-based format (`/share/event/123`) routed through the `serveOgPreview` Cloud Function, which responds with **HTTP `200` HTML** containing dynamic Open Graph / Twitter Card meta tags plus a `<meta http-equiv="refresh">` redirect to the SPA hash deep link (`/#events?eventId=123`). Returning `200` HTML with meta-refresh works reliably across both social link crawlers and real browsers.
     - **Desktop**: Copies bare URL to clipboard via Compose `LocalClipboard` (`ClipEntry.withPlainText` via `rememberShareOrCopy()`). Native `navigator.share()` is restricted to mobile devices (touch + narrow viewport) to avoid macOS share sheet UX issues.
@@ -212,9 +212,9 @@ To prevent leaking project identifiers and credentials, four JS files are exclud
 ### Settings Page (`SettingsPage.kt`)
 A dedicated **Settings** page accessible via a button on the Profile page (navigates to `Route.Settings`).
 
-- **Layout**: Sidebar + detail pane on wide screens (GitHub/Google settings pattern), stacked cards on compact. Categories: **Notifications** (when `notificationPreferences` flag is enabled), **Security**, **Privacy & Moderation**, and **Danger Zone**.
-- **Notifications Section** (`SettingsCategory.NOTIFICATIONS`, gated by `notificationPreferences` flag): Per-category toggles backed by `UserProfileData.notificationPreferences` (`eventReminders`, `chatMessages`, `communityUpdates`, `rsvpConfirmations`, `marketing`), persisted via `updateUserProfile`.
-- **Security Section**: Shows password/passkey status with ✓/✗ indicators. Actions: Change Password, Link Password (passkey-only users), Add Passkey, and (when `passkeyEnhancements` is enabled) full multi-passkey management listing registered devices with platform icons (`WdwIcons.PhoneAndroid`, `PhoneIphone`, `Computer`, `Key`), inline rename, and delete.
+- **Layout**: Sidebar + detail pane on wide screens (GitHub/Google settings pattern), stacked cards on compact. Categories: **Notifications**, **Security**, **Privacy & Moderation**, and **Danger Zone** (all permanently visible).
+- **Notifications Section** (`SettingsCategory.NOTIFICATIONS`): Per-category toggles backed by `UserProfileData.notificationPreferences` (`eventReminders`, `chatMessages`, `communityUpdates`, `rsvpConfirmations`, `marketing`), persisted via `updateUserProfile`.
+- **Security Section**: Shows password status with ✓/✗ indicators and full multi-passkey management (permanently enabled, up to 8 passkeys with platform icons `WdwIcons.PhoneAndroid`, `PhoneIphone`, `Computer`, `Key`, inline rename, and delete). Actions: Change Password, Link Password (passkey-only users), Add / Add Another Passkey.
 - **Privacy & Moderation Section**: Displays blocked users with count badge, initial-letter avatar fallback, and per-user Unblock button with confirmation dialog. Loading states during async operations.
 - **Danger Zone Section**: Account deletion with typed confirmation (moved from Profile page).
 - **Email Verification**: Uses Firebase client-side `sendEmailVerification()` SDK directly (via `FirebaseBridge`) instead of the legacy `/sendEmailVerification` server endpoint.
@@ -244,7 +244,7 @@ Server-driven launch modals delivered through `getInitialData?platform=web` and 
 
 #### Event Promo (`EventPromoDialog.kt`)
 - **Data Flow**: `getInitialData?platform=web` returns nullable `eventPromo: EventPromo` (`eventId`, `heroImageUrl`, `tagline`, `ctaText`, `promoEndDate`, `eventName`, `eventDate`, `eventLocation`, `eventImageUrl`). Stored in `AppRepository.eventPromo` StateFlow.
-- **Gating**: Requires `featureFlags.eventPromo == true`, non-expired `promoEndDate`, user has not already RSVP'd to `eventId`, and no higher-priority modal (`WhatsNew` or `autoPasskeyPrompt`) is active.
+- **Gating**: Requires `featureFlags.eventPromo == true`, non-expired `promoEndDate`, user has not already RSVP'd to `eventId`, and no higher-priority modal (`WhatsNew` or Passkey Promotion) is active.
 - **UI & Urgency**: Full-bleed hero image with gradient overlay, event details, urgency badge when ≤ 2 days remain, primary RSVP CTA navigating directly to the event, and "Maybe Later" dismiss.
 - **Seen Tracking**: Persisted in `localStorage` under `event_promo_seen_<eventId>` and `event_promo_urgency_seen_<eventId>`.
 
@@ -600,10 +600,12 @@ Server-side feature flag config
 
 ```kotlin
 val flags = LocalFeatureFlags.current
-if (flags.deleteDmConversations) {
-    // Show delete button on DM channels
+if (flags.chatTimestamps) {
+    // Render smart timestamps ("Yesterday, 3:45 PM", "Jun 13, 3:45 PM")
 }
 ```
+
+Active Web flags in `FeatureFlags.kt`: `onboardingEnforcement`, `whatsNew`, `chatTimestamps`, `mentionAll`, and `eventPromo`. Seven matured flags (`deleteDmConversations`, `mentionsAutocomplete`, `memberInfoGating`, `rsvpCancellation`/`cancelRsvp`, `notificationPreferences`, `passkeyEnhancements`, `autoPasskeyPrompt`) were permanently enabled and retired from Web (`ignoreUnknownKeys = true` safely ignores retired/mobile/server keys returned by `getInitialData`).
 
 ### Failure Contingency
 

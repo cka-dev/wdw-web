@@ -33,23 +33,14 @@ import kotlinx.serialization.Serializable
  * Usage:
  * ```
  * val flags = LocalFeatureFlags.current
- * if (flags.deleteDmConversations) { ... }
+ * if (flags.chatTimestamps) { ... }
  * ```
  */
 @Serializable
 data class FeatureFlags(
-    // ── Stable features (default ON — survive outages) ──
-    val deleteDmConversations: Boolean = true,
-    val mentionsAutocomplete: Boolean = true,
-    val memberInfoGating: Boolean = true,
-
-    // ── New / experimental (default OFF — hidden until ready) ──
+    // ── Active rollout / remote-configured flags (default OFF — hidden until enabled) ──
     val onboardingEnforcement: Boolean = false,
-    val notificationPreferences: Boolean = false,
-    val rsvpCancellation: Boolean = false,
     val whatsNew: Boolean = false,
-    val passkeyEnhancements: Boolean = false,
-    val autoPasskeyPrompt: Boolean = false,
     val chatTimestamps: Boolean = false,
     val mentionAll: Boolean = false,
     val eventPromo: Boolean = false,
