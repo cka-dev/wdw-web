@@ -68,6 +68,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -131,6 +132,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -483,27 +485,120 @@ private fun ChatLoadingSkeleton(
     }
 }
 
+@Composable
+private fun ProfileIncompleteChatOverlay(
+    message: String?,
+    onCompleteProfile: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDarkTheme.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = wdwAccentSurface(isDark),
+                modifier = Modifier.size(80.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = WdwIcons.Chat,
+                        contentDescription = null,
+                        tint = wdwAccentColor(isDark),
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+            }
+            Text(
+                text = "Complete Your Profile",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = message?.takeIf { it.isNotBlank() }
+                    ?: "Complete your profile and verify your email to join Bubbly Chat.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Button(
+                onClick = onCompleteProfile,
+                colors = wdwPrimaryButtonColors(isDark),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 320.dp)
+                    .heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = "Complete Profile",
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MessagingScreen(
     isCompactScreen: Boolean,
+    isProfileIncomplete: Boolean = false,
+    didResolveProfile: Boolean = true,
+    onOpenOnboarding: () -> Unit = {},
     onNavigateToEvents: (eventName: String) -> Unit = {},
     onNavigateToWines: (wineName: String) -> Unit = {},
     onNavigateToEventById: (eventId: Long) -> Unit = {},
     onNavigateToWineById: (wineId: Long) -> Unit = {},
 ) {
-    // ── Onboarding enforcement gate ──
     val flags = LocalFeatureFlags.current
-    if (flags.onboardingEnforcement) {
-        val authVm: net.winedownwednesday.web.viewmodels.AuthPageViewModel =
-            org.koin.compose.koinInject()
-        val profile by authVm.profileData.collectAsStateWithLifecycle()
-        val isFetchingProfile by authVm.isFetchingProfile.collectAsStateWithLifecycle()
-        val profileFetchFailed by authVm.profileFetchFailed.collectAsStateWithLifecycle()
-        val userEmail by authVm.email.collectAsStateWithLifecycle()
-        val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
-        val currentProfile = profile
+    val viewModel: MessagingViewModel = koinInject()
+    val authVm: net.winedownwednesday.web.viewmodels.AuthPageViewModel = koinInject()
+    val profile by authVm.profileData.collectAsStateWithLifecycle()
+    val isFetchingProfile by authVm.isFetchingProfile.collectAsStateWithLifecycle()
+    val profileFetchFailed by authVm.profileFetchFailed.collectAsStateWithLifecycle()
+    val userEmail by authVm.email.collectAsStateWithLifecycle()
+    val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+    val profileIncompleteError by viewModel.profileIncompleteError.collectAsStateWithLifecycle()
+    val vinoRsvpProfileIncompleteMessage by viewModel.vinoRsvpProfileIncompleteMessage.collectAsStateWithLifecycle()
 
+    val currentProfile = profile
+    val effectiveProfileIncomplete = isProfileIncomplete || (
+        flags.onboardingEnforcement &&
+            currentProfile != null &&
+            !currentProfile.isEffectivelyOnboardingComplete
+    )
+    val effectiveDidResolveProfile = didResolveProfile || currentProfile != null
+
+    // Auto-reconnect Stream Chat immediately when profile graduates from incomplete -> complete
+    // OR on returning to MessagingScreen after clearing a server 403 profile_incomplete error.
+    var wasProfileIncomplete by remember { mutableStateOf(effectiveProfileIncomplete) }
+    LaunchedEffect(effectiveProfileIncomplete, effectiveDidResolveProfile, profileIncompleteError) {
+        if (!effectiveProfileIncomplete &&
+            effectiveDidResolveProfile &&
+            (wasProfileIncomplete || profileIncompleteError != null)
+        ) {
+            viewModel.clearProfileIncompleteAndReconnect()
+            viewModel.fetchBlockedUsers()
+        }
+        wasProfileIncomplete = effectiveProfileIncomplete
+    }
+
+    // ── Onboarding enforcement gate (pre-connect & mid-session 403 profile_incomplete) ──
+    if (flags.onboardingEnforcement) {
         when {
             currentProfile == null && isFetchingProfile -> {
                 ChatLoadingSkeleton(isCompactScreen = isCompactScreen)
@@ -533,45 +628,17 @@ fun MessagingScreen(
                 }
                 return
             }
-            currentProfile != null && !currentProfile.isOnboardingComplete -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "Profile incomplete",
-                            tint = WdwOrange,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Text(
-                            text = "Complete your profile to start chatting",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text = "Your name, phone number, and email " +
-                                "verification are required.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-                return
-            }
         }
     }
 
-    val viewModel: MessagingViewModel = koinInject()
+    if (effectiveProfileIncomplete || profileIncompleteError != null) {
+        ProfileIncompleteChatOverlay(
+            message = profileIncompleteError,
+            onCompleteProfile = onOpenOnboarding,
+        )
+        return
+    }
+
     val streamToken by viewModel.streamToken.collectAsStateWithLifecycle()
     val effectiveCurrentUserId by viewModel.effectiveCurrentUserId.collectAsStateWithLifecycle()
     val currentUserId = streamToken?.userId ?: effectiveCurrentUserId
@@ -1127,6 +1194,44 @@ fun MessagingScreen(
         NewChatDialogHost(
             viewModel = viewModel,
             onDismiss = { viewModel.setShowNewChatDialog(false) },
+        )
+    }
+
+    vinoRsvpProfileIncompleteMessage?.let { gateMessage ->
+        AlertDialog(
+            onDismissRequest = { viewModel.clearVinoRsvpProfileIncompleteMessage() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = {
+                Text(
+                    text = "Complete Your Profile",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = { Text(gateMessage) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearVinoRsvpProfileIncompleteMessage()
+                        onOpenOnboarding()
+                    },
+                    colors = wdwPrimaryButtonColors(),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text("Complete Profile")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.clearVinoRsvpProfileIncompleteMessage() },
+                ) {
+                    Text(
+                        text = "Not Now",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
         )
     }
 }

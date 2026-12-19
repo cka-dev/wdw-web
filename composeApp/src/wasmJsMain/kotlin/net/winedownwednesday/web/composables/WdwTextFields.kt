@@ -24,11 +24,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -127,8 +128,9 @@ fun WdwSecurePasswordField(
     imeAction: ImeAction = ImeAction.Done,
     onKeyboardAction: KeyboardActionHandler? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+    visibilityResetKey: Any? = Unit,
 ) {
-    var passwordVisible by rememberSaveable { mutableStateOf(false) }
+    var passwordVisible by remember(visibilityResetKey) { mutableStateOf(false) }
 
     OutlinedSecureTextField(
         state = state,
@@ -150,6 +152,7 @@ fun WdwSecurePasswordField(
             IconButton(
                 onClick = { passwordVisible = !passwordVisible },
                 enabled = enabled,
+                modifier = Modifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = if (passwordVisible) {
@@ -181,9 +184,12 @@ fun WdwPhoneOutlinedTextField(
     onPhoneChange: (String) -> Unit,
     label: @Composable TextFieldLabelScope.() -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     isError: Boolean = false,
     supportingText: (@Composable () -> Unit)? = null,
+    imeAction: ImeAction = ImeAction.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
     val sanitizedInitial = remember {
@@ -201,13 +207,18 @@ fun WdwPhoneOutlinedTextField(
     OutlinedTextField(
         state = state,
         label = label,
+        placeholder = placeholder,
         enabled = enabled,
         isError = isError,
         supportingText = supportingText,
         inputTransformation = NanpInputTransformation,
         outputTransformation = NanpOutputTransformation,
         lineLimits = TextFieldLineLimits.SingleLine,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = imeAction,
+        ),
+        onKeyboardAction = onKeyboardAction,
         colors = colors,
         modifier = modifier,
     )
@@ -234,6 +245,7 @@ fun WdwOutlinedTextField(
     inputTransformation: InputTransformation? = null,
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.Default,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    onKeyboardAction: KeyboardActionHandler? = null,
     interactionSource: MutableInteractionSource? = null,
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
 ) {
@@ -257,6 +269,7 @@ fun WdwOutlinedTextField(
         inputTransformation = inputTransformation,
         lineLimits = lineLimits,
         keyboardOptions = keyboardOptions,
+        onKeyboardAction = onKeyboardAction,
         interactionSource = interactionSource,
         colors = colors,
     )

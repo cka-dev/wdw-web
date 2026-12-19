@@ -288,4 +288,32 @@ object WdwIcons {
             "M6 3v6c0 2.97 2.16 5.43 5 5.91V19H8v2h8v-2h-3v-4.09c2.84-.48 5-2.94 5-5.91V3zm10 5H8V5h8z",
         )
     }
+
+    val AddAPhoto: ImageVector by lazy {
+        materialIcon(
+            name = "WdwIcons.AddAPhoto",
+            "M3 4V1h2v3h3v2H5v3H3V6H0V4zm3 6V7h3V4h7l1.83 2H21c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V10zm7 9c2.76 0 5-2.24 5-5s-2.24-5-5-5s-5 2.24-5 5s2.24 5 5 5m-3.2-5c0 1.77 1.43 3.2 3.2 3.2s3.2-1.43 3.2-3.2s-1.43-3.2-3.2-3.2s-3.2 1.43-3.2 3.2",
+        )
+    }
+
+    val MarkEmailRead: ImageVector by lazy {
+        materialIcon(
+            name = "WdwIcons.MarkEmailRead",
+            "M12 19a6.995 6.995 0 0 1 10-6.32V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h8.08c-.05-.33-.08-.66-.08-1M4 6l8 5l8-5v2l-8 5l-8-5zm13.34 16l-3.54-3.54l1.41-1.41l2.12 2.12l4.24-4.24L23 16.34z",
+        )
+    }
+
+    val DeleteOutline: ImageVector by lazy {
+        materialIcon(
+            name = "WdwIcons.DeleteOutline",
+            "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6zM8 9h8v10H8zm7.5-5l-1-1h-5l-1 1H5v2h14V4z",
+        )
+    }
+
+    val CheckCircle: ImageVector by lazy {
+        materialIcon(
+            name = "WdwIcons.CheckCircle",
+            "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10-4.48 10-10S17.52 2 12 2m-2 15l-5-5l1.41-1.41L10 14.17l7.59-7.59L19 8z",
+        )
+    }
 }

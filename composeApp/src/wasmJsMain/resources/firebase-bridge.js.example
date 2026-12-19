@@ -421,6 +421,21 @@ window.wdwFirebaseBridge = {
         return this.auth?.currentUser;
     },
 
+    reloadCurrentUser: async function() {
+        if (!this.auth?.currentUser) {
+            throw new Error("[auth/user-token-expired] No user signed in");
+        }
+        try {
+            await this.auth.currentUser.reload();
+            const u = this.auth.currentUser;
+            return u ? { uid: u.uid, email: u.email, emailVerified: !!u.emailVerified } : null;
+        } catch (err) {
+            const code = err && typeof err.code === 'string' ? err.code : '';
+            const msg = (err && err.message) ? err.message : String(err);
+            throw new Error(code ? `[${code}] ${msg}` : msg);
+        }
+    },
+
     getIdToken: async function(forceRefresh = false) {
         if (!this.auth?.currentUser) return null;
         return await this.auth.currentUser.getIdToken(!!forceRefresh);
@@ -466,7 +481,7 @@ window.wdwFirebaseBridge = {
                 // Warm App Check in the background for authenticated sessions
                 this._ensureAppCheck().catch(() => {});
             }
-            callback(user ? { uid: user.uid, email: user.email } : null);
+            callback(user ? { uid: user.uid, email: user.email, emailVerified: !!user.emailVerified } : null);
         });
         return this._authUnsubscribe;
     },
@@ -532,9 +547,17 @@ window.wdwFirebaseBridge = {
     },
 
     sendEmailVerification: async function() {
-        if (!this.auth?.currentUser) throw new Error("No user signed in");
+        if (!this.auth?.currentUser) {
+            throw new Error("[auth/user-token-expired] No user signed in");
+        }
         if (!this._sendEmailVerification) throw new Error("Auth not initialized");
-        return await this._sendEmailVerification(this.auth.currentUser);
+        try {
+            return await this._sendEmailVerification(this.auth.currentUser);
+        } catch (err) {
+            const code = err && typeof err.code === 'string' ? err.code : '';
+            const msg = (err && err.message) ? err.message : String(err);
+            throw new Error(code ? `[${code}] ${msg}` : msg);
+        }
     },
 
     searchTenorGifs: function(query, callback) {

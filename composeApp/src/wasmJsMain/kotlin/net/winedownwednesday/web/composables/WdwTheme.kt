@@ -19,12 +19,28 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 // ── Accent / brand colours ────────────────────────────────────────────────
-val WdwOrange          = Color(0xFFFF7F33)  // Vibrant brand accent for dark surfaces & icons
-val WdwOrangeLightText = Color(0xFFC24E00)  // ≥ 4.6:1 WCAG AA orange ink on warm ivory/white
-val WdwOrangeButton    = Color(0xFFC84F00)  // ≥ 4.5:1 WCAG AA orange fill with white button text
-val WdwBurgundy        = Color(0xFF800020)
-val WdwBurgundyLight   = Color(0xFF7A1830)
-val WdwWineBackdrop    = Color(0xFFF7F3EC)  // Editorial warm ivory showcase frame for bottle photography
+val WdwOrange                 = Color(0xFFFF7F33)  // Vibrant brand decorative accent (icons/bars/rings)
+val WdwOrangeLightText        = Color(0xFFA84208)  // ≥ 5.0:1 WCAG AA orange ink on Light canvas/surface/variant/callout
+val WdwOrangeButton           = Color(0xFFB84A0A)  // ≥ 5.22:1 WCAG AA orange fill with white text (Light)
+val WdwBannerFillLight        = Color(0xFFB84A0A)  // 5.22:1 WCAG AA white-text banner & primary CTA fill (Light)
+val WdwBannerFillDark         = Color(0xFFC24E10)  // 4.78:1 WCAG AA white-text banner & primary CTA fill (Dark)
+val WdwAccentSurfaceLight     = Color(0xFFFCECE2)  // Tinted callout surface (Light)
+val WdwAccentSurfaceDark      = Color(0xFF2B1B12)  // Tinted callout surface (Dark)
+val WdwSuccessLight           = Color(0xFF2E7D32)  // ≥ 4.5:1 WCAG AA success text/icon & white-text button fill (Light)
+val WdwSuccessDark            = Color(0xFF4CAF50)  // ≥ 7.0:1 WCAG AA success text/icon on Dark surface
+val WdwSuccessSurfaceLight    = Color(0xFFE8F5E9)  // Tinted verified-email surface (Light)
+val WdwSuccessSurfaceDark     = Color(0xFF132615)  // Tinted verified-email surface (Dark)
+val WdwDangerLight            = Color(0xFFC62828)  // ≥ 4.8:1 WCAG AA danger text/icon (Light)
+val WdwDangerDark             = Color(0xFFFF6B6B)  // ≥ 6.2:1 WCAG AA danger text/icon (Dark)
+val WdwDangerSurfaceLight     = Color(0xFFFDECEC)  // Error banner surface (Light)
+val WdwDangerSurfaceDark      = Color(0xFF2A1111)  // Error banner surface (Dark)
+val WdwDisabledFillLight      = Color(0xFFDFD5CA)  // Disabled button fill (Light)
+val WdwDisabledTextLight      = Color(0xFF5C4F4C)  // ≥ 5.0:1 WCAG AA disabled button label (Light)
+val WdwDisabledFillDark       = Color(0xFF352E31)  // Disabled button fill (Dark)
+val WdwDisabledTextDark       = Color(0xFFB2A7A2)  // ≥ 5.2:1 WCAG AA disabled button label (Dark)
+val WdwBurgundy               = Color(0xFF800020)
+val WdwBurgundyLight          = Color(0xFF7A1830)
+val WdwWineBackdrop           = Color(0xFFF7F3EC)  // Editorial warm ivory showcase frame for bottle photography
 const val VinoAvatarUrl =
     "https://storage.googleapis.com/" +
     "wdw-app-52a3c.firebasestorage.app/" +
@@ -152,34 +168,72 @@ val LocalIsDarkTheme = staticCompositionLocalOf { true }
 
 /**
  * Returns a WCAG AA compliant WDW orange text/link/active-icon accent for the
- * active theme (`#FF7F33` on dark surfaces, `#C24E00` on light ivory surfaces).
+ * active theme (`#FF7F33` on dark surfaces, `#A84208` on light ivory surfaces).
  */
 @Composable
 fun wdwAccentColor(isDark: Boolean = LocalIsDarkTheme.current): Color =
     if (isDark) WdwOrange else WdwOrangeLightText
 
 /**
- * Primary filled CTA button colors with ≥ 4.5:1 WCAG AA contrast (`#C84F00`
- * fill with crisp white ink in both Dark and Light modes).
+ * Mandatory WCAG AA (`>= 4.5:1`) fill for ALL white-text (`#FFFFFF`) orange
+ * banners and primary CTAs (`#B84A0A` Light [5.22:1] / `#C24E10` Dark [4.78:1]).
  */
 @Composable
-fun wdwPrimaryButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
-    containerColor = WdwOrangeButton,
-    contentColor = Color.White,
-    disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
-    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
-)
+fun wdwBannerFill(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwBannerFillDark else WdwBannerFillLight
+
+@Composable
+fun wdwAccentSurface(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwAccentSurfaceDark else WdwAccentSurfaceLight
+
+@Composable
+fun wdwSuccessColor(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwSuccessDark else WdwSuccessLight
+
+@Composable
+fun wdwSuccessSurface(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwSuccessSurfaceDark else WdwSuccessSurfaceLight
+
+@Composable
+fun wdwDangerColor(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwDangerDark else WdwDangerLight
+
+@Composable
+fun wdwDangerSurface(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwDangerSurfaceDark else WdwDangerSurfaceLight
+
+@Composable
+fun wdwDisabledButtonFill(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwDisabledFillDark else WdwDisabledFillLight
+
+@Composable
+fun wdwDisabledButtonText(isDark: Boolean = LocalIsDarkTheme.current): Color =
+    if (isDark) WdwDisabledTextDark else WdwDisabledTextLight
+
+/**
+ * Primary filled CTA button colors with ≥ 4.78:1 WCAG AA contrast in both Dark
+ * and Light modes, and ≥ 4.5:1 contrast for disabled states.
+ */
+@Composable
+fun wdwPrimaryButtonColors(isDark: Boolean = LocalIsDarkTheme.current): ButtonColors =
+    ButtonDefaults.buttonColors(
+        containerColor = wdwBannerFill(isDark),
+        contentColor = Color.White,
+        disabledContainerColor = wdwDisabledButtonFill(isDark),
+        disabledContentColor = wdwDisabledButtonText(isDark),
+    )
 
 /**
  * Secondary burgundy CTA button colors with high contrast in both themes.
  */
 @Composable
-fun wdwBurgundyButtonColors(): ButtonColors = ButtonDefaults.buttonColors(
-    containerColor = WdwBurgundy,
-    contentColor = Color.White,
-    disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
-    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
-)
+fun wdwBurgundyButtonColors(isDark: Boolean = LocalIsDarkTheme.current): ButtonColors =
+    ButtonDefaults.buttonColors(
+        containerColor = WdwBurgundy,
+        contentColor = Color.White,
+        disabledContainerColor = wdwDisabledButtonFill(isDark),
+        disabledContentColor = wdwDisabledButtonText(isDark),
+    )
 
 /**
  * Theme-aware `OutlinedTextField` colors that adapt cleanly between Dark Mode

@@ -33,6 +33,7 @@ import net.winedownwednesday.web.data.models.PublicKeyCredentialCreationOptions
 import net.winedownwednesday.web.data.models.PublicKeyCredentialRequestOptions
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
+import net.winedownwednesday.web.data.models.UpdateUserProfileRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.WhatsNew
 import net.winedownwednesday.web.data.models.EventPromo
@@ -580,8 +581,10 @@ class AppRepository (
         return remoteDataSource.fetchUserProfileResult(userEmail)
     }
 
-    suspend fun saveProfileToServer(userProfileData: UserProfileData): Boolean {
-        return remoteDataSource.updateProfile(userProfileData)
+    suspend fun saveProfileToServer(
+        request: UpdateUserProfileRequest
+    ): ApiResult<UserProfileData?> {
+        return remoteDataSource.updateProfile(request)
     }
 
     suspend fun addRsvpToEvent(rsvp: RSVPRequest): ApiResult<Unit> {

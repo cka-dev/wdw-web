@@ -52,35 +52,35 @@ import androidx.compose.ui.unit.sp
 import kotlinx.browser.localStorage
 import kotlinx.browser.window
 import net.winedownwednesday.web.data.models.EventPromo
+import net.winedownwednesday.web.utils.WdwLocalDate
 
-private val AccentOrange = Color(0xFFE8833A)
-private val UrgencyRed = Color(0xFFE53E3E)
+private val AccentOrange = Color(0xFFFF7F33)
+private val UrgencyRed = Color(0xFFC62828)
 private val DarkBg = Color(0xFF0A0A14)
-private const val SEEN_PREFIX = "event_promo_seen_"
-private const val URGENCY_PREFIX = "event_promo_urgency_seen_"
+private const val SEEN_PREFIX = "wdw_event_promo_seen_"
+private const val URGENCY_PREFIX = "wdw_event_promo_urgency_seen_"
+private const val LEGACY_SEEN_PREFIX = "event_promo_seen_"
+private const val LEGACY_URGENCY_PREFIX = "event_promo_urgency_seen_"
 
-// ── JS interop for date calculations ───────────────────
+private fun parsePromoEndLocalDate(promoEndDate: String): WdwLocalDate? {
+    val isoDay = promoEndDate.trim().take(10)
+    if (isoDay.length < 10) return null
+    return runCatching { WdwLocalDate.parse(isoDay) }.getOrNull()
+}
 
-/**
- * Returns today's date as "YYYY-MM-DD" using JS Date.
- */
-@JsFun("() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }")
-private external fun jsTodayIso(): String
+private fun daysUntilInTimezone(promoEndDate: String, timezone: String?): Int? {
+    val endDate = parsePromoEndLocalDate(promoEndDate) ?: return null
+    val tz = CalendarUtils.resolveTimezone(timezone)
+    val today = CalendarUtils.todayInTimezone(tz)
+    return (endDate.toEpochDays() - today.toEpochDays()).toInt()
+}
 
-private const val INVALID_DAYS_SENTINEL = Int.MIN_VALUE
+// ── Seen-tracking helpers (UID-scoped in localStorage, sessionStorage for guests) ──
 
-/**
- * Returns the number of days between today and the
- * given ISO date or timestamp string (positive = future, negative = past).
- * Returns [INVALID_DAYS_SENTINEL] if [endDate] cannot be parsed.
- */
-@JsFun("(endDate) => { try { const raw = String(endDate || '').trim(); if (!raw) return -2147483648; const end = new Date(raw.indexOf('T') >= 0 ? raw : raw + 'T23:59:59'); const endMs = end.getTime(); if (!Number.isFinite(endMs)) return -2147483648; return Math.ceil((endMs - Date.now()) / (1000 * 60 * 60 * 24)); } catch (_) { return -2147483648; } }")
-private external fun jsDaysUntil(endDate: String): Int
-
-// ── Seen-tracking helpers ──────────────────────────────
-
-private fun normalizedPromoUserKey(userKey: String?): String? =
-    userKey?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+private fun normalizedPromoUserKey(userKey: String?): String? {
+    val trimmed = userKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return if (trimmed.contains("@")) trimmed.lowercase() else trimmed
+}
 
 private fun promoStorageKey(prefix: String, eventId: Long, userKey: String?): String {
     val norm = normalizedPromoUserKey(userKey)
@@ -88,18 +88,18 @@ private fun promoStorageKey(prefix: String, eventId: Long, userKey: String?): St
 }
 
 /**
- * Returns true if the user has already dismissed
- * the promo for the given event.
- * Scoped per authenticated user in localStorage; anonymous visits use sessionStorage
+ * Returns true if the user has already dismissed the promo for the given event.
+ * Scoped per authenticated UID in localStorage; anonymous visits use sessionStorage
  * so logged-out dismissals never suppress promos after sign-in or for other users.
  */
 fun isPromoSeen(eventId: Long, userKey: String? = null): Boolean =
     runCatching {
-        val key = promoStorageKey(SEEN_PREFIX, eventId, userKey)
-        if (normalizedPromoUserKey(userKey) != null) {
-            localStorage.getItem(key) != null
+        val norm = normalizedPromoUserKey(userKey)
+        if (norm != null) {
+            localStorage.getItem(promoStorageKey(SEEN_PREFIX, eventId, norm)) != null ||
+                localStorage.getItem(promoStorageKey(LEGACY_SEEN_PREFIX, eventId, norm.lowercase())) != null
         } else {
-            window.sessionStorage.getItem(key) != null
+            window.sessionStorage.getItem(promoStorageKey(SEEN_PREFIX, eventId, null)) != null
         }
     }.getOrDefault(false)
 
@@ -109,11 +109,12 @@ fun isPromoSeen(eventId: Long, userKey: String? = null): Boolean =
  */
 fun isPromoUrgencySeen(eventId: Long, userKey: String? = null): Boolean =
     runCatching {
-        val key = promoStorageKey(URGENCY_PREFIX, eventId, userKey)
-        if (normalizedPromoUserKey(userKey) != null) {
-            localStorage.getItem(key) != null
+        val norm = normalizedPromoUserKey(userKey)
+        if (norm != null) {
+            localStorage.getItem(promoStorageKey(URGENCY_PREFIX, eventId, norm)) != null ||
+                localStorage.getItem(promoStorageKey(LEGACY_URGENCY_PREFIX, eventId, norm.lowercase())) != null
         } else {
-            window.sessionStorage.getItem(key) != null
+            window.sessionStorage.getItem(promoStorageKey(URGENCY_PREFIX, eventId, null)) != null
         }
     }.getOrDefault(false)
 
@@ -123,13 +124,10 @@ fun isPromoUrgencySeen(eventId: Long, userKey: String? = null): Boolean =
  */
 fun markPromoSeen(eventId: Long, isUrgent: Boolean, userKey: String? = null) {
     try {
-        val seenKey = promoStorageKey(SEEN_PREFIX, eventId, userKey)
-        val urgencyKey = promoStorageKey(URGENCY_PREFIX, eventId, userKey)
-        val storage = if (normalizedPromoUserKey(userKey) != null) {
-            localStorage
-        } else {
-            window.sessionStorage
-        }
+        val norm = normalizedPromoUserKey(userKey)
+        val seenKey = promoStorageKey(SEEN_PREFIX, eventId, norm)
+        val urgencyKey = promoStorageKey(URGENCY_PREFIX, eventId, norm)
+        val storage = if (norm != null) localStorage else window.sessionStorage
         storage.setItem(seenKey, "seen")
         if (isUrgent) {
             storage.setItem(urgencyKey, "seen")
@@ -139,52 +137,48 @@ fun markPromoSeen(eventId: Long, isUrgent: Boolean, userKey: String? = null) {
 }
 
 /**
- * Returns true if the promo end date is within 2 days.
+ * Returns true if the promo end date is within 0..2 days in the event's IANA timezone
+ * (defaulting to America/New_York).
  */
-fun isPromoUrgent(promoEndDate: String): Boolean {
+fun isPromoUrgent(promoEndDate: String, timezone: String? = null): Boolean {
     if (promoEndDate.isBlank()) return false
-    val days = jsDaysUntil(promoEndDate)
-    if (days == INVALID_DAYS_SENTINEL) return false
+    val days = daysUntilInTimezone(promoEndDate, timezone) ?: return false
     return days in 0..2
 }
 
 /**
- * Returns true if the promo has expired.
+ * Returns true if the promo has expired in the event's IANA timezone.
  */
-fun isPromoExpired(promoEndDate: String): Boolean {
-    val trimmed = promoEndDate.trim()
-    if (trimmed.isEmpty()) return false
-    val isoDay = trimmed.take(10)
-    if (isoDay.length < 10) return false
-    val today = jsTodayIso()
-    return today > isoDay
+fun isPromoExpired(promoEndDate: String, timezone: String? = null): Boolean {
+    if (promoEndDate.isBlank()) return false
+    val days = daysUntilInTimezone(promoEndDate, timezone) ?: return false
+    return days < 0
 }
 
 /**
- * Computes how many days remain until the promo end date.
+ * Computes how many days remain until the promo end date in the event's IANA timezone.
  * Returns null if no end date or if [promoEndDate] is malformed.
  */
-fun promoDaysLeft(promoEndDate: String): Int? {
+fun promoDaysLeft(promoEndDate: String, timezone: String? = null): Int? {
     if (promoEndDate.isBlank()) return null
-    val days = jsDaysUntil(promoEndDate)
-    if (days == INVALID_DAYS_SENTINEL) return null
+    val days = daysUntilInTimezone(promoEndDate, timezone) ?: return null
     return days.coerceAtLeast(0)
 }
 
 /**
  * Decides whether to show the promo for a given event.
  * - First time: always show
- * - Already seen: only re-show if urgent AND urgency
+ * - Already seen: only re-show if urgent (0..2 days in event timezone) AND urgency
  *   hasn't been dismissed yet
  */
 fun shouldShowPromo(
     eventId: Long,
     promoEndDate: String,
     userKey: String? = null,
+    timezone: String? = null,
 ): Boolean {
     if (!isPromoSeen(eventId, userKey)) return true
-    // Already seen — check urgency re-show
-    if (isPromoUrgent(promoEndDate) && !isPromoUrgencySeen(eventId, userKey)) {
+    if (isPromoUrgent(promoEndDate, timezone) && !isPromoUrgencySeen(eventId, userKey)) {
         return true
     }
     return false
@@ -197,7 +191,7 @@ fun shouldShowPromo(
  * gradient overlay, event details, urgency badge, and
  * RSVP/dismiss CTAs.
  *
- * Priority: WhatsNew > PasskeyPromo > **EventPromo**
+ * Priority: Onboarding > What's New > **EventPromo** > PasskeyPrompt
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,9 +200,14 @@ fun EventPromoDialog(
     onRsvp: () -> Unit,
     onDismiss: () -> Unit,
     userKey: String? = null,
+    eventTimezone: String? = null,
 ) {
-    val urgent = remember(promo.promoEndDate) { isPromoUrgent(promo.promoEndDate) }
-    val remaining = remember(promo.promoEndDate) { promoDaysLeft(promo.promoEndDate) }
+    val urgent = remember(promo.promoEndDate, eventTimezone) {
+        isPromoUrgent(promo.promoEndDate, eventTimezone)
+    }
+    val remaining = remember(promo.promoEndDate, eventTimezone) {
+        promoDaysLeft(promo.promoEndDate, eventTimezone)
+    }
     val heroUrl = promo.heroImageUrl.ifBlank { promo.eventImageUrl }
 
     BasicAlertDialog(onDismissRequest = {
@@ -337,14 +336,15 @@ fun EventPromoDialog(
 
                     Spacer(Modifier.height(24.dp))
 
-                    // RSVP CTA
+                    // RSVP CTA (WCAG AA WdwBannerFillDark 4.78:1 with white ink)
                     Button(
                         onClick = {
                             markPromoSeen(promo.eventId, urgent, userKey)
                             onRsvp()
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentOrange
+                            containerColor = WdwBannerFillDark,
+                            contentColor = Color.White,
                         ),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
@@ -396,9 +396,9 @@ private fun UrgencyBadge(daysLeft: Int) {
     )
 
     val text = when (daysLeft) {
-        0 -> "⏰ Last day to RSVP!"
-        1 -> "⏰ Only 1 day left to RSVP!"
-        else -> "⏰ Only $daysLeft days left to RSVP!"
+        0 -> "Last day to RSVP!"
+        1 -> "Only 1 day left to RSVP!"
+        else -> "Only $daysLeft days left to RSVP!"
     }
 
     Box(

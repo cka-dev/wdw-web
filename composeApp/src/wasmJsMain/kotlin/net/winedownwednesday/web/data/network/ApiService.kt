@@ -14,6 +14,7 @@ import net.winedownwednesday.web.data.models.PublicKeyCredentialCreationOptions
 import net.winedownwednesday.web.data.models.PublicKeyCredentialRequestOptions
 import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
+import net.winedownwednesday.web.data.models.UpdateUserProfileRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.FeaturedWinesResponse
 import net.winedownwednesday.web.data.models.BlogPostsResponse
@@ -50,7 +51,7 @@ interface ApiService {
 
     suspend fun fetchUserProfile(userEmail: String): UserProfileData?
 
-    suspend fun updateProfile(profileData: UserProfileData): Boolean
+    suspend fun updateProfile(request: UpdateUserProfileRequest): ApiResult<UserProfileData?>
 
     suspend fun addRsvpToEvent(rsvp: RSVPRequest): ApiResult<Unit>
 

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,27 +18,37 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.utils.MIN_SIGNUP_PASSWORD_LENGTH
+import net.winedownwednesday.web.utils.isValidEmailFormat
+import net.winedownwednesday.web.utils.normalizeAuthEmail
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.LoginUIState
 
@@ -55,35 +66,66 @@ fun OtherSignInOptionsScreen(
     val setIsSignUp: (Boolean) -> Unit = { next ->
         if (onIsSignUpChange != null) onIsSignUpChange(next) else localIsSignUp = next
     }
-    val passwordState = rememberTextFieldState()
-    val confirmPasswordState = rememberTextFieldState()
-    var passwordMismatchError by rememberSaveable { mutableStateOf(false) }
+    // Transient remember (never rememberSaveable) so cleartext passwords never enter
+    // saved instance state or serialized bundles (A-8).
+    val passwordState = remember { TextFieldState() }
+    val confirmPasswordState = remember { TextFieldState() }
     var showForgotPasswordDialog by rememberSaveable { mutableStateOf(false) }
     var resetEmail by rememberSaveable { mutableStateOf("") }
+
+    val passwordFocusRequester = remember { FocusRequester() }
+    val confirmPasswordFocusRequester = remember { FocusRequester() }
 
     val isSendingReset by viewModel.isSendingPasswordReset.collectAsStateWithLifecycle()
     val resetEmailSent by viewModel.passwordResetSent.collectAsStateWithLifecycle()
     val resetError by viewModel.passwordResetError.collectAsStateWithLifecycle()
 
-    val currentEmail = emailState.text.toString().trim()
+    val rawEmail = emailState.text.toString()
+    val normalizedEmail = normalizeAuthEmail(rawEmail)
+    val isEmailValid = isValidEmailFormat(normalizedEmail)
+    val showEmailError = rawEmail.trim().isNotEmpty() && !isEmailValid
+
     val password = passwordState.text.toString()
     val confirmPassword = confirmPasswordState.text.toString()
+    val isPasswordLongEnough = password.length >= MIN_SIGNUP_PASSWORD_LENGTH
+    val showPasswordLengthError = isSignUp && password.isNotEmpty() && !isPasswordLongEnough
+    val showPasswordMismatch = isSignUp && confirmPassword.isNotEmpty() && confirmPassword != password
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isLoading = uiState is LoginUIState.Loading
     val isDark = LocalIsDarkTheme.current
     val accent = wdwAccentColor(isDark)
     val fieldColors = wdwOutlinedTextFieldColors(isDark)
+    val dangerColor = wdwDangerColor(isDark)
+    val successColor = wdwSuccessColor(isDark)
 
-    LaunchedEffect(password, confirmPassword) {
-        if (passwordMismatchError) {
-            passwordMismatchError = false
+    val canSubmit = !isLoading && isEmailValid && if (isSignUp) {
+        isPasswordLongEnough && confirmPassword == password
+    } else {
+        password.isNotEmpty()
+    }
+
+    fun submit() {
+        if (!canSubmit) return
+        if (isSignUp) {
+            viewModel.registerWithEmailPassword(normalizedEmail, password)
+        } else {
+            viewModel.signInWithEmailPassword(normalizedEmail, password)
+        }
+    }
+
+    // Clear confirmPassword & stale error state whenever toggling Sign In <-> Create Account
+    LaunchedEffect(isSignUp) {
+        confirmPasswordState.edit { replace(0, length, "") }
+        if (viewModel.uiState.value is LoginUIState.Error) {
+            viewModel.resetToIdle()
         }
     }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = if (isSignUp) "Create Account" else "Sign In with Password",
@@ -98,11 +140,27 @@ fun OtherSignInOptionsScreen(
             label = { Text("Email") },
             lineLimits = TextFieldLineLimits.SingleLine,
             enabled = !isLoading,
+            isError = showEmailError,
+            supportingText = if (showEmailError) {
+                {
+                    Text(
+                        text = "Enter a valid email address",
+                        color = dangerColor,
+                    )
+                }
+            } else {
+                null
+            },
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Email,
-                imeAction = ImeAction.Next
+                imeAction = ImeAction.Next,
             ),
+            onKeyboardAction = {
+                try {
+                    passwordFocusRequester.requestFocus()
+                } catch (_: Throwable) {}
+            },
             colors = fieldColors,
         )
 
@@ -110,9 +168,59 @@ fun OtherSignInOptionsScreen(
             state = passwordState,
             label = { Text("Password") },
             enabled = !isLoading,
+            isError = showPasswordLengthError,
+            supportingText = if (isSignUp) {
+                {
+                    when {
+                        password.isEmpty() -> {
+                            Text(
+                                text = "Minimum $MIN_SIGNUP_PASSWORD_LENGTH characters",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        !isPasswordLongEnough -> {
+                            Text(
+                                text = "Password must be at least $MIN_SIGNUP_PASSWORD_LENGTH characters",
+                                color = dangerColor,
+                            )
+                        }
+                        else -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = WdwIcons.CheckCircle,
+                                    contentDescription = null,
+                                    tint = successColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "At least $MIN_SIGNUP_PASSWORD_LENGTH characters",
+                                    color = successColor,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                null
+            },
             imeAction = if (isSignUp) ImeAction.Next else ImeAction.Done,
+            onKeyboardAction = {
+                if (isSignUp) {
+                    try {
+                        confirmPasswordFocusRequester.requestFocus()
+                    } catch (_: Throwable) {}
+                } else {
+                    submit()
+                }
+            },
+            visibilityResetKey = isSignUp,
             colors = fieldColors,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(passwordFocusRequester),
         )
 
         if (isSignUp) {
@@ -120,57 +228,55 @@ fun OtherSignInOptionsScreen(
                 state = confirmPasswordState,
                 label = { Text("Confirm Password") },
                 enabled = !isLoading,
+                isError = showPasswordMismatch,
+                supportingText = if (showPasswordMismatch) {
+                    {
+                        Text(
+                            text = "Passwords do not match",
+                            color = dangerColor,
+                        )
+                    }
+                } else {
+                    null
+                },
                 imeAction = ImeAction.Done,
+                onKeyboardAction = { submit() },
+                visibilityResetKey = isSignUp,
                 colors = fieldColors,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(confirmPasswordFocusRequester),
             )
         }
 
         if (!isSignUp) {
             TextButton(
                 onClick = {
-                    resetEmail = currentEmail
+                    resetEmail = normalizedEmail
                     viewModel.clearPasswordResetState()
                     showForgotPasswordDialog = true
                 },
                 enabled = !isLoading,
-                modifier = Modifier.align(Alignment.End)
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .heightIn(min = 44.dp),
             ) {
                 Text("Forgot Password?", color = accent)
             }
         }
 
         Button(
-            onClick = {
-                if (isSignUp) {
-                    if (password == confirmPassword) {
-                        passwordMismatchError = false
-                        viewModel.registerWithEmailPassword(currentEmail, password)
-                    } else {
-                        passwordMismatchError = true
-                    }
-                } else {
-                    passwordMismatchError = false
-                    viewModel.signInWithEmailPassword(currentEmail, password)
-                }
-            },
-            enabled = !isLoading && currentEmail.isNotBlank() && password.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+            onClick = { submit() },
+            enabled = canSubmit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
             shape = RoundedCornerShape(12.dp),
-            colors = wdwBurgundyButtonColors()
+            colors = wdwBurgundyButtonColors(isDark),
         ) {
             Text(
-                if (isSignUp) "Create Account" else "Sign In",
+                text = if (isSignUp) "Create Account" else "Sign In",
                 fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        if (passwordMismatchError) {
-            Text(
-                text = "Passwords do not match.",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center
             )
         }
 
@@ -187,10 +293,10 @@ fun OtherSignInOptionsScreen(
                 TextButton(
                     onClick = {
                         setIsSignUp(!isSignUp)
-                        passwordMismatchError = false
                         viewModel.resetToIdle()
                     },
                     enabled = !isLoading,
+                    modifier = Modifier.heightIn(min = 44.dp),
                 ) {
                     Text(if (isSignUp) "Sign In" else "Sign Up", color = accent)
                 }
@@ -200,6 +306,7 @@ fun OtherSignInOptionsScreen(
         TextButton(
             onClick = onBack,
             enabled = !isLoading,
+            modifier = Modifier.heightIn(min = 44.dp),
         ) {
             Text(
                 if (isSignUp) "Use Passkey instead" else "Back to Passkey Sign In",
@@ -207,19 +314,20 @@ fun OtherSignInOptionsScreen(
             )
         }
 
-        when (uiState) {
+        when (val state = uiState) {
             is LoginUIState.Error -> {
                 Text(
-                    (uiState as LoginUIState.Error).message,
-                    color = MaterialTheme.colorScheme.error,
+                    text = state.message,
+                    color = dangerColor,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                            wdwDangerSurface(isDark),
                             RoundedCornerShape(8.dp)
                         )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                     textAlign = TextAlign.Center
                 )
             }
@@ -231,6 +339,10 @@ fun OtherSignInOptionsScreen(
     }
 
     if (showForgotPasswordDialog) {
+        val normalizedResetEmail = normalizeAuthEmail(resetEmail)
+        val isResetEmailValid = isValidEmailFormat(normalizedResetEmail)
+        val showResetEmailError = resetEmail.trim().isNotEmpty() && !isResetEmailValid
+
         AlertDialog(
             onDismissRequest = {
                 if (!isSendingReset) {
@@ -243,7 +355,7 @@ fun OtherSignInOptionsScreen(
                 Column {
                     if (!resetEmailSent) {
                         Text("Enter your email address to receive a password reset link.")
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         WdwOutlinedTextField(
                             value = resetEmail,
                             onValueChange = {
@@ -252,20 +364,40 @@ fun OtherSignInOptionsScreen(
                             },
                             label = { Text("Email") },
                             enabled = !isSendingReset,
+                            isError = showResetEmailError,
+                            supportingText = if (showResetEmailError) {
+                                {
+                                    Text(
+                                        text = "Enter a valid email address",
+                                        color = dangerColor,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             lineLimits = TextFieldLineLimits.SingleLine,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Done,
+                            ),
+                            onKeyboardAction = {
+                                if (!isSendingReset && isResetEmailValid) {
+                                    viewModel.sendPasswordResetEmail(normalizedResetEmail)
+                                }
+                            },
                             colors = fieldColors,
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (resetError != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = resetError ?: "",
-                                color = MaterialTheme.colorScheme.error,
+                                text = resetError.orEmpty(),
+                                color = dangerColor,
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     } else {
-                        Text("A password reset email has been sent to $resetEmail.")
+                        Text("Password reset email sent. Please check your inbox.")
                     }
                 }
             },
@@ -273,10 +405,11 @@ fun OtherSignInOptionsScreen(
                 if (!resetEmailSent) {
                     Button(
                         onClick = {
-                            viewModel.sendPasswordResetEmail(resetEmail.trim())
+                            viewModel.sendPasswordResetEmail(normalizedResetEmail)
                         },
-                        enabled = !isSendingReset && resetEmail.isNotBlank(),
-                        colors = wdwBurgundyButtonColors()
+                        enabled = !isSendingReset && isResetEmailValid,
+                        colors = wdwBurgundyButtonColors(isDark),
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
                         if (isSendingReset) {
                             CircularProgressIndicator(
@@ -294,7 +427,8 @@ fun OtherSignInOptionsScreen(
                             showForgotPasswordDialog = false
                             viewModel.clearPasswordResetState()
                         },
-                        colors = wdwBurgundyButtonColors()
+                        colors = wdwBurgundyButtonColors(isDark),
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
                         Text("Close")
                     }
@@ -308,6 +442,7 @@ fun OtherSignInOptionsScreen(
                             viewModel.clearPasswordResetState()
                         },
                         enabled = !isSendingReset,
+                        modifier = Modifier.heightIn(min = 44.dp),
                     ) {
                         Text("Cancel")
                     }

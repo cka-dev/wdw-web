@@ -25,6 +25,9 @@ import net.winedownwednesday.web.data.models.RSVPRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.utils.STEP_ABOUT_AND_TASTES
+import net.winedownwednesday.web.utils.STEP_ESSENTIALS
+import net.winedownwednesday.web.utils.STEP_VERIFY_EMAIL
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.BlogPageViewModel
 import net.winedownwednesday.web.viewmodels.EventsPageViewModel
@@ -179,9 +182,9 @@ class StateRetentionViewModelTest {
         } finally {
             localStorage.removeItem("wdw_whats_new_seen_version_alice@example.com")
             localStorage.removeItem("wdw_whats_new_seen_version_bob@example.com")
-            localStorage.removeItem("wdw_promo_seen_alice@example.com_$testEventId")
-            localStorage.removeItem("wdw_promo_seen_bob@example.com_$testEventId")
-            window.sessionStorage.removeItem("wdw_promo_seen_$testEventId")
+            localStorage.removeItem("wdw_event_promo_seen_alice@example.com_$testEventId")
+            localStorage.removeItem("wdw_event_promo_seen_bob@example.com_$testEventId")
+            window.sessionStorage.removeItem("wdw_event_promo_seen_$testEventId")
         }
     }
 
@@ -222,16 +225,25 @@ class StateRetentionViewModelTest {
             assertEquals("Jordan Blake", vm.profileData.value?.name)
             assertFalse(vm.isFetchingProfile.value)
 
-            // Passkey promo: closePasskeyPromotion hides without persisting dismissal,
-            // while dismissPasskeyPromotion persists per-user dismissal key.
+            // Passkey promo: armed after login; closePasskeyPromotion hides without persisting,
+            // while dismissPasskeyPromotion persists UID-scoped 30-day cooldown.
+            assertTrue(vm.armedPasskeyPromptAfterLogin.value)
             assertTrue(vm.showPasskeyPromotion.value)
             vm.closePasskeyPromotion()
             assertFalse(vm.showPasskeyPromotion.value)
-            assertNull(localStorage.getItem("wdw_passkey_promo_dismissed:$email"))
+            assertFalse(vm.isPasskeyPromptSuppressedByUser())
 
             vm.dismissPasskeyPromotion()
-            assertEquals("true", localStorage.getItem("wdw_passkey_promo_dismissed:$email"))
-            assertNull(localStorage.getItem("wdw_passkey_promo_dismissed:other@winedown.app"))
+            assertTrue(vm.isPasskeyPromptSuppressedByUser())
+            val activeUid = vm.currentUid.value
+            if (!activeUid.isNullOrBlank()) {
+                localStorage.removeItem("wdw_passkey_promo_last_prompted_$activeUid")
+                localStorage.removeItem("wdw_passkey_promo_dont_ask_$activeUid")
+                localStorage.removeItem("wdw_passkey_promo_dismissed_at_$activeUid")
+                localStorage.removeItem("wdw_passkey_promo_dont_ask_again_$activeUid")
+            }
+            localStorage.removeItem("wdw_passkey_promo_dismissed_at_$email")
+            localStorage.removeItem("wdw_passkey_promo_dont_ask_again_$email")
             localStorage.removeItem("wdw_passkey_promo_dismissed:$email")
         }
     }
@@ -266,11 +278,11 @@ class StateRetentionViewModelTest {
 
             // Seed onboarding + edit drafts
             vm.startOnboardingIfNeeded(vm.profileData.value, email)
-            vm.updateOnboardingDraft { it.copy(currentStep = "PHONE", name = "Alice Draft") }
+            vm.updateOnboardingDraft { it.copy(currentStep = STEP_VERIFY_EMAIL, name = "Alice Draft") }
             vm.beginProfileEdit(vm.profileData.value)
             vm.updateProfileEditDraft { it.copy(aboutMe = "Draft bio") }
             assertTrue(vm.isOnboardingInProgress.value)
-            assertEquals("PHONE", vm.onboardingDraft.value.currentStep)
+            assertEquals(STEP_VERIFY_EMAIL, vm.onboardingDraft.value.currentStep)
             assertEquals("Draft bio", vm.profileEditDraft.value.aboutMe)
 
             // Toggle notification preference (starts delayed failing save), then logout immediately
@@ -282,7 +294,7 @@ class StateRetentionViewModelTest {
             assertTrue(vm.sessionEpochFlow.value > epochBeforeLogout)
             assertNull(vm.profileData.value)
             assertFalse(vm.isOnboardingInProgress.value)
-            assertEquals("WELCOME", vm.onboardingDraft.value.currentStep)
+            assertEquals(STEP_ESSENTIALS, vm.onboardingDraft.value.currentStep)
             assertFalse(vm.profileEditDraft.value.isEditing)
             assertEquals("", vm.profileEditDraft.value.aboutMe)
 
@@ -928,7 +940,7 @@ class StateRetentionViewModelTest {
                 vm1.startOnboardingIfNeeded(vm1.profileData.value, aliceEmail)
                 vm1.updateOnboardingDraft {
                     it.copy(
-                        currentStep = "ABOUT_YOU",
+                        currentStep = STEP_ABOUT_AND_TASTES,
                         name = "Alice Onboard",
                         company = "WDW Cellars",
                     )
@@ -936,7 +948,7 @@ class StateRetentionViewModelTest {
 
                 // Verify DraftStorage populated and ZERO password keys exist
                 val editRaw = DraftStorage.loadString("user:$aliceEmail:profile_edit")
-                val onboardRaw = DraftStorage.loadString("user:$aliceEmail:onboarding")
+                val onboardRaw = DraftStorage.loadRawSessionString("wdw_onboarding_draft_uid_alice")
                 assertNotNull(editRaw)
                 assertNotNull(onboardRaw)
                 assertFalse(editRaw.contains("password", ignoreCase = true))
@@ -951,7 +963,7 @@ class StateRetentionViewModelTest {
                 assertEquals("Sommelier", vmReloaded.profileEditDraft.value.profession)
                 assertEquals("07/04/1990", vmReloaded.profileEditDraft.value.birthDate)
 
-                assertTrue(waitUntil { vmReloaded.onboardingDraft.value.currentStep == "ABOUT_YOU" })
+                assertTrue(waitUntil { vmReloaded.onboardingDraft.value.currentStep == STEP_ABOUT_AND_TASTES })
                 assertEquals("Alice Onboard", vmReloaded.onboardingDraft.value.name)
                 assertEquals("WDW Cellars", vmReloaded.onboardingDraft.value.company)
 
@@ -977,7 +989,7 @@ class StateRetentionViewModelTest {
                 ) { savedOk = it }
                 assertTrue(waitUntil { savedOk })
                 assertNull(DraftStorage.loadString("user:$aliceEmail:profile_edit"))
-                assertNull(DraftStorage.loadString("user:$aliceEmail:onboarding"))
+                assertNull(DraftStorage.loadRawSessionString("wdw_onboarding_draft_uid_alice"))
 
                 // Logout isolation: User A creates draft -> logs out -> User B sees ZERO of User A's drafts
                 vmReloaded.beginProfileEdit(vmReloaded.profileData.value)
@@ -986,7 +998,7 @@ class StateRetentionViewModelTest {
 
                 vmReloaded.logout()
                 assertNull(DraftStorage.loadString("user:$aliceEmail:profile_edit"))
-                assertNull(DraftStorage.loadString("user:$aliceEmail:onboarding"))
+                assertNull(DraftStorage.loadRawSessionString("wdw_onboarding_draft_uid_alice"))
 
                 // User B boots on fresh VM -> zero bleed
                 setMockFetchRoute(
@@ -1307,20 +1319,14 @@ class StateRetentionViewModelTest {
                 assertTrue(authVm.isOnboardingInProgress.value)
                 assertTrue(authVm.profileEditDraft.value.isEditing)
 
-                // No UI collector subscribed to onboardingRedirectHome (simulates user leaving ProfilePage)
-                authVm.scheduleOnboardingCompletion()
-                assertEquals("COMPLETE", authVm.onboardingDraft.value.currentStep)
+                // No UI collector subscribed to onboardingRedirectHome (simulates user leaving wizard)
+                authVm.finishOnboarding()
                 assertFalse(
                     authVm.profileEditDraft.value.isEditing,
-                    "scheduleOnboardingCompletion must clear stale in-memory profileEditDraft immediately",
+                    "finishOnboarding must clear stale in-memory profileEditDraft immediately",
                 )
-
-                assertTrue(
-                    waitUntil(timeoutMs = 3500) { !authVm.isOnboardingInProgress.value },
-                    "scheduleOnboardingCompletion must complete finishOnboarding() even with zero UI subscribers",
-                )
+                assertFalse(authVm.isOnboardingInProgress.value)
                 assertEquals(OnboardingDraftState(), authVm.onboardingDraft.value)
-                assertFalse(authVm.profileEditDraft.value.isEditing)
             } finally {
                 DraftStorage.clearPrefix("")
             }

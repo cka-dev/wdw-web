@@ -41,11 +41,17 @@ import net.winedownwednesday.web.data.models.RegistrationOptionsRequest
 import net.winedownwednesday.web.data.models.RegistrationResponse
 import net.winedownwednesday.web.data.models.StreamTokenErrorResponse
 import net.winedownwednesday.web.data.models.StreamTokenResponse
+import net.winedownwednesday.web.data.models.UpdateUserProfileRequest
+import net.winedownwednesday.web.data.models.UpdateUserProfileResponse
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.UserProfileRequest
 import net.winedownwednesday.web.data.models.VerifyAuthenticationRequest
 import net.winedownwednesday.web.data.models.PasskeysResponse
 import net.winedownwednesday.web.data.models.DeletePasskeyResponse
+import net.winedownwednesday.web.utils.extractErrorCode
+import net.winedownwednesday.web.utils.extractErrorMessage
+import net.winedownwednesday.web.utils.isProfileIncompleteRsvpError
+import net.winedownwednesday.web.utils.isProfileIncompleteStreamError
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -650,7 +656,9 @@ class RemoteDataSource (
         }
     }
 
-    override suspend fun updateProfile(profileData: UserProfileData): Boolean {
+    override suspend fun updateProfile(
+        request: UpdateUserProfileRequest
+    ): ApiResult<UserProfileData?> {
         return try {
             val act = appCheckToken()
             val idToken = validIdToken()
@@ -658,14 +666,29 @@ class RemoteDataSource (
                 act?.let { header(APP_CHECK_HEADER, it) }
                 idToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
                 contentType(ContentType.Application.Json)
-                setBody(profileData)
+                setBody(request)
             }
-            response.status.isSuccess()
+            val rawBody = response.bodyAsText()
+            if (response.status.isSuccess()) {
+                val parsed = runCatching {
+                    JsonInstanceProvider.json
+                        .decodeFromString<UpdateUserProfileResponse>(rawBody)
+                        .data
+                }.getOrNull()
+                ApiResult.Success(parsed)
+            } else {
+                val code = extractErrorCode(rawBody)
+                val msg = extractErrorMessage(
+                    rawBody,
+                    "We couldn't save your profile. Please check your connection and try again.",
+                )
+                ApiResult.Error(message = msg, code = code)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logError("updateProfile", t)
-            false
+            ApiResult.Error("We couldn't save your profile. Please check your connection and try again.")
         }
     }
 
@@ -685,22 +708,39 @@ class RemoteDataSource (
                 ApiResult.Success(Unit)
             } else {
                 val body = response.bodyAsText()
-                val code = extractJsonField(body, "code", "error")
-                val serverMsg = extractJsonField(body, "message", "error")
-                val friendlyMessage = serverMsg ?: when (code) {
+                val rawCode = extractErrorCode(body) ?: extractJsonField(body, "code", "error")
+                val serverMsg = extractErrorMessage(body, "")
+                    .takeIf { it.isNotBlank() && !it.equals("profile_incomplete", ignoreCase = true) }
+                val isProfileInc = isProfileIncompleteRsvpError(
+                    statusCode = response.status.value,
+                    errorCode = rawCode,
+                    message = serverMsg ?: body,
+                )
+                val normalizedCode = when {
+                    isProfileInc -> "profile_incomplete"
+                    else -> rawCode?.uppercase()?.takeIf {
+                        it in setOf(
+                            "GUEST_LIMIT_REACHED",
+                            "MEMBERSHIP_PENDING",
+                            "PAST_EVENT",
+                            "RSVP_DEADLINE_PASSED",
+                        )
+                    } ?: rawCode
+                }
+                val friendlyMessage = when (normalizedCode) {
+                    "profile_incomplete" ->
+                        serverMsg ?: "Please complete your profile and verify your email before registering for events."
                     "GUEST_LIMIT_REACHED" ->
-                        "You've reached the 3-event guest limit. Please accept your membership invitation to continue attending."
+                        "You've attended 3 events as a guest. Accept your membership to continue RSVP'ing."
                     "MEMBERSHIP_PENDING" ->
-                        "Your membership invitation is pending. Please complete your membership to register for events."
+                        "Your membership invitation is pending. Complete it to RSVP."
                     "PAST_EVENT" ->
                         "This event has already taken place and is no longer accepting RSVPs."
                     "RSVP_DEADLINE_PASSED" ->
                         "The RSVP deadline for this event has passed."
-                    "profile_incomplete" ->
-                        "Please complete your profile and verify your email before RSVPing."
-                    else -> "Unable to submit RSVP. Please try again."
+                    else -> serverMsg ?: "Unable to submit RSVP. Please try again."
                 }
-                ApiResult.Error(message = friendlyMessage, code = code)
+                ApiResult.Error(message = friendlyMessage, code = normalizedCode)
             }
         } catch (e: CancellationException) {
             throw e
@@ -895,14 +935,23 @@ class RemoteDataSource (
             }
             if (response.status.isSuccess()) {
                 ApiResult.Success(response.body())
+            } else if (response.status == HttpStatusCode.Conflict) {
+                ApiResult.Error(
+                    "An account already exists with that email. Please log in.",
+                    code = "account_exists",
+                )
             } else {
-                ApiResult.Error("Registration failed")
+                val body = response.bodyAsText()
+                ApiResult.Error(
+                    message = extractErrorMessage(body, "Registration failed. Please try again."),
+                    code = extractErrorCode(body),
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logError("registerWithEmailPassword", t)
-            ApiResult.Error("Registration failed")
+            ApiResult.Error("Registration failed. Please try again.")
         }
     }
 
@@ -919,14 +968,23 @@ class RemoteDataSource (
             }
             if (response.status.isSuccess()) {
                 ApiResult.Success(response.body())
+            } else if (response.status == HttpStatusCode.Unauthorized) {
+                ApiResult.Error(
+                    "Incorrect email or password.",
+                    code = "invalid_credentials",
+                )
             } else {
-                ApiResult.Error("Sign in failed")
+                val body = response.bodyAsText()
+                ApiResult.Error(
+                    message = extractErrorMessage(body, "Sign in failed. Please try again."),
+                    code = extractErrorCode(body),
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logError("signInWithEmailPassword", t)
-            ApiResult.Error("Sign in failed")
+            ApiResult.Error("Sign in failed. Please try again.")
         }
     }
 
@@ -1060,34 +1118,42 @@ class RemoteDataSource (
             if (response.status.isSuccess()) {
                 ApiResult.Success(response.body())
             } else {
+                val rawBody = response.bodyAsText()
                 val errBody = try {
                     JsonInstanceProvider.json
-                        .decodeFromString<StreamTokenErrorResponse>(response.bodyAsText())
+                        .decodeFromString<StreamTokenErrorResponse>(rawBody)
                 } catch (_: Exception) { null }
+                val parsedCode = extractErrorCode(rawBody) ?: errBody?.code ?: errBody?.error
+                val parsedMessage = extractErrorMessage(rawBody, "")
+                    .takeIf { it.isNotBlank() }
+                    ?: errBody?.message?.takeIf { it.isNotBlank() }
+                val isProfileInc = isProfileIncompleteStreamError(
+                    statusCode = response.status.value,
+                    errorCode = parsedCode,
+                    message = parsedMessage,
+                )
                 val message = when {
-                    response.status == HttpStatusCode.Forbidden &&
-                        errBody?.error == "profile_incomplete" ->
-                        errBody.message
-                            ?: "Complete your profile and verify your email to access messaging."
+                    isProfileInc ->
+                        parsedMessage
+                            ?.takeIf { !it.equals("profile_incomplete", ignoreCase = true) }
+                            ?: "Please complete your profile and verify your email to chat with other members."
                     response.status == HttpStatusCode.Forbidden ->
-                        errBody?.message ?: errBody?.error
-                            ?: "Complete your profile and verify your email to access messaging."
+                        parsedMessage ?: "Unable to connect to chat right now. Please try again."
                     response.status == HttpStatusCode.Unauthorized ->
                         "Your chat session expired. Please sign in again."
                     else ->
-                        errBody?.message ?: errBody?.error ?: "Failed to fetch chat token"
+                        parsedMessage ?: "Failed to fetch chat token"
                 }
                 val errCode = when {
-                    response.status == HttpStatusCode.Forbidden &&
-                        errBody?.error == "profile_incomplete" -> "profile_incomplete"
+                    isProfileInc -> "profile_incomplete"
                     response.status == HttpStatusCode.Forbidden ->
-                        errBody?.code ?: errBody?.error ?: "forbidden"
+                        parsedCode ?: "forbidden"
                     response.status == HttpStatusCode.Unauthorized ->
-                        errBody?.code ?: "unauthorized"
+                        parsedCode ?: "unauthorized"
                     response.status == HttpStatusCode.TooManyRequests -> "rate_limited"
                     response.status.value >= 500 ->
-                        errBody?.code ?: "server_error"
-                    else -> errBody?.code ?: errBody?.error
+                        parsedCode ?: "server_error"
+                    else -> parsedCode
                 }
                 ApiResult.Error(message, code = errCode)
             }

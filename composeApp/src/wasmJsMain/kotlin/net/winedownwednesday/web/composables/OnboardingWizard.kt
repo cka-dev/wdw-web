@@ -1,779 +1,1455 @@
 package net.winedownwednesday.web.composables
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
+import io.github.vinceglb.filekit.dialogs.FileKitMode
+import io.github.vinceglb.filekit.dialogs.FileKitType
+import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
+import io.github.vinceglb.filekit.readBytes
+import kotlinx.browser.document
+import kotlinx.browser.window
 import net.winedownwednesday.web.data.models.UserProfileData
+import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.ui.icons.WdwIcons
+import net.winedownwednesday.web.utils.ONBOARDING_TOTAL_STEPS
+import net.winedownwednesday.web.utils.STEP_ABOUT_AND_TASTES
+import net.winedownwednesday.web.utils.STEP_ESSENTIALS
+import net.winedownwednesday.web.utils.STEP_PROFILE_PHOTO
+import net.winedownwednesday.web.utils.STEP_VERIFY_EMAIL
+import net.winedownwednesday.web.utils.canProceedFromStep
+import net.winedownwednesday.web.utils.isStepSkippable
+import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
+import net.winedownwednesday.web.utils.onboardingStepLabel
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
+import net.winedownwednesday.web.viewmodels.OnboardingDraftState
+import org.jetbrains.compose.resources.painterResource
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
+import org.w3c.dom.events.Event
+import wdw_web.composeapp.generated.resources.Res
+import wdw_web.composeapp.generated.resources.wdw_new_logo
 
-enum class OnboardingStep {
-    WELCOME,
-    NAME,
-    EMAIL_VERIFY,
-    PHONE,
-    ABOUT_YOU,
-    INTERESTS,
-    PHOTO,
-    COMPLETE
-}
+@JsFun("() => document.visibilityState === 'visible'")
+private external fun jsIsDocumentVisible(): Boolean
 
+/**
+ * Canonical 4-step Streamlined Onboarding Wizard (`v1.8.1` mobile parity):
+ *   0. Welcome & Essentials (Full Name + NANP Phone — required)
+ *   1. Verify Email (Firebase Auth live reload + getIdToken(true) + 60s cooldown + visibility polling — required)
+ *   2. About & Tastes (Profession, Company, Interests, Favorite Wines — optional, ONLY skippable step)
+ *   3. Profile Photo (Choose/Change/Remove Photo + Finish — optional final step, NO Skip button)
+ */
 @Composable
-fun OnboardingWizard(
+fun OnboardingWizardScreen(
     profile: UserProfileData?,
     userEmail: String,
-    onComplete: (UserProfileData, (Boolean) -> Unit) -> Unit,
-    onEmailVerification: ((Boolean) -> Unit) -> Unit,
-    viewModel: AuthPageViewModel
+    viewModel: AuthPageViewModel,
+    onFinishLater: () -> Unit,
+    onSignOut: () -> Unit,
+    onCompleted: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    // Hoisted in AuthPageViewModel so step progress, form inputs, cropped avatar,
-    // and verification polling survive tab switches, resizes, and reconnects (AUTH-03, AUTH-07).
     val draft by viewModel.onboardingDraft.collectAsStateWithLifecycle()
-    val isSavingProfile by viewModel.isSavingProfile.collectAsStateWithLifecycle()
-    val isSendingVerification by viewModel.isSendingVerificationEmail.collectAsStateWithLifecycle()
+    val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
+    val isLoggingOut by viewModel.isLoggingOutState.collectAsStateWithLifecycle()
+    val isDark = LocalIsDarkTheme.current
+    val accent = wdwAccentColor(isDark)
+    val danger = wdwDangerColor(isDark)
+    val isBusy = draft.isBusy || isLoggingOut
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
+    // Prefill once with dirty-edit protection & Smart Step Resume.
     LaunchedEffect(userEmail, profile?.email, profile?.isVerified, profile?.profileImageUrl) {
-        viewModel.startOnboardingIfNeeded(profile, userEmail)
+        viewModel.prefillOnboardingFromProfile(profile, userEmail)
     }
 
-    val currentStep = OnboardingStep.entries.firstOrNull { it.name == draft.currentStep }
-        ?: OnboardingStep.WELCOME
-    // Derive read-only email dynamically so late-arriving userEmail/profile never leaves it blank (AUTH-15).
-    val email = profile?.email?.takeIf { it.isNotBlank() } ?: userEmail
-    val isVerified = draft.isVerified || profile?.isVerified == true
+    // Consume one-shot completion redirect so navigating away mid-save still finishes cleanly.
+    val latestOnCompleted by rememberUpdatedState(onCompleted)
+    LaunchedEffect(viewModel) {
+        viewModel.onboardingRedirectHome.collect {
+            latestOnCompleted()
+        }
+    }
 
-    // Sequential, monotonic verification auto-polling (AUTH-15).
-    if (currentStep == OnboardingStep.EMAIL_VERIFY &&
-        draft.isPollingVerification &&
-        !isVerified &&
-        email.isNotBlank()
-    ) {
-        LaunchedEffect(email) {
-            while (true) {
-                delay(8000) // Poll every 8 seconds sequentially
-                val verified = viewModel.awaitVerificationStatus(email)
-                if (verified == true) {
-                    viewModel.updateOnboardingDraft {
-                        it.copy(isVerified = true, isPollingVerification = false)
-                    }
-                    break
+    // Cancel background tasks on unmount.
+    DisposableEffect(viewModel) {
+        onDispose {
+            viewModel.stopAllOnboardingBackgroundTasks()
+        }
+    }
+
+    // Hoist Step 1 visibilitychange + window.focus observer OUTSIDE AnimatedContent so
+    // rapid 1 -> 0 -> 1 step animations never let an exiting composable kill active polling (A-3/I-7).
+    val isOnVerifyStep = draft.currentStep == STEP_VERIFY_EMAIL
+    DisposableEffect(viewModel, isOnVerifyStep) {
+        if (!isOnVerifyStep) {
+            viewModel.onVerificationStepBackgrounded()
+            onDispose { }
+        } else {
+            if (jsIsDocumentVisible()) {
+                viewModel.onVerificationStepForegrounded()
+            }
+            val visibilityListener: (Event) -> Unit = {
+                if (jsIsDocumentVisible()) {
+                    viewModel.onVerificationStepForegrounded()
+                } else {
+                    viewModel.onVerificationStepBackgrounded()
                 }
+            }
+            val focusListener: (Event) -> Unit = {
+                if (jsIsDocumentVisible()) {
+                    viewModel.onVerificationStepForegrounded()
+                }
+            }
+            document.addEventListener("visibilitychange", visibilityListener)
+            window.addEventListener("focus", focusListener)
+            onDispose {
+                document.removeEventListener("visibilitychange", visibilityListener)
+                window.removeEventListener("focus", focusListener)
+                viewModel.onVerificationStepBackgrounded()
             }
         }
     }
 
-    val steps = OnboardingStep.entries.toTypedArray()
-    val currentIndex = steps.indexOf(currentStep)
-    val totalSteps = steps.size - 2 // Don't count WELCOME and COMPLETE in progress
+    // Escape closes Sign Out confirmation dialog when not busy.
+    WdwOverlayEscapeHandler(
+        enabled = showSignOutConfirm && !isBusy,
+        priority = 45,
+        onDismiss = { showSignOutConfirm = false },
+    )
 
-    val currentProgress = when (currentStep) {
-        OnboardingStep.WELCOME -> 0
-        OnboardingStep.COMPLETE -> totalSteps
-        else -> currentIndex
+    val hasActiveOverlay = showSignOutConfirm || draft.bitmapToCrop != null
+    val canProceed = canProceedFromStep(
+        step = draft.currentStep,
+        name = draft.name,
+        phone = draft.phone,
+        emailVerified = draft.emailVerified,
+    )
+    val stepIsSkippable = isStepSkippable(draft.currentStep)
+
+    val handlePrimaryAdvance: () -> Unit = {
+        if (!isBusy && canProceed) {
+            if (draft.currentStep < STEP_PROFILE_PHOTO) {
+                viewModel.nextOnboardingStep()
+            } else {
+                viewModel.completeOnboarding()
+            }
+        }
     }
 
-    val accent = wdwAccentColor()
-    val fieldColors = wdwOutlinedTextFieldColors()
-    val isDark = LocalIsDarkTheme.current
-
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(20.dp),
-        elevation = CardDefaults.cardElevation(if (isDark) 10.dp else 2.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp, MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = Modifier.fillMaxWidth()
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (hasActiveOverlay) {
+                    Modifier.semantics { hideFromAccessibility() }
+                } else {
+                    Modifier
+                }
+            ),
     ) {
         Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // ── Scrollable Centered Wizard Content ──────────────────────────────
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Persistent Header Escape Hatches (>= 44x44dp targets)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                viewModel.stopAllOnboardingBackgroundTasks()
+                                onFinishLater()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Text(
+                                text = "Finish Later",
+                                color = if (isBusy) {
+                                    wdwDisabledButtonText(isDark)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = { showSignOutConfirm = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            if (isLoggingOut) {
+                                CircularProgressIndicator(
+                                    color = danger,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Signing Out…",
+                                    color = danger,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            } else {
+                                Text(
+                                    text = "Sign Out",
+                                    color = if (isBusy) wdwDisabledButtonText(isDark) else danger,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // Progress Bar
+                    OnboardingProgressBar(
+                        currentStep = draft.currentStep,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Spacer(Modifier.height(24.dp))
+
+                    // Live-region error banner
+                    draft.errorMessage?.let { errorMsg ->
+                        OnboardingErrorBanner(
+                            message = errorMsg,
+                            enabled = !isBusy,
+                            onDismiss = { viewModel.clearOnboardingError() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 20.dp),
+                        )
+                    }
+
+                    // Non-swipeable animated step transitions
+                    AnimatedContent(
+                        targetState = draft.currentStep,
+                        transitionSpec = {
+                            val forward = targetState >= initialState
+                            slideInHorizontally(
+                                animationSpec = tween(260),
+                                initialOffsetX = { width -> if (forward) width / 3 else -width / 3 },
+                            ) + fadeIn(tween(220)) togetherWith slideOutHorizontally(
+                                animationSpec = tween(220),
+                                targetOffsetX = { width -> if (forward) -width / 3 else width / 3 },
+                            ) + fadeOut(tween(180))
+                        },
+                        label = "OnboardingWizardSteps",
+                    ) { step ->
+                        when (step) {
+                            STEP_ESSENTIALS -> EssentialsStep(
+                                draft = draft,
+                                isBusy = isBusy,
+                                isDark = isDark,
+                                onNameChange = viewModel::updateOnboardingName,
+                                onPhoneChange = viewModel::updateOnboardingPhone,
+                                onSubmitStep = handlePrimaryAdvance,
+                            )
+                            STEP_VERIFY_EMAIL -> EmailVerificationStep(
+                                draft = draft,
+                                fallbackEmail = userEmail,
+                                isOnline = isOnline,
+                                isBusy = isBusy,
+                                isDark = isDark,
+                                accent = accent,
+                                onCheckNow = { viewModel.checkVerificationNow(userInitiated = true) },
+                                onSendOrResend = { viewModel.sendOnboardingVerificationEmail(auto = false) },
+                            )
+                            STEP_ABOUT_AND_TASTES -> AboutAndTastesStep(
+                                draft = draft,
+                                isBusy = isBusy,
+                                isDark = isDark,
+                                accent = accent,
+                                onProfessionChange = viewModel::updateOnboardingProfession,
+                                onCompanyChange = viewModel::updateOnboardingCompany,
+                                onInterestsChange = viewModel::updateOnboardingInterests,
+                                onFavoriteWinesChange = viewModel::updateOnboardingFavoriteWines,
+                                onSubmitStep = handlePrimaryAdvance,
+                            )
+                            else -> ProfilePhotoStep(
+                                draft = draft,
+                                isBusy = isBusy,
+                                isDark = isDark,
+                                accent = accent,
+                                danger = danger,
+                                viewModel = viewModel,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+
+            // ── Full-Bleed Wizard Bottom Bar ────────────────────────────────────
+            WizardBottomBar(
+                currentStep = draft.currentStep,
+                canProceed = canProceed,
+                isSkippable = stepIsSkippable,
+                isSubmitting = draft.isSubmitting,
+                isBusy = isBusy,
+                isDark = isDark,
+                onBack = { viewModel.previousOnboardingStep() },
+                onSkip = { viewModel.nextOnboardingStep() },
+                onPrimary = handlePrimaryAdvance,
+            )
+        }
+    }
+
+    // ── Image Cropper Overlay (Step 3 only) ────────────────────────────────────
+    draft.bitmapToCrop?.let { rawBitmap ->
+        ImageCropperDialog(
+            sourceBitmap = rawBitmap,
+            onCropped = { cropped ->
+                viewModel.setOnboardingPhotoBitmap(cropped)
+            },
+            onDismiss = {
+                viewModel.setOnboardingBitmapToCrop(null)
+            },
+        )
+    }
+
+    // ── Sign Out Confirmation Modal ────────────────────────────────────────────
+    if (showSignOutConfirm) {
+        WdwModalDialog(
+            onDismissRequest = { if (!isBusy) showSignOutConfirm = false },
+            maxWidth = 420.dp,
+            showCrest = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "Sign Out?",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = "You can sign back in anytime to finish setting up your profile.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        enabled = !isBusy,
+                        onClick = { showSignOutConfirm = false },
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        enabled = !isBusy,
+                        onClick = {
+                            showSignOutConfirm = false
+                            viewModel.stopAllOnboardingBackgroundTasks()
+                            onSignOut()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = danger,
+                            contentColor = Color.White,
+                            disabledContainerColor = wdwDisabledButtonFill(isDark),
+                            disabledContentColor = wdwDisabledButtonText(isDark),
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.heightIn(min = 44.dp),
+                    ) {
+                        Text(
+                            text = "Sign Out",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingProgressBar(
+    currentStep: Int,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = currentStep.coerceIn(0, ONBOARDING_TOTAL_STEPS - 1)
+    val label = onboardingStepLabel(clamped)
+    val targetFraction = (clamped + 1).toFloat() / ONBOARDING_TOTAL_STEPS.toFloat()
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(260),
+        label = "OnboardingProgress",
+    )
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Onboarding progress"
+            stateDescription = "Step ${clamped + 1} of $ONBOARDING_TOTAL_STEPS, $label"
+        },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Step ${clamped + 1} of $ONBOARDING_TOTAL_STEPS",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = wdwAccentColor(),
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(32.dp)
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            // Progress Bar (hidden on Welcome and Complete)
-            if (currentStep != OnboardingStep.WELCOME && currentStep != OnboardingStep.COMPLETE) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    for (i in 1..totalSteps) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(5.dp)
-                                .background(
-                                    color = if (i <= currentProgress)
-                                        accent else MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(3.dp)
-                                )
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Step $currentProgress of $totalSteps",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                    textAlign = TextAlign.Center
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedFraction)
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(WdwOrange),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingErrorBanner(
+    message: String,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalIsDarkTheme.current
+    val danger = wdwDangerColor(isDark)
+    Surface(
+        color = wdwDangerSurface(isDark),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, danger.copy(alpha = 0.45f)),
+        modifier = modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+        },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = message,
+                color = danger,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                enabled = enabled,
+                onClick = onDismiss,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss error",
+                    tint = danger,
+                    modifier = Modifier.size(18.dp),
                 )
-                Spacer(modifier = Modifier.height(24.dp))
             }
+        }
+    }
+}
 
-            AnimatedContent(
-                targetState = currentStep,
-                transitionSpec = {
-                    slideInHorizontally(
-                        animationSpec = tween(300),
-                        initialOffsetX = { fullWidth -> fullWidth }
-                    ) + fadeIn() togetherWith slideOutHorizontally(
-                        animationSpec = tween(300),
-                        targetOffsetX = { fullWidth -> -fullWidth }
-                    ) + fadeOut()
-                },
-                label = "WizardSteps"
-            ) { step ->
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    when (step) {
-                        OnboardingStep.WELCOME -> {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            // Decorative accent bar
-                            Box(
-                                modifier = Modifier
-                                    .width(48.dp)
-                                    .height(4.dp)
-                                    .background(
-                                        accent,
-                                        RoundedCornerShape(2.dp)
-                                    )
-                            )
-                            Spacer(modifier = Modifier.height(24.dp))
-                            Text(
-                                text = "Welcome to Wine Down Wednesday!",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "We're excited to have you join our community.\nLet's get your profile set up so other members can get to know you.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyLarge,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                        
-                        OnboardingStep.NAME -> {
-                            Text(
-                                text = "What's your name?",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "This is how other members will know you.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            WdwOutlinedTextField(
-                                value = draft.name,
-                                onValueChange = { value ->
-                                    viewModel.updateOnboardingDraft { it.copy(name = value) }
-                                },
-                                label = { Text("Full Name *") },
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth(),
-                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
-                            )
-                        }
-                        
-                        OnboardingStep.EMAIL_VERIFY -> {
-                            Text(
-                                text = "Verify your email",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "We need to verify your email address to secure your account.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            WdwOutlinedTextField(
-                                value = email,
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Email Address *") },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    cursorColor = accent,
-                                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    focusedLabelColor = accent,
-                                    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    focusedBorderColor = MaterialTheme.colorScheme.outline,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            
-                            if (isVerified) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .background(
-                                                Color(0xFF4CAF50),
-                                                RoundedCornerShape(5.dp)
-                                            )
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        "Email verified!",
-                                        color = if (isDark) Color(0xFF4CAF50) else Color(0xFF2E7D32),
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            } else {
-                                Button(
-                                    enabled = !isSendingVerification,
-                                    onClick = {
-                                        val startEpoch = viewModel.sessionEpochFlow.value
-                                        viewModel.updateOnboardingDraft { it.copy(saveError = null) }
-                                        onEmailVerification { success ->
-                                            if (viewModel.sessionEpochFlow.value != startEpoch) {
-                                                return@onEmailVerification
-                                            }
-                                            if (success) {
-                                                viewModel.updateOnboardingDraft {
-                                                    it.copy(
-                                                        isPollingVerification = true,
-                                                        saveError = null,
-                                                    )
-                                                }
-                                            } else {
-                                                viewModel.updateOnboardingDraft {
-                                                    it.copy(
-                                                        isPollingVerification = false,
-                                                        saveError = "Could not send verification email. Please check your connection and try again.",
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    },
-                                    colors = wdwPrimaryButtonColors(),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    if (isSendingVerification) {
-                                        CircularProgressIndicator(
-                                            color = Color.White,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Sending...")
-                                    } else {
-                                        Text("Send Verification Link")
-                                    }
-                                }
+@Composable
+private fun EssentialsStep(
+    draft: OnboardingDraftState,
+    isBusy: Boolean,
+    isDark: Boolean,
+    onNameChange: (String) -> Unit,
+    onPhoneChange: (String) -> Unit,
+    onSubmitStep: () -> Unit,
+) {
+    val fieldColors = wdwOutlinedTextFieldColors(isDark)
+    val phoneFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val digits = normalizeNanpPhoneDigits(draft.phone)
+    val isPhoneIncomplete = digits.isNotEmpty() && digits.length < 10
+    val isPhoneValid = digits.length == 10
 
-                                if (draft.isPollingVerification) {
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Card(
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                        ),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(20.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            CircularProgressIndicator(color = accent, modifier = Modifier.size(24.dp))
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Text(
-                                                "Waiting for verification...",
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                            Text(
-                                                "Check your inbox and click the link.",
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            TextButton(onClick = {
-                                                viewModel.refreshVerificationStatus(email) { verified ->
-                                                    // Monotonic update: never revert verified -> false (AUTH-15).
-                                                    if (verified) {
-                                                        viewModel.updateOnboardingDraft {
-                                                            it.copy(
-                                                                isVerified = true,
-                                                                isPollingVerification = false,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }) {
-                                                Text("I clicked it, check now", color = accent)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        
-                        OnboardingStep.PHONE -> {
-                            Text(
-                                text = "What's your phone number?",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "We need this to keep you in the loop about community events.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            WdwPhoneOutlinedTextField(
-                                phone = draft.phone,
-                                onPhoneChange = { value ->
-                                    viewModel.updateOnboardingDraft { it.copy(phone = value) }
-                                },
-                                label = { Text("Phone Number *") },
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        
-                        OnboardingStep.ABOUT_YOU -> {
-                            Text(
-                                text = "Tell us about yourself",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Optional — skip anytime.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            WdwOutlinedTextField(
-                                value = draft.profession,
-                                onValueChange = { value ->
-                                    viewModel.updateOnboardingDraft { it.copy(profession = value) }
-                                },
-                                label = { Text("Profession") },
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth(),
-                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            WdwOutlinedTextField(
-                                value = draft.company,
-                                onValueChange = { value ->
-                                    viewModel.updateOnboardingDraft { it.copy(company = value) }
-                                },
-                                label = { Text("Company") },
-                                colors = fieldColors,
-                                modifier = Modifier.fillMaxWidth(),
-                                lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine
-                            )
-                        }
-                        
-                        OnboardingStep.INTERESTS -> {
-                            Text(
-                                text = "What are your interests?",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Optional — skip anytime.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            WdwOutlinedTextField(
-                                value = draft.interestsText,
-                                onValueChange = { value ->
-                                    viewModel.updateOnboardingDraft { it.copy(interestsText = value) }
-                                },
-                                label = { Text("Interests (comma-separated)") },
-                                colors = fieldColors,
-                                placeholder = { Text("Wine, Travel, Cooking") },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            WdwOutlinedTextField(
-                                value = draft.favoriteWinesText,
-                                onValueChange = { value ->
-                                    viewModel.updateOnboardingDraft { it.copy(favoriteWinesText = value) }
-                                },
-                                label = { Text("Favorite Wines (comma-separated)") },
-                                colors = fieldColors,
-                                placeholder = { Text("Cabernet, Merlot, Pinot Noir") },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        
-                        OnboardingStep.PHOTO -> {
-                            Text(
-                                text = "Add a profile photo",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Recommended — helps members recognize you.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(modifier = Modifier.height(24.dp))
-                            ProfilePictureSection(
-                                profileImageBitmap = draft.profileImageBitmap,
-                                editMode = true,
-                                onImageUploaded = { bmp ->
-                                    viewModel.updateOnboardingDraft {
-                                        it.copy(
-                                            profileImageBitmap = bmp,
-                                            profileImageUrl = null,
-                                            removeProfileImage = false,
-                                        )
-                                    }
-                                },
-                                profileImageUrl = draft.profileImageUrl,
-                                onImageRemoved = {
-                                    viewModel.updateOnboardingDraft {
-                                        it.copy(
-                                            profileImageBitmap = null,
-                                            profileImageUrl = null,
-                                            removeProfileImage = true,
-                                        )
-                                    }
-                                },
-                                externalBitmapToCrop = draft.bitmapToCrop,
-                                onExternalBitmapToCropChange = { bmp ->
-                                    viewModel.updateOnboardingDraft { it.copy(bitmapToCrop = bmp) }
-                                },
-                                onDecodeImage = viewModel::launchProfileImageDecode,
-                                enabled = !isSavingProfile,
-                            )
-                        }
-                        
-                        OnboardingStep.COMPLETE -> {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                // Success circle
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .background(
-                                            Color(0xFF4CAF50).copy(alpha = 0.15f),
-                                            CircleShape
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .background(
-                                                Color(0xFF4CAF50),
-                                                CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "\u2713",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.titleLarge
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(24.dp))
-                                Text(
-                                    text = "You're all set!",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "Your profile is complete.\nWelcome to the Wine Down Wednesday community!",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-                        }
-                    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            painter = painterResource(Res.drawable.wdw_new_logo),
+            contentDescription = "Wine Down Wednesday",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(76.dp)
+                .clip(CircleShape)
+                .border(2.dp, WdwOrange, CircleShape),
+        )
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "Welcome to Wine Down Wednesday",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { heading() },
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Let's set up the essentials so you can RSVP to gatherings, join Bubbly Chat, and discover great wines.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(24.dp))
+
+        WdwOutlinedTextField(
+            value = draft.name,
+            onValueChange = onNameChange,
+            label = { Text("Full Name") },
+            placeholder = { Text("e.g. Jordan Taylor") },
+            supportingText = { Text("First and last name (used for event check-in)") },
+            enabled = !isBusy,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                imeAction = ImeAction.Next,
+            ),
+            onKeyboardAction = KeyboardActionHandler {
+                phoneFocusRequester.requestFocus()
+            },
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(16.dp))
+
+        WdwPhoneOutlinedTextField(
+            phone = draft.phone,
+            onPhoneChange = onPhoneChange,
+            label = { Text("Phone Number") },
+            placeholder = { Text("(555) 123-4567") },
+            enabled = !isBusy,
+            isError = isPhoneIncomplete,
+            supportingText = {
+                when {
+                    isPhoneIncomplete -> Text(
+                        text = "Enter a 10-digit US/Canada number (${digits.length}/10)",
+                        color = wdwDangerColor(isDark),
+                    )
+                    isPhoneValid -> Text(
+                        text = "Looks good!",
+                        color = wdwSuccessColor(isDark),
+                    )
+                    else -> Text("10-digit US/Canada number — only visible to organizers")
                 }
-            }
-            
-            Spacer(modifier = Modifier.height(24.dp))
+            },
+            imeAction = ImeAction.Done,
+            onKeyboardAction = KeyboardActionHandler {
+                focusManager.clearFocus()
+                if (canProceedFromStep(STEP_ESSENTIALS, draft.name, draft.phone, draft.emailVerified) && !isBusy) {
+                    onSubmitStep()
+                }
+            },
+            colors = fieldColors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(phoneFocusRequester),
+        )
+    }
+}
 
-            draft.saveError?.let { errorMsg ->
-                Text(
-                    text = errorMsg,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center,
+@Composable
+private fun EmailVerificationStep(
+    draft: OnboardingDraftState,
+    fallbackEmail: String,
+    isOnline: Boolean,
+    isBusy: Boolean,
+    isDark: Boolean,
+    accent: Color,
+    onCheckNow: () -> Unit,
+    onSendOrResend: () -> Unit,
+) {
+    val displayEmail = draft.userEmail.ifBlank { fallbackEmail }
+    val successColor = wdwSuccessColor(isDark)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(
+                    if (draft.emailVerified) wdwSuccessSurface(isDark)
+                    else wdwAccentSurface(isDark)
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (draft.emailVerified) WdwIcons.MarkEmailRead else Icons.Default.Email,
+                contentDescription = null,
+                tint = if (draft.emailVerified) successColor else accent,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        Text(
+            text = if (draft.emailVerified) "Email Verified!" else "Verify your email",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { heading() },
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (draft.emailVerified) {
+                "You're all set. Click Next to continue."
+            } else {
+                "Required — click the verification link we send to your inbox to unlock messaging and event RSVPs."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (displayEmail.isNotBlank()) {
+            Spacer(Modifier.height(16.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp)
-                )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Email,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = displayEmail,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        if (draft.emailVerified) {
+            Surface(
+                color = wdwSuccessSurface(isDark),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, successColor.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = WdwIcons.CheckCircle,
+                        contentDescription = null,
+                        tint = successColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Email verified successfully",
+                        color = successColor,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        } else {
+            if (!isOnline) {
+                Surface(
+                    color = wdwAccentSurface(isDark),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Text(
+                        text = "You're offline. Reconnect to send or check email verification.",
+                        color = accent,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
             }
 
-            // Navigation Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = when (currentStep) {
-                    OnboardingStep.WELCOME, OnboardingStep.COMPLETE -> Arrangement.Center
-                    else -> Arrangement.SpaceBetween
-                },
-                verticalAlignment = Alignment.CenterVertically
+            // Primary "I've Verified" check CTA
+            Button(
+                enabled = !draft.isCheckingVerification && isOnline && !isBusy,
+                onClick = onCheckNow,
+                colors = wdwPrimaryButtonColors(isDark),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
             ) {
-                if (currentStep != OnboardingStep.WELCOME && currentStep != OnboardingStep.COMPLETE) {
-                    TextButton(
-                        enabled = !isSavingProfile,
-                        onClick = {
-                            if (currentIndex > 0) {
-                                viewModel.updateOnboardingDraft {
-                                    it.copy(
-                                        saveError = null,
-                                        currentStep = steps[currentIndex - 1].name,
-                                    )
-                                }
-                            }
-                        }
+                if (draft.isCheckingVerification) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Checking…", fontWeight = FontWeight.SemiBold)
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("I've Verified", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // Secondary Send / Resend CTA with 60s cooldown
+            val resendDisabled = draft.isVerificationEmailPending ||
+                draft.resendCooldownSeconds > 0 ||
+                !isOnline ||
+                isBusy
+            OutlinedButton(
+                enabled = !resendDisabled,
+                onClick = onSendOrResend,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (resendDisabled) MaterialTheme.colorScheme.outlineVariant else accent,
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = accent,
+                    disabledContentColor = wdwDisabledButtonText(isDark),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                if (draft.isVerificationEmailPending) {
+                    CircularProgressIndicator(
+                        color = accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sending…", fontWeight = FontWeight.SemiBold)
+                } else {
+                    val label = when {
+                        draft.resendCooldownSeconds > 0 -> "Resend in ${draft.resendCooldownSeconds}s"
+                        draft.verificationEmailSent -> "Resend Verification Email"
+                        else -> "Send Verification Email"
+                    }
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (draft.verificationEmailSent) {
+                Spacer(Modifier.height(16.dp))
+                Surface(
+                    color = wdwAccentSurface(isDark),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("← Back", color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-
-                val isNextEnabled = when (currentStep) {
-                    OnboardingStep.NAME -> draft.name.isNotBlank()
-                    OnboardingStep.EMAIL_VERIFY -> isVerified
-                    OnboardingStep.PHONE -> draft.phone.length == 10
-                    else -> true
-                }
-
-                val nextButtonText = when (currentStep) {
-                    OnboardingStep.WELCOME -> "Let's get started"
-                    OnboardingStep.ABOUT_YOU -> if (draft.profession.isBlank() && draft.company.isBlank()) "Skip" else "Next →"
-                    OnboardingStep.INTERESTS -> if (draft.interestsText.isBlank() && draft.favoriteWinesText.isBlank()) "Skip" else "Next →"
-                    OnboardingStep.PHOTO -> if (draft.profileImageBitmap == null && draft.profileImageUrl == null) "Skip & Finish" else "Finish"
-                    else -> "Next →"
-                }
-
-                if (currentStep != OnboardingStep.COMPLETE) {
-                    val isSkip = nextButtonText.startsWith("Skip")
-                    val buildUpdatedProfile: () -> UserProfileData = {
-                        val baseProfile = profile ?: UserProfileData(
-                            name = draft.name,
-                            email = email,
-                            phone = draft.phone.ifBlank { null },
-                            aboutMe = null,
-                        )
-                        baseProfile.copy(
-                            name = draft.name,
-                            email = email,
-                            phone = draft.phone.ifBlank { null },
-                            aboutMe = profile?.aboutMe,
-                            profileImageBitmap = draft.profileImageBitmap,
-                            profileImageUrl = draft.profileImageUrl,
-                            removeProfileImage = if (draft.removeProfileImage) true else null,
-                            birthDate = profile?.birthDate,
-                            isVerified = isVerified,
-                            isMember = profile?.isMember ?: false,
-                            hasPassword = profile?.hasPassword ?: false,
-                            hasPasskey = profile?.hasPasskey ?: false,
-                            eventRsvps = profile?.eventRsvps ?: emptyMap(),
-                            blockedEmails = profile?.blockedEmails ?: emptyList(),
-                            profession = draft.profession.ifBlank { null },
-                            company = draft.company.ifBlank { null },
-                            interests = draft.interestsText.split(",")
-                                .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                            favoriteWines = draft.favoriteWinesText.split(",")
-                                .map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null },
-                        )
-                    }
-
-                    val handleAdvance: () -> Unit = {
-                        viewModel.updateOnboardingDraft { it.copy(saveError = null) }
-                        if (currentStep == OnboardingStep.WELCOME) {
-                            viewModel.updateOnboardingDraft {
-                                it.copy(currentStep = OnboardingStep.NAME.name)
-                            }
-                        } else if (currentIndex < steps.size - 2) {
-                            viewModel.updateOnboardingDraft {
-                                it.copy(currentStep = steps[currentIndex + 1].name)
-                            }
-                        } else if (currentStep == OnboardingStep.PHOTO && !isSavingProfile) {
-                            val startEpoch = viewModel.sessionEpochFlow.value
-                            onComplete(buildUpdatedProfile()) { success ->
-                                if (viewModel.sessionEpochFlow.value != startEpoch) {
-                                    return@onComplete
-                                }
-                                if (success) {
-                                    viewModel.scheduleOnboardingCompletion()
-                                } else {
-                                    viewModel.updateOnboardingDraft {
-                                        it.copy(
-                                            saveError = "We couldn't save your profile. Please check your connection and try again."
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (isSkip) {
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = handleAdvance,
-                            enabled = isNextEnabled && !isSavingProfile,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = accent
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp, accent.copy(alpha = 0.55f)
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (isSavingProfile) {
-                                CircularProgressIndicator(
-                                    color = accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(text = "Saving...")
-                            } else {
-                                Text(text = nextButtonText)
-                            }
+                            CircularProgressIndicator(
+                                color = accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Waiting for verification…",
+                                color = accent,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(
+                            text = "Check your inbox (and spam folder) and click the verification link. We'll detect it automatically when you return.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutAndTastesStep(
+    draft: OnboardingDraftState,
+    isBusy: Boolean,
+    isDark: Boolean,
+    accent: Color,
+    onProfessionChange: (String) -> Unit,
+    onCompanyChange: (String) -> Unit,
+    onInterestsChange: (String) -> Unit,
+    onFavoriteWinesChange: (String) -> Unit,
+    onSubmitStep: () -> Unit,
+) {
+    val fieldColors = wdwOutlinedTextFieldColors(isDark)
+    val companyFocus = remember { FocusRequester() }
+    val interestsFocus = remember { FocusRequester() }
+    val winesFocus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(wdwAccentSurface(isDark)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = WdwIcons.WineBar,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "About & Tastes",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { heading() },
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Optional — helps members get to know you and your palate.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(24.dp))
+
+        WdwOutlinedTextField(
+            value = draft.profession,
+            onValueChange = onProfessionChange,
+            label = { Text("Profession") },
+            placeholder = { Text("e.g. Software Engineer") },
+            enabled = !isBusy,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Next),
+            onKeyboardAction = KeyboardActionHandler { companyFocus.requestFocus() },
+            colors = fieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(14.dp))
+
+        WdwOutlinedTextField(
+            value = draft.company,
+            onValueChange = onCompanyChange,
+            label = { Text("Company") },
+            placeholder = { Text("e.g. Acme Inc.") },
+            enabled = !isBusy,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Next),
+            onKeyboardAction = KeyboardActionHandler { interestsFocus.requestFocus() },
+            colors = fieldColors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(companyFocus),
+        )
+        Spacer(Modifier.height(14.dp))
+
+        WdwOutlinedTextField(
+            value = draft.interestsText,
+            onValueChange = onInterestsChange,
+            label = { Text("Interests") },
+            placeholder = { Text("e.g. Travel, Jazz, Cooking") },
+            supportingText = { Text("Separate with commas") },
+            enabled = !isBusy,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Next),
+            onKeyboardAction = KeyboardActionHandler { winesFocus.requestFocus() },
+            colors = fieldColors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(interestsFocus),
+        )
+        Spacer(Modifier.height(14.dp))
+
+        WdwOutlinedTextField(
+            value = draft.favoriteWinesText,
+            onValueChange = onFavoriteWinesChange,
+            label = { Text("Favorite Wines") },
+            placeholder = { Text("e.g. Pinot Noir, Chardonnay, Malbec") },
+            supportingText = { Text("Separate with commas") },
+            enabled = !isBusy,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = ImeAction.Done),
+            onKeyboardAction = KeyboardActionHandler {
+                focusManager.clearFocus()
+                onSubmitStep()
+            },
+            colors = fieldColors,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(winesFocus),
+        )
+    }
+}
+
+@Composable
+private fun ProfilePhotoStep(
+    draft: OnboardingDraftState,
+    isBusy: Boolean,
+    isDark: Boolean,
+    accent: Color,
+    danger: Color,
+    viewModel: AuthPageViewModel,
+) {
+    val successColor = wdwSuccessColor(isDark)
+    val hasPhoto = draft.hasImage
+    val pickerLauncher = rememberFilePickerLauncher(
+        mode = FileKitMode.Single,
+        type = FileKitType.Image,
+    ) { file ->
+        if (file == null) return@rememberFilePickerLauncher
+        viewModel.setOnboardingEncodingPhoto(true)
+        viewModel.clearOnboardingError()
+        viewModel.launchProfileImageDecode(
+            decode = {
+                val bytes = file.readBytes()
+                val skiaImage = Image.makeFromEncoded(bytes)
+                val bmp = Bitmap().apply {
+                    allocPixels(
+                        ImageInfo.makeN32Premul(skiaImage.width, skiaImage.height)
+                    )
+                }
+                skiaImage.readPixels(bmp, 0, 0)
+                bmp
+            },
+            onSuccess = { bmp ->
+                viewModel.setOnboardingBitmapToCrop(bmp)
+            },
+            onError = {
+                viewModel.setOnboardingEncodingPhoto(false)
+                viewModel.updateOnboardingDraft {
+                    it.copy(
+                        isEncodingPhoto = false,
+                        errorMessage = "Couldn't process that photo. Please try a different image.",
+                    )
+                }
+            },
+        )
+    }
+
+    val avatarDescription = if (hasPhoto) "Change profile photo" else "Choose profile photo"
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(wdwAccentSurface(isDark)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Person,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "Profile Photo",
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { heading() },
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Optional — helps members recognize you at gatherings. Tap Finish to save with or without a photo.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(28.dp))
+
+        // Circular Avatar Picker (132dp, single AddAPhoto icon when empty, no duplicate overlay)
+        Box(
+            modifier = Modifier
+                .size(132.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(
+                    width = 2.dp,
+                    color = if (hasPhoto) WdwOrange else MaterialTheme.colorScheme.outlineVariant,
+                    shape = CircleShape,
+                )
+                .semantics {
+                    role = Role.Button
+                    contentDescription = avatarDescription
+                }
+                .clickable(
+                    enabled = !isBusy,
+                    onClickLabel = avatarDescription,
+                ) {
+                    pickerLauncher.launch()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                draft.profileImageBitmap != null -> {
+                    val previewBitmap = remember(draft.profileImageBitmap) {
+                        draft.profileImageBitmap.asComposeImageBitmap()
+                    }
+                    Image(
+                        bitmap = previewBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                !draft.imageRemoved && !draft.profileImageUrl.isNullOrBlank() -> {
+                    WdwAsyncImage(
+                        url = draft.profileImageUrl,
+                        contentDescription = null,
+                        decodeWidthPx = 320,
+                        decodeHeightPx = 320,
+                        cacheTag = "avatar320",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                else -> {
+                    Icon(
+                        imageVector = WdwIcons.AddAPhoto,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(44.dp),
+                    )
+                }
+            }
+
+            if (draft.isEncodingPhoto) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        if (draft.isEncodingPhoto) {
+            Text(
+                text = "Processing photo…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+        } else if (hasPhoto) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = WdwIcons.CheckCircle,
+                    contentDescription = null,
+                    tint = successColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Photo added",
+                    color = successColor,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = { pickerLauncher.launch() },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isBusy) MaterialTheme.colorScheme.outlineVariant else accent,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = accent,
+                        disabledContentColor = wdwDisabledButtonText(isDark),
+                    ),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text("Change Photo", fontWeight = FontWeight.SemiBold)
+                }
+
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = { viewModel.removeOnboardingPhoto() },
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Icon(
+                        imageVector = WdwIcons.DeleteOutline,
+                        contentDescription = null,
+                        tint = if (isBusy) wdwDisabledButtonText(isDark) else danger,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Remove Photo",
+                        color = if (isBusy) wdwDisabledButtonText(isDark) else danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = "Click the circle to choose a photo, or click Finish to complete setup.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(
+                enabled = !isBusy,
+                onClick = { pickerLauncher.launch() },
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isBusy) MaterialTheme.colorScheme.outlineVariant else accent,
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = accent,
+                    disabledContentColor = wdwDisabledButtonText(isDark),
+                ),
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) {
+                Text("Choose Photo", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WizardBottomBar(
+    currentStep: Int,
+    canProceed: Boolean,
+    isSkippable: Boolean,
+    isSubmitting: Boolean,
+    isBusy: Boolean,
+    isDark: Boolean,
+    onBack: () -> Unit,
+    onSkip: () -> Unit,
+    onPrimary: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Back button on Steps 1..3
+                    if (currentStep > STEP_ESSENTIALS) {
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = onBack,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                                tint = if (isBusy) {
+                                    wdwDisabledButtonText(isDark)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Back",
+                                color = if (isBusy) {
+                                    wdwDisabledButtonText(isDark)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                fontWeight = FontWeight.Medium,
+                            )
                         }
                     } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Skip button ONLY on Step 2 (About & Tastes) — NEVER Step 3!
+                        if (isSkippable) {
+                            TextButton(
+                                enabled = !isBusy,
+                                onClick = onSkip,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.heightIn(min = 44.dp),
+                            ) {
+                                Text(
+                                    text = "Skip",
+                                    color = if (isBusy) {
+                                        wdwDisabledButtonText(isDark)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
+                        val isFinalStep = currentStep == STEP_PROFILE_PHOTO
                         Button(
-                            onClick = handleAdvance,
-                            enabled = isNextEnabled && !isSavingProfile,
-                            colors = wdwPrimaryButtonColors()
+                            enabled = canProceed && !isBusy,
+                            onClick = onPrimary,
+                            colors = wdwPrimaryButtonColors(isDark),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                            modifier = Modifier.heightIn(min = 44.dp),
                         ) {
-                            if (isSavingProfile) {
+                            if (isSubmitting) {
                                 CircularProgressIndicator(
                                     color = Color.White,
                                     strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(16.dp),
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(text = "Saving...")
+                                Spacer(Modifier.width(8.dp))
+                                Text("Saving…", fontWeight = FontWeight.SemiBold)
                             } else {
-                                Text(text = nextButtonText)
+                                Text(
+                                    text = if (isFinalStep) "Finish" else "Next",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
-                } else {
-                    // Brief spinner on COMPLETE while redirecting to Home
-                    CircularProgressIndicator(
-                        color = accent,
-                        modifier = Modifier.size(24.dp)
-                    )
                 }
             }
         }
