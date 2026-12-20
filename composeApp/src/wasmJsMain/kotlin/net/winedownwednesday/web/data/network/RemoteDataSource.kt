@@ -819,23 +819,68 @@ class RemoteDataSource (
         return false
     }
 
-    override suspend fun sendEmailVerification(email: String): Boolean {
-        try {
+    override suspend fun sendEmailVerification(email: String): SendVerificationResult {
+        return try {
+            val idToken = validIdToken() ?: validIdToken(forceRefresh = true)
+                ?: return SendVerificationResult.SessionRevoked(
+                    code = "auth/user-token-expired",
+                    message = "Your session has expired. Please sign in again.",
+                )
             val act = appCheckToken()
             val response = client.post("$SERVER_URL/sendEmailVerification") {
                 act?.let { header(APP_CHECK_HEADER, it) }
+                header(HttpHeaders.Authorization, "Bearer $idToken")
                 contentType(ContentType.Application.Json)
-                setBody(mapOf("email" to email))
+                setBody(
+                    buildJsonObject {
+                        if (email.isNotBlank()) {
+                            put("email", email)
+                        }
+                    }
+                )
             }
-            if (response.status.isSuccess()) {
-                return true
+            val text = response.bodyAsText()
+            when {
+                response.status.isSuccess() -> {
+                    val alreadyVerified = extractJsonField(text, "alreadyVerified")
+                        ?.equals("true", ignoreCase = true) == true
+                    if (alreadyVerified) {
+                        SendVerificationResult.AlreadyVerified
+                    } else {
+                        SendVerificationResult.Sent
+                    }
+                }
+                response.status == HttpStatusCode.TooManyRequests -> {
+                    val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toIntOrNull()
+                        ?: extractJsonField(text, "retryAfter")?.toIntOrNull()
+                    val msg = extractJsonField(text, "error", "message")
+                        ?: "Too many verification emails requested. Please wait a few minutes and check your inbox (including spam)."
+                    SendVerificationResult.RateLimited(
+                        retryAfterSeconds = retryAfter,
+                        message = msg,
+                    )
+                }
+                response.status == HttpStatusCode.Unauthorized -> {
+                    val code = extractJsonField(text, "code")
+                    val msg = extractJsonField(text, "error", "message")
+                        ?: "Your session has expired. Please sign in again."
+                    SendVerificationResult.SessionRevoked(code = code, message = msg)
+                }
+                else -> {
+                    val code = extractJsonField(text, "code")
+                    val msg = extractJsonField(text, "error", "message")
+                        ?: "Couldn't send verification email. Please try again."
+                    SendVerificationResult.Error(message = msg, code = code)
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logError("sendEmailVerification", t)
+            SendVerificationResult.Error(
+                message = t.message ?: "Couldn't send verification email. Please try again.",
+            )
         }
-        return false
     }
 
     override suspend fun verifyPasskeyRegistrationWithToken(
@@ -1561,4 +1606,21 @@ class RemoteDataSource (
 sealed class ApiResult<out T> {
     data class Success<out T>(val data: T) : ApiResult<T>()
     data class Error(val message: String, val code: String? = null) : ApiResult<Nothing>()
+}
+
+sealed class SendVerificationResult {
+    data object Sent : SendVerificationResult()
+    data object AlreadyVerified : SendVerificationResult()
+    data class RateLimited(
+        val retryAfterSeconds: Int? = null,
+        val message: String = "Too many verification emails requested. Please wait a few minutes and check your inbox (including spam).",
+    ) : SendVerificationResult()
+    data class SessionRevoked(
+        val code: String? = null,
+        val message: String = "Your session has expired. Please sign in again.",
+    ) : SendVerificationResult()
+    data class Error(
+        val message: String,
+        val code: String? = null,
+    ) : SendVerificationResult()
 }

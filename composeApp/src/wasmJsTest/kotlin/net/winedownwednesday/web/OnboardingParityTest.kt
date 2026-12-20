@@ -322,6 +322,11 @@ class OnboardingParityTest {
                     pattern = "fetchUserProfile",
                     body = """{"name":"Veronica","email":"$email","phone":"4045550000","isVerified":false}""",
                 )
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":true,"alreadyVerified":false,"message":"Verification email sent"}""",
+                    status = 200,
+                )
                 val repo = createTestAppRepository()
                 assertTrue(waitUntil { repo.initialLoadComplete.value })
                 val vm = AuthPageViewModel(repo).apply { nowMsProvider = { fakeNowMs } }
@@ -330,12 +335,15 @@ class OnboardingParityTest {
                 vm.prefillOnboardingFromProfile(vm.profileData.value, email)
                 assertEquals(STEP_VERIFY_EMAIL, vm.onboardingDraft.value.currentStep)
                 resetMockVerificationCounters()
+                clearMockFetchCaptures()
 
-                // 1) Foreground while unverified -> reloads first, auto-sends once, arms 60s cooldown
+                // 1) Foreground while unverified -> reloads first, auto-sends branded server email with Bearer JWT, arms 60s cooldown
                 vm.onVerificationStepForegrounded()
                 assertTrue(waitUntil { vm.onboardingDraft.value.verificationEmailSent })
                 assertEquals(1, getMockReloadCalls())
-                assertEquals(1, getMockSendVerificationCalls())
+                assertEquals(1, getMockFetchCallCountFor("sendEmailVerification"))
+                assertEquals("Bearer test-id-token", getLastMockFetchAuthHeaderFor("sendEmailVerification"))
+                assertEquals(0, getMockSendVerificationCalls(), "Must use branded server endpoint, not Firebase unbranded template")
                 assertTrue(vm.onboardingDraft.value.resendCooldownSeconds in 59..RESEND_COOLDOWN_SECONDS)
 
                 // 2) Manual "I've Verified" while still unverified -> clear feedback
@@ -357,12 +365,33 @@ class OnboardingParityTest {
                 setMockReloadBehavior(delayMs = 0)
                 setMockEmailVerified(true)
                 resetMockVerificationCounters()
+                clearMockFetchCaptures()
                 vm.onVerificationStepForegrounded()
                 assertTrue(waitUntil { vm.onboardingDraft.value.emailVerified })
-                assertEquals(0, getMockSendVerificationCalls(), "Already verified user must not trigger duplicate send")
+                assertEquals(0, getMockFetchCallCountFor("sendEmailVerification"), "Already verified user must not trigger duplicate send")
                 assertTrue(getMockForceRefreshIdTokenCalls() >= 1, "Must force-refresh ID token JWT on verification (CP-1)")
 
-                // 5) auth/too-many-requests re-arms 60s cooldown
+                // 4b) Server short-circuit (alreadyVerified=true) triggers reload + CP-1 refresh
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        emailVerified = false,
+                        resendCooldownEndMs = 0L,
+                        resendCooldownSeconds = 0,
+                        errorMessage = null,
+                    )
+                }
+                resetMockVerificationCounters()
+                setMockEmailVerified(true)
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":false,"alreadyVerified":true,"message":"Email is already verified"}""",
+                    status = 200,
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { vm.onboardingDraft.value.emailVerified })
+                assertTrue(getMockForceRefreshIdTokenCalls() >= 1)
+
+                // 5) HTTP 429 rate-limit response re-arms 60s cooldown
                 setMockEmailVerified(false)
                 vm.updateOnboardingDraft {
                     it.copy(
@@ -372,19 +401,34 @@ class OnboardingParityTest {
                         errorMessage = null,
                     )
                 }
-                setMockSendVerificationError(errorCode = "auth/too-many-requests", errorMessage = "Too many")
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Too many verification emails requested. Please try again later."}""",
+                    status = 429,
+                )
                 vm.sendOnboardingVerificationEmail()
                 assertTrue(waitUntil { vm.onboardingDraft.value.errorMessage?.contains("Too many", ignoreCase = true) == true })
                 assertTrue(vm.onboardingDraft.value.resendCooldownSeconds in 59..RESEND_COOLDOWN_SECONDS)
 
-                // 6) auth/user-disabled emits sessionRevokedEvents
+                // 6) HTTP 401 auth/id-token-revoked emits sessionRevokedEvents
                 val revokedMessages = mutableListOf<String>()
                 val collectJob = launch {
                     vm.sessionRevokedEvents.collect { revokedMessages.add(it) }
                 }
-                setMockSendVerificationError(null, null)
-                setMockReloadBehavior(delayMs = 0, errorCode = "auth/user-disabled", errorMessage = "Disabled")
-                vm.checkVerificationNow()
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        emailVerified = false,
+                        resendCooldownEndMs = 0L,
+                        resendCooldownSeconds = 0,
+                        errorMessage = null,
+                    )
+                }
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Token revoked","code":"auth/id-token-revoked"}""",
+                    status = 401,
+                )
+                vm.sendOnboardingVerificationEmail()
                 assertTrue(waitUntil { revokedMessages.isNotEmpty() })
                 collectJob.cancel()
             } finally {

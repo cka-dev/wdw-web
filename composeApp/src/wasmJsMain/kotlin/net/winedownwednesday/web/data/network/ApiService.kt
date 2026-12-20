@@ -61,7 +61,7 @@ interface ApiService {
 
     suspend fun unRegisterFcmInstanceId(request: FcmInstanceRegistrationRequest): Boolean
 
-    suspend fun sendEmailVerification(email: String): Boolean
+    suspend fun sendEmailVerification(email: String): SendVerificationResult
 
     suspend fun verifyPasskeyRegistrationWithToken(
         credential: RegistrationResponse, email: String

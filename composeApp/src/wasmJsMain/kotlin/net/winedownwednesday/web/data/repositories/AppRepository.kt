@@ -38,6 +38,7 @@ import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.models.WhatsNew
 import net.winedownwednesday.web.data.models.EventPromo
 import net.winedownwednesday.web.data.network.ApiResult
+import net.winedownwednesday.web.data.network.SendVerificationResult
 import net.winedownwednesday.web.data.network.InitialDataFetchResult
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.network.ProfileFetchResult
@@ -620,7 +621,7 @@ class AppRepository (
         return remoteDataSource.unRegisterFcmInstanceId(request)
     }
 
-    suspend fun sendEmailVerification(email: String): Boolean {
+    suspend fun sendEmailVerification(email: String): SendVerificationResult {
         return remoteDataSource.sendEmailVerification(email)
     }
 
