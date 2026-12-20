@@ -448,7 +448,23 @@ import kotlin.js.Promise
                 try { bodyStr = new TextDecoder().decode(new Uint8Array(init.body)); } catch (_) {}
             }
         }
-        state.fetchDetails.push({ url: url, body: bodyStr });
+        let authHeader = '';
+        if (init && init.headers) {
+            if (typeof init.headers.get === 'function') {
+                authHeader = init.headers.get('Authorization') || init.headers.get('authorization') || '';
+            } else if (Array.isArray(init.headers)) {
+                const pair = init.headers.find(p => p && String(p[0]).toLowerCase() === 'authorization');
+                authHeader = pair ? String(pair[1] || '') : '';
+            } else if (typeof init.headers === 'object') {
+                for (const k of Object.keys(init.headers)) {
+                    if (k.toLowerCase() === 'authorization') {
+                        authHeader = String(init.headers[k] || '');
+                        break;
+                    }
+                }
+            }
+        }
+        state.fetchDetails.push({ url: url, body: bodyStr, authorization: authHeader });
         for (const pattern of Object.keys(routes)) {
             if (url.includes(pattern)) {
                 const cfg = routes[pattern];
@@ -1034,6 +1050,9 @@ internal external fun getMockFetchCallCountFor(pattern: String): Int
 
 @JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return ''; for (let i = st.fetchDetails.length - 1; i >= 0; i--) { if (st.fetchDetails[i].url.includes(pattern)) return st.fetchDetails[i].body || ''; } return ''; }")
 internal external fun getLastMockFetchBodyFor(pattern: String): String
+
+@JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return ''; for (let i = st.fetchDetails.length - 1; i >= 0; i--) { if (st.fetchDetails[i].url.includes(pattern)) return st.fetchDetails[i].authorization || ''; } return ''; }")
+internal external fun getLastMockFetchAuthHeaderFor(pattern: String): String
 
 @JsFun("() => { const st = window.__wdwTestState; if (st) { st.fetchCalls = []; st.fetchDetails = []; } }")
 internal external fun clearMockFetchCaptures()

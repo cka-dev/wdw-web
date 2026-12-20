@@ -44,6 +44,7 @@ import net.winedownwednesday.web.data.network.ApiResult
 import net.winedownwednesday.web.data.network.JsonInstanceProvider
 import net.winedownwednesday.web.data.network.NetworkMonitor
 import net.winedownwednesday.web.data.network.ProfileFetchResult
+import net.winedownwednesday.web.data.network.SendVerificationResult
 import net.winedownwednesday.web.data.repositories.AppRepository
 import net.winedownwednesday.web.awaitWebAuthnBridgeReady
 import net.winedownwednesday.web.myWebAuthnBridge
@@ -1129,6 +1130,9 @@ class AuthPageViewModel(
             }
             return
         }
+        val targetEmail = draft.userEmail
+            .ifBlank { resolveLiveAuthEmail().orEmpty() }
+            .ifBlank { _email.value }
         val epoch = sessionEpoch
         viewModelScope.launch {
             _isSendingVerificationEmail.value = true
@@ -1137,24 +1141,76 @@ class AuthPageViewModel(
             }
             try {
                 val result = withTimeoutOrNull(10_000L) {
-                    FirebaseBridge.sendEmailVerification().await<JsAny?>()
-                    true
+                    repository.sendEmailVerification(targetEmail)
                 }
                 if (epoch != sessionEpoch) return@launch
-                if (result == true) {
-                    val cooldownEnd = nowMsProvider() + RESEND_COOLDOWN_SECONDS * 1_000L
-                    updateOnboardingDraft {
-                        it.copy(
-                            verificationEmailSent = true,
-                            resendCooldownEndMs = cooldownEnd,
-                            resendCooldownSeconds = RESEND_COOLDOWN_SECONDS,
-                            errorMessage = null,
-                        )
+                when (result) {
+                    is SendVerificationResult.Sent -> {
+                        val cooldownEnd = nowMsProvider() + RESEND_COOLDOWN_SECONDS * 1_000L
+                        updateOnboardingDraft {
+                            it.copy(
+                                verificationEmailSent = true,
+                                resendCooldownEndMs = cooldownEnd,
+                                resendCooldownSeconds = RESEND_COOLDOWN_SECONDS,
+                                errorMessage = null,
+                            )
+                        }
+                        startResendCooldownTimer(cooldownEnd)
                     }
-                    startResendCooldownTimer(cooldownEnd)
-                } else {
-                    _onboardingDraft.update {
-                        it.copy(errorMessage = "Verification email request timed out. Please try again.")
+                    is SendVerificationResult.AlreadyVerified -> {
+                        performVerificationReload(userInitiated = false, epoch = epoch)
+                    }
+                    is SendVerificationResult.RateLimited -> {
+                        val cooldownSecs = (result.retryAfterSeconds ?: RESEND_COOLDOWN_SECONDS)
+                            .coerceIn(RESEND_COOLDOWN_SECONDS, 300)
+                        val cooldownEnd = nowMsProvider() + cooldownSecs * 1_000L
+                        updateOnboardingDraft {
+                            it.copy(
+                                resendCooldownEndMs = cooldownEnd,
+                                resendCooldownSeconds = cooldownSecs,
+                                errorMessage = result.message,
+                            )
+                        }
+                        startResendCooldownTimer(cooldownEnd)
+                    }
+                    is SendVerificationResult.SessionRevoked -> {
+                        val mapped = mapFirebaseVerificationError(
+                            code = result.code ?: "auth/user-token-expired",
+                            message = result.message,
+                            isOnline = NetworkMonitor.isOnline.value,
+                        )
+                        handleVerificationSessionRevoked(mapped.userMessage)
+                    }
+                    is SendVerificationResult.Error -> {
+                        val mapped = mapFirebaseVerificationError(
+                            code = result.code,
+                            message = result.message,
+                            isOnline = NetworkMonitor.isOnline.value,
+                        )
+                        when (mapped.kind) {
+                            VerificationErrorKind.RATE_LIMITED -> {
+                                val cooldownEnd = nowMsProvider() + RESEND_COOLDOWN_SECONDS * 1_000L
+                                updateOnboardingDraft {
+                                    it.copy(
+                                        resendCooldownEndMs = cooldownEnd,
+                                        resendCooldownSeconds = RESEND_COOLDOWN_SECONDS,
+                                        errorMessage = mapped.userMessage,
+                                    )
+                                }
+                                startResendCooldownTimer(cooldownEnd)
+                            }
+                            VerificationErrorKind.SESSION_REVOKED -> {
+                                handleVerificationSessionRevoked(mapped.userMessage)
+                            }
+                            else -> {
+                                _onboardingDraft.update { it.copy(errorMessage = mapped.userMessage) }
+                            }
+                        }
+                    }
+                    null -> {
+                        _onboardingDraft.update {
+                            it.copy(errorMessage = "Verification email request timed out. Please try again.")
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -1166,25 +1222,7 @@ class AuthPageViewModel(
                     message = extractFirebaseErrorMessage(t),
                     isOnline = NetworkMonitor.isOnline.value,
                 )
-                when (mapped.kind) {
-                    VerificationErrorKind.RATE_LIMITED -> {
-                        val cooldownEnd = nowMsProvider() + RESEND_COOLDOWN_SECONDS * 1_000L
-                        updateOnboardingDraft {
-                            it.copy(
-                                resendCooldownEndMs = cooldownEnd,
-                                resendCooldownSeconds = RESEND_COOLDOWN_SECONDS,
-                                errorMessage = mapped.userMessage,
-                            )
-                        }
-                        startResendCooldownTimer(cooldownEnd)
-                    }
-                    VerificationErrorKind.SESSION_REVOKED -> {
-                        handleVerificationSessionRevoked(mapped.userMessage)
-                    }
-                    else -> {
-                        _onboardingDraft.update { it.copy(errorMessage = mapped.userMessage) }
-                    }
-                }
+                _onboardingDraft.update { it.copy(errorMessage = mapped.userMessage) }
             } finally {
                 if (epoch == sessionEpoch) {
                     _isSendingVerificationEmail.value = false
@@ -3080,8 +3118,25 @@ class AuthPageViewModel(
         viewModelScope.launch {
             _isSendingVerificationEmail.value = true
             try {
-                FirebaseBridge.sendEmailVerification().await<JsAny?>()
-                if (epoch == sessionEpoch) onResult(true) else onResult(false)
+                val result = withTimeoutOrNull(10_000L) {
+                    repository.sendEmailVerification(email)
+                }
+                if (epoch != sessionEpoch) {
+                    onResult(false)
+                    return@launch
+                }
+                when (result) {
+                    is SendVerificationResult.Sent -> onResult(true)
+                    is SendVerificationResult.AlreadyVerified -> {
+                        syncLiveEmailVerificationForProfile()
+                        onResult(true)
+                    }
+                    is SendVerificationResult.SessionRevoked -> {
+                        handleVerificationSessionRevoked(result.message)
+                        onResult(false)
+                    }
+                    else -> onResult(false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {

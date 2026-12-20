@@ -225,7 +225,7 @@ A dedicated **Settings** page accessible via a button on the Profile page (navig
 - **Security Section**: Shows password status with ✓/✗ indicators and full multi-passkey management (permanently enabled, up to 8 passkeys with platform icons `WdwIcons.PhoneAndroid`, `PhoneIphone`, `Computer`, `Key`, inline rename, and delete). Actions: Change Password, Link Password (passkey-only users), Add / Add Another Passkey.
 - **Privacy & Moderation Section**: Displays blocked users with count badge, initial-letter avatar fallback, and per-user Unblock button with confirmation dialog. Loading states during async operations.
 - **Danger Zone Section**: Account deletion with typed confirmation (moved from Profile page).
-- **Email Verification**: Uses Firebase client-side `sendEmailVerification()` SDK directly (via `FirebaseBridge`) instead of the legacy `/sendEmailVerification` server endpoint.
+- **Email Verification**: Sends branded 2026 WDW editorial verification emails via the authenticated `POST /sendEmailVerification` endpoint (`Authorization: Bearer <idToken>` + App Check, returning structured `SendVerificationResult`: `Sent`, `AlreadyVerified`, `RateLimited`, `SessionRevoked`, `Error`), while preserving live `FirebaseBridge.reloadCurrentUser()`, CP-1 `getIdToken(true)` JWT force-refresh, 8-second foreground polling, and `wdw-verify.web.app` opener `postMessage` detection.
 
 ### Profile Picture UX
 Enhanced profile picture management in `ProfilePage.kt`:
