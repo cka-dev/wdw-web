@@ -21,7 +21,6 @@ external object FirebaseBridge {
     fun hasPersistedSession(): Promise<JsBoolean>
     fun waitUntilInitialized(): Promise<JsAny?>
     fun setupForegroundNotifications()
-    fun sendEmailVerification(): Promise<JsAny?>
     fun getAppCheckToken(): Promise<JsString?>
     fun isAppCheckSettled(): Boolean
     fun whenAppCheckSettled(maxWaitMs: Int): Promise<JsAny?>

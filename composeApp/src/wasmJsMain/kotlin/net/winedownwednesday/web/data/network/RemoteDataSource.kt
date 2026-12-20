@@ -15,10 +15,13 @@ import io.ktor.http.contentType
 import io.ktor.http.headers
 import net.winedownwednesday.web.data.network.CloudFunctionUrls.SERVER_URL
 import io.ktor.http.isSuccess
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.await
 import net.winedownwednesday.web.BuildConfig
 import net.winedownwednesday.web.FirebaseBridge
+import net.winedownwednesday.web.extractFirebaseErrorCode
+import net.winedownwednesday.web.extractFirebaseErrorMessage
 import net.winedownwednesday.web.data.AboutItem
 import net.winedownwednesday.web.data.Episode
 import net.winedownwednesday.web.data.Event
@@ -57,8 +60,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 @JsFun("(msg) => console.error(msg)")
@@ -149,6 +150,13 @@ sealed class ProfileFetchResult {
     data object NetworkError : ProfileFetchResult()
 }
 
+private sealed class IdTokenFetchResult {
+    data class Success(val token: String) : IdTokenFetchResult()
+    data object NoSession : IdTokenFetchResult()
+    data class Revoked(val code: String, val message: String) : IdTokenFetchResult()
+    data class TransientError(val code: String, val message: String) : IdTokenFetchResult()
+}
+
 class RemoteDataSource (
     private val client: HttpClient
 ): ApiService {
@@ -160,19 +168,107 @@ class RemoteDataSource (
     }
 
     /**
-     * Safely extracts the first non-blank string value for [keys] from a JSON object body.
-     * Avoids crashing on mixed-type error payloads (arrays, numbers, booleans, nested objects).
+     * Safely extracts the first non-blank primitive value for [keys] from a JSON object body.
+     * Ignores nested objects/arrays instead of aborting so remaining keys are still inspected.
      */
     private fun extractJsonField(body: String, vararg keys: String): String? {
         return try {
-            val obj = JsonInstanceProvider.json.parseToJsonElement(body).jsonObject
+            val obj = JsonInstanceProvider.json.parseToJsonElement(body) as? JsonObject
+                ?: return null
             for (key in keys) {
-                val value = obj[key]?.jsonPrimitive?.contentOrNull
+                val value = (obj[key] as? JsonPrimitive)?.contentOrNull
                 if (!value.isNullOrBlank()) return value
             }
             null
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    /**
+     * Typed Firebase ID token fetch that distinguishes missing/revoked sessions
+     * from transient network errors so offline or flaky connections never force logout.
+     */
+    private suspend fun fetchIdTokenTyped(forceRefresh: Boolean = false): IdTokenFetchResult {
+        val currentUser = try {
+            FirebaseBridge.getCurrentUser()
+        } catch (_: Throwable) {
+            null
+        }
+        if (currentUser == null) {
+            return IdTokenFetchResult.NoSession
+        }
+        return try {
+            val promise = if (forceRefresh) {
+                FirebaseBridge.getIdToken(true)
+            } else {
+                FirebaseBridge.getIdToken()
+            }
+            val token = promise.await<JsAny?>()?.toString()
+                ?.takeIf { it.isNotBlank() && it != "null" }
+            if (token != null) {
+                IdTokenFetchResult.Success(token)
+            } else {
+                val stillSignedIn = try {
+                    FirebaseBridge.getCurrentUser() != null
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!stillSignedIn) {
+                    IdTokenFetchResult.NoSession
+                } else {
+                    IdTokenFetchResult.TransientError(
+                        code = "auth/id-token-unavailable",
+                        message = "Unable to refresh your session right now. Please try again.",
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val extractedCode = extractFirebaseErrorCode(t)?.lowercase()
+            val rawMsg = extractFirebaseErrorMessage(t)
+            val lower = (t.message.orEmpty() + " " + extractedCode.orEmpty()).lowercase()
+            when {
+                extractedCode in REVOKED_AUTH_ERROR_CODES ||
+                    "id-token-revoked" in lower ||
+                    "user-disabled" in lower ||
+                    "user-not-found" in lower ||
+                    "user-token-expired" in lower ||
+                    "invalid-user-token" in lower -> {
+                    val code = extractedCode ?: when {
+                        "user-disabled" in lower -> "auth/user-disabled"
+                        "user-not-found" in lower -> "auth/user-not-found"
+                        "id-token-revoked" in lower -> "auth/id-token-revoked"
+                        "invalid-user-token" in lower -> "auth/invalid-user-token"
+                        else -> "auth/user-token-expired"
+                    }
+                    IdTokenFetchResult.Revoked(
+                        code = code,
+                        message = "Your session has expired. Please sign in again.",
+                    )
+                }
+                extractedCode == "auth/network-request-failed" ||
+                    "network-request-failed" in lower ||
+                    "failed to fetch" in lower ||
+                    "fail to fetch" in lower ||
+                    "load failed" in lower ||
+                    "networkerror" in lower ||
+                    "network" in lower -> {
+                    IdTokenFetchResult.TransientError(
+                        code = "auth/network-request-failed",
+                        message = "An internet connection is required to send a verification email.",
+                    )
+                }
+                else -> {
+                    IdTokenFetchResult.TransientError(
+                        code = extractedCode ?: "auth/id-token-error",
+                        message = rawMsg.ifBlank {
+                            "Unable to refresh your session right now. Please try again."
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -283,6 +379,15 @@ class RemoteDataSource (
         private const val TAG = "[RemoteDataSource]"
         private const val APP_CHECK_HEADER =
             "X-Firebase-AppCheck"
+        private val REVOKED_AUTH_ERROR_CODES = setOf(
+            "auth/id-token-revoked",
+            "auth/user-disabled",
+            "auth/user-not-found",
+            "auth/user-token-expired",
+            "auth/invalid-user-token",
+        )
+        private val TERMINAL_401_AUTH_CODES =
+            REVOKED_AUTH_ERROR_CODES + "auth/id-token-expired"
     }
 
     /**
@@ -821,55 +926,135 @@ class RemoteDataSource (
 
     override suspend fun sendEmailVerification(email: String): SendVerificationResult {
         return try {
-            val idToken = validIdToken() ?: validIdToken(forceRefresh = true)
-                ?: return SendVerificationResult.SessionRevoked(
+            val initialToken = when (val tokenRes = fetchIdTokenTyped(forceRefresh = false)) {
+                is IdTokenFetchResult.Success -> tokenRes.token
+                is IdTokenFetchResult.NoSession -> return SendVerificationResult.SessionRevoked(
                     code = "auth/user-token-expired",
                     message = "Your session has expired. Please sign in again.",
                 )
-            val act = appCheckToken()
-            val response = client.post("$SERVER_URL/sendEmailVerification") {
-                act?.let { header(APP_CHECK_HEADER, it) }
-                header(HttpHeaders.Authorization, "Bearer $idToken")
-                contentType(ContentType.Application.Json)
-                setBody(
-                    buildJsonObject {
-                        if (email.isNotBlank()) {
-                            put("email", email)
-                        }
-                    }
+                is IdTokenFetchResult.Revoked -> return SendVerificationResult.SessionRevoked(
+                    code = tokenRes.code,
+                    message = tokenRes.message,
+                )
+                is IdTokenFetchResult.TransientError -> return SendVerificationResult.Error(
+                    message = tokenRes.message,
+                    code = tokenRes.code,
                 )
             }
+            val act = appCheckToken()
+
+            suspend fun postVerification(token: String): HttpResponse =
+                client.post("$SERVER_URL/sendEmailVerification") {
+                    act?.let { header(APP_CHECK_HEADER, it) }
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        buildJsonObject {
+                            if (email.isNotBlank()) {
+                                put("email", email)
+                            }
+                        }
+                    )
+                }
+
+            var response = postVerification(initialToken)
+            if (response.status == HttpStatusCode.Unauthorized) {
+                val refreshedToken = when (val refreshRes = fetchIdTokenTyped(forceRefresh = true)) {
+                    is IdTokenFetchResult.Success -> refreshRes.token
+                    is IdTokenFetchResult.NoSession -> return SendVerificationResult.SessionRevoked(
+                        code = "auth/user-token-expired",
+                        message = "Your session has expired. Please sign in again.",
+                    )
+                    is IdTokenFetchResult.Revoked -> return SendVerificationResult.SessionRevoked(
+                        code = refreshRes.code,
+                        message = refreshRes.message,
+                    )
+                    is IdTokenFetchResult.TransientError -> return SendVerificationResult.Error(
+                        message = refreshRes.message,
+                        code = refreshRes.code,
+                    )
+                }
+                response = postVerification(refreshedToken)
+            }
+
             val text = response.bodyAsText()
             when {
                 response.status.isSuccess() -> {
                     val alreadyVerified = extractJsonField(text, "alreadyVerified")
                         ?.equals("true", ignoreCase = true) == true
-                    if (alreadyVerified) {
-                        SendVerificationResult.AlreadyVerified
-                    } else {
-                        SendVerificationResult.Sent
+                    val sent = extractJsonField(text, "sent")
+                        ?.equals("true", ignoreCase = true) == true
+                    when {
+                        alreadyVerified -> SendVerificationResult.AlreadyVerified
+                        sent -> SendVerificationResult.Sent
+                        else -> {
+                            val code = extractErrorCode(text) ?: extractJsonField(text, "code")
+                            val msg = extractErrorMessage(
+                                text,
+                                "Couldn't send verification email. Please try again.",
+                            )
+                            SendVerificationResult.Error(message = msg, code = code)
+                        }
                     }
                 }
                 response.status == HttpStatusCode.TooManyRequests -> {
-                    val retryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.toIntOrNull()
-                        ?: extractJsonField(text, "retryAfter")?.toIntOrNull()
-                    val msg = extractJsonField(text, "error", "message")
-                        ?: "Too many verification emails requested. Please wait a few minutes and check your inbox (including spam)."
+                    val retryAfterHeader = response.headers[HttpHeaders.RetryAfter]
+                        ?.trim()
+                        ?.toIntOrNull()
+                        ?.takeIf { it > 0 }
+                    val retryAfterSecs = extractJsonField(text, "retryAfter")
+                        ?.trim()
+                        ?.toDoubleOrNull()
+                        ?.let { ceil(it).toInt() }
+                        ?.takeIf { it > 0 }
+                    val retryAfterMsSecs = extractJsonField(text, "retryAfterMs")
+                        ?.trim()
+                        ?.toDoubleOrNull()
+                        ?.let { ceil(it / 1000.0).toInt() }
+                        ?.takeIf { it > 0 }
+                    val retryAfter = retryAfterHeader ?: retryAfterSecs ?: retryAfterMsSecs
+                    val msg = extractErrorMessage(
+                        text,
+                        "Too many verification emails requested. Please wait a few minutes and check your inbox (including spam).",
+                    )
                     SendVerificationResult.RateLimited(
                         retryAfterSeconds = retryAfter,
                         message = msg,
                     )
                 }
                 response.status == HttpStatusCode.Unauthorized -> {
-                    val code = extractJsonField(text, "code")
-                    val msg = extractJsonField(text, "error", "message")
-                        ?: "Your session has expired. Please sign in again."
-                    SendVerificationResult.SessionRevoked(code = code, message = msg)
+                    val code = extractErrorCode(text) ?: extractJsonField(text, "code")
+                    val normCode = code?.trim()?.lowercase()
+                    val msg = extractErrorMessage(
+                        text,
+                        "Your session has expired. Please sign in again.",
+                    )
+                    val lowerMsg = msg.lowercase()
+                    val isRevokedOrExpired = normCode in TERMINAL_401_AUTH_CODES ||
+                        "id-token-revoked" in lowerMsg ||
+                        "user-disabled" in lowerMsg ||
+                        "user-not-found" in lowerMsg ||
+                        "user-token-expired" in lowerMsg ||
+                        "invalid-user-token" in lowerMsg ||
+                        "id-token-expired" in lowerMsg
+                    if (isRevokedOrExpired) {
+                        SendVerificationResult.SessionRevoked(code = code, message = msg)
+                    } else {
+                        SendVerificationResult.Error(
+                            message = extractErrorMessage(
+                                text,
+                                "Couldn't verify your session right now. Please try again.",
+                            ),
+                            code = code,
+                        )
+                    }
                 }
                 else -> {
-                    val code = extractJsonField(text, "code")
-                    val msg = extractJsonField(text, "error", "message")
-                        ?: "Couldn't send verification email. Please try again."
+                    val code = extractErrorCode(text) ?: extractJsonField(text, "code")
+                    val msg = extractErrorMessage(
+                        text,
+                        "Couldn't send verification email. Please try again.",
+                    )
                     SendVerificationResult.Error(message = msg, code = code)
                 }
             }
@@ -877,9 +1062,24 @@ class RemoteDataSource (
             throw e
         } catch (t: Throwable) {
             logError("sendEmailVerification", t)
-            SendVerificationResult.Error(
-                message = t.message ?: "Couldn't send verification email. Please try again.",
-            )
+            val raw = t.message.orEmpty()
+            val lower = raw.lowercase()
+            if ("failed to fetch" in lower ||
+                "fail to fetch" in lower ||
+                "load failed" in lower ||
+                "networkerror" in lower ||
+                "network-request-failed" in lower
+            ) {
+                SendVerificationResult.Error(
+                    message = "An internet connection is required to send a verification email.",
+                    code = "auth/network-request-failed",
+                )
+            } else {
+                SendVerificationResult.Error(
+                    message = raw.takeIf { it.isNotBlank() }
+                        ?: "Couldn't send verification email. Please try again.",
+                )
+            }
         }
     }
 

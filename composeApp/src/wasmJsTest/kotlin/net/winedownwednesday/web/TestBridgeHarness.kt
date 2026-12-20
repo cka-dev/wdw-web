@@ -14,7 +14,8 @@ import kotlin.js.Promise
  */
 @JsFun(
     """() => {
-    if (!window.__wdwTestOrigFetch) {
+    if (!window.__wdwTestOrigSaved) {
+        window.__wdwTestOrigSaved = true;
         window.__wdwTestOrigFetch = window.fetch ? window.fetch.bind(window) : null;
         window.__wdwTestOrigFirebase = window.wdwFirebaseBridge;
         window.__wdwTestOrigStream = window.wdwStreamBridge;
@@ -26,6 +27,7 @@ import kotlin.js.Promise
     }
 
     const routes = Object.create(null);
+    const deferredFetches = Object.create(null);
     const state = {
         currentUser: null,
         hasPersistedSession: false,
@@ -59,10 +61,19 @@ import kotlin.js.Promise
         reloadDelayMs: 0,
         reloadErrorCode: null,
         reloadErrorMessage: null,
-        sendVerificationCalls: 0,
-        sendVerificationErrorCode: null,
-        sendVerificationErrorMessage: null,
+        reloadDeferredPromise: null,
+        reloadDeferredResolve: null,
+        idTokenValue: 'test-id-token',
+        forceRefreshIdTokenValue: null,
+        idTokenErrorCode: null,
+        idTokenErrorMessage: null,
+        forceRefreshIdTokenErrorCode: null,
+        forceRefreshIdTokenErrorMessage: null,
+        idTokenCalls: 0,
+        forceRefreshIdTokenCalls: 0,
+        appCheckToken: 'test-appcheck-token',
         routes: routes,
+        deferredFetches: deferredFetches,
     };
     window.__wdwTestState = state;
 
@@ -70,12 +81,19 @@ import kotlin.js.Promise
         appCheckSettled: true,
         _lastAppCheckToken: 'test-appcheck-token',
         isAppCheckSettled: () => true,
+        whenAppCheckSettled: async (_maxWaitMs) => true,
+        getAppCheckToken: async () => state.appCheckToken || 'test-appcheck-token',
         initFirebase: async () => true,
         waitUntilInitialized: async () => true,
         hasPersistedSession: async () => state.hasPersistedSession,
         getCurrentUser: () => state.currentUser,
         reloadCurrentUser: async () => {
             state.reloadCalls += 1;
+            if (state.reloadDeferredPromise) {
+                const pending = state.reloadDeferredPromise;
+                state.reloadDeferredPromise = null;
+                await pending;
+            }
             if (state.reloadDelayMs > 0) {
                 await new Promise(r => setTimeout(r, state.reloadDelayMs));
             }
@@ -94,10 +112,24 @@ import kotlin.js.Promise
             return state.currentUser;
         },
         getIdToken: async (forceRefresh) => {
+            state.idTokenCalls = (state.idTokenCalls || 0) + 1;
             if (forceRefresh === true) {
                 state.forceRefreshIdTokenCalls = (state.forceRefreshIdTokenCalls || 0) + 1;
+                if (state.forceRefreshIdTokenErrorCode || state.forceRefreshIdTokenErrorMessage) {
+                    const c = state.forceRefreshIdTokenErrorCode;
+                    const m = state.forceRefreshIdTokenErrorMessage || 'Token refresh failed';
+                    throw new Error(c ? ('[' + c + '] ' + m) : m);
+                }
+                return state.currentUser
+                    ? (state.forceRefreshIdTokenValue || state.idTokenValue || 'test-id-token')
+                    : null;
             }
-            return state.currentUser ? 'test-id-token' : null;
+            if (state.idTokenErrorCode || state.idTokenErrorMessage) {
+                const c = state.idTokenErrorCode;
+                const m = state.idTokenErrorMessage || 'Token fetch failed';
+                throw new Error(c ? ('[' + c + '] ' + m) : m);
+            }
+            return state.currentUser ? (state.idTokenValue || 'test-id-token') : null;
         },
         persistSession: () => {},
         clearAuthObserver: () => { state.authObserver = null; },
@@ -133,18 +165,6 @@ import kotlin.js.Promise
             state.firebaseSignOutCount += 1;
             state.currentUser = null;
             return undefined;
-        },
-        sendEmailVerification: async () => {
-            state.sendVerificationCalls += 1;
-            if (!state.currentUser) {
-                throw new Error('[auth/user-token-expired] No user signed in');
-            }
-            if (state.sendVerificationErrorCode || state.sendVerificationErrorMessage) {
-                const c = state.sendVerificationErrorCode;
-                const m = state.sendVerificationErrorMessage || 'Send failed';
-                throw new Error(c ? ('[' + c + '] ' + m) : m);
-            }
-            return true;
         },
         requestNotificationPermission: async () => 'denied',
         getFcmToken: async () => null,
@@ -449,25 +469,59 @@ import kotlin.js.Promise
             }
         }
         let authHeader = '';
+        let appCheckHeader = '';
         if (init && init.headers) {
             if (typeof init.headers.get === 'function') {
                 authHeader = init.headers.get('Authorization') || init.headers.get('authorization') || '';
+                appCheckHeader = init.headers.get('X-Firebase-AppCheck') || init.headers.get('x-firebase-appcheck') || '';
             } else if (Array.isArray(init.headers)) {
-                const pair = init.headers.find(p => p && String(p[0]).toLowerCase() === 'authorization');
-                authHeader = pair ? String(pair[1] || '') : '';
+                const authPair = init.headers.find(p => p && String(p[0]).toLowerCase() === 'authorization');
+                authHeader = authPair ? String(authPair[1] || '') : '';
+                const acPair = init.headers.find(p => p && String(p[0]).toLowerCase() === 'x-firebase-appcheck');
+                appCheckHeader = acPair ? String(acPair[1] || '') : '';
             } else if (typeof init.headers === 'object') {
                 for (const k of Object.keys(init.headers)) {
-                    if (k.toLowerCase() === 'authorization') {
+                    const lowerK = k.toLowerCase();
+                    if (lowerK === 'authorization') {
                         authHeader = String(init.headers[k] || '');
-                        break;
+                    } else if (lowerK === 'x-firebase-appcheck') {
+                        appCheckHeader = String(init.headers[k] || '');
                     }
                 }
             }
         }
-        state.fetchDetails.push({ url: url, body: bodyStr, authorization: authHeader });
+        state.fetchDetails.push({
+            url: url,
+            body: bodyStr,
+            authorization: authHeader,
+            appCheck: appCheckHeader,
+        });
+        for (const pattern of Object.keys(deferredFetches)) {
+            if (url.includes(pattern) && deferredFetches[pattern]) {
+                const pending = deferredFetches[pattern];
+                deferredFetches[pattern] = null;
+                const resolved = await pending.promise;
+                const resHeaders = new Headers({ 'Content-Type': 'application/json' });
+                if (resolved.headersJson) {
+                    try {
+                        const parsedH = JSON.parse(resolved.headersJson);
+                        for (const hk of Object.keys(parsedH)) {
+                            resHeaders.set(hk, String(parsedH[hk]));
+                        }
+                    } catch (_) {}
+                }
+                return new Response(resolved.body || '{}', {
+                    status: resolved.status || 200,
+                    headers: resHeaders,
+                });
+            }
+        }
         for (const pattern of Object.keys(routes)) {
             if (url.includes(pattern)) {
-                const cfg = routes[pattern];
+                const entry = routes[pattern];
+                const cfg = Array.isArray(entry.queue) && entry.queue.length > 0
+                    ? (entry.queue.length > 1 ? entry.queue.shift() : entry.queue[0])
+                    : entry;
                 if (cfg.delayMs > 0) {
                     await new Promise(r => setTimeout(r, cfg.delayMs));
                 }
@@ -475,10 +529,19 @@ import kotlin.js.Promise
                     throw new TypeError(cfg.rejectMsg);
                 }
                 const status = cfg.status || 200;
-                const body = cfg.body || '{}';
+                const body = cfg.body != null ? cfg.body : '{}';
+                const resHeaders = new Headers({ 'Content-Type': 'application/json' });
+                if (cfg.headersJson) {
+                    try {
+                        const parsedH = JSON.parse(cfg.headersJson);
+                        for (const hk of Object.keys(parsedH)) {
+                            resHeaders.set(hk, String(parsedH[hk]));
+                        }
+                    } catch (_) {}
+                }
                 return new Response(body, {
                     status: status,
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: resHeaders,
                 });
             }
         }
@@ -512,6 +575,13 @@ internal external fun installTestBridgeHarness()
         }
         st.streamConnectRejectMsg = null;
         st.lastStreamTokenProvider = null;
+        st.idTokenValue = 'test-id-token';
+        st.forceRefreshIdTokenValue = null;
+        st.idTokenErrorCode = null;
+        st.idTokenErrorMessage = null;
+        st.forceRefreshIdTokenErrorCode = null;
+        st.forceRefreshIdTokenErrorMessage = null;
+        st.idTokenCalls = 0;
         st.forceRefreshIdTokenCalls = 0;
         st.streamChannels = [];
         st.streamMessages = [];
@@ -527,17 +597,25 @@ internal external fun installTestBridgeHarness()
         st.reloadDelayMs = 0;
         st.reloadErrorCode = null;
         st.reloadErrorMessage = null;
-        st.sendVerificationCalls = 0;
-        st.sendVerificationErrorCode = null;
-        st.sendVerificationErrorMessage = null;
+        if (st.reloadDeferredResolve) {
+            try { st.reloadDeferredResolve(); } catch (_) {}
+        }
+        st.reloadDeferredPromise = null;
+        st.reloadDeferredResolve = null;
         st.fetchCalls = [];
         st.fetchDetails = [];
         st.routes = Object.create(null);
+        st.deferredFetches = Object.create(null);
     }
-    if ('__wdwTestOrigLoadBridge' in window) {
+    if (window.__wdwTestOrigSaved) {
+        if (window.__wdwTestOrigFetch) {
+            window.fetch = window.__wdwTestOrigFetch;
+        }
+        window.wdwFirebaseBridge = window.__wdwTestOrigFirebase;
+        window.wdwStreamBridge = window.__wdwTestOrigStream;
+        window.wdwAiBridge = window.__wdwTestOrigAi;
+        window.myWebAuthnBridge = window.__wdwTestOrigWebAuthn;
         window.__wdwLoadBridge = window.__wdwTestOrigLoadBridge;
-    }
-    if ('__wdwTestOrigPkcDesc' in window) {
         try {
             if (window.__wdwTestOrigPkcDesc) {
                 Object.defineProperty(window, 'PublicKeyCredential', window.__wdwTestOrigPkcDesc);
@@ -545,8 +623,6 @@ internal external fun installTestBridgeHarness()
                 delete window.PublicKeyCredential;
             }
         } catch (_e) {}
-    }
-    if (window.__wdwTestOrigCache !== undefined) {
         window.wdwCacheBridge = window.__wdwTestOrigCache;
     }
 }"""
@@ -702,10 +778,45 @@ internal fun configureMockAiBridge(
 internal external fun setMockCacheBridgeReject(shouldReject: Boolean)
 
 @JsFun(
-    """(pattern, body, status, delayMs) => {
+    """() => {
+    const store = Object.create(null);
+    window.wdwCacheBridge = {
+        get: async (key) => (key in store ? store[key] : ''),
+        set: async (key, value, etag, savedAt) => {
+            store[key] = JSON.stringify({
+                key: String(key || ''),
+                value: String(value || ''),
+                etag: String(etag || ''),
+                savedAt: Number(savedAt || 0),
+            });
+            return true;
+        },
+        remove: async (key) => {
+            delete store[key];
+            return true;
+        },
+        removeByPrefix: async (prefix) => {
+            const p = String(prefix || '');
+            for (const k of Object.keys(store)) {
+                if (k.startsWith(p)) delete store[k];
+            }
+            return true;
+        },
+    };
+}"""
+)
+internal external fun installMockInMemoryCacheBridge()
+
+@JsFun(
+    """(pattern, body, status, delayMs, headersJson) => {
     const st = window.__wdwTestState;
     if (st) {
-        st.routes[pattern] = { body: body, status: status, delayMs: delayMs };
+        st.routes[pattern] = {
+            body: body,
+            status: status,
+            delayMs: delayMs,
+            headersJson: headersJson || null,
+        };
     }
 }"""
 )
@@ -714,6 +825,7 @@ internal external fun jsSetMockFetchRoute(
     body: String,
     status: Int,
     delayMs: Int,
+    headersJson: String?,
 )
 
 internal fun setMockFetchRoute(
@@ -721,7 +833,76 @@ internal fun setMockFetchRoute(
     body: String,
     status: Int = 200,
     delayMs: Int = 0,
-) = jsSetMockFetchRoute(pattern, body, status, delayMs)
+    headersJson: String? = null,
+) = jsSetMockFetchRoute(pattern, body, status, delayMs, headersJson)
+
+@JsFun(
+    """(pattern, body, status, delayMs, headersJson) => {
+    const st = window.__wdwTestState;
+    if (st) {
+        const existing = st.routes[pattern];
+        const queue = (existing && Array.isArray(existing.queue)) ? existing.queue : [];
+        queue.push({
+            body: body,
+            status: status,
+            delayMs: delayMs,
+            headersJson: headersJson || null,
+        });
+        st.routes[pattern] = { queue: queue };
+    }
+}"""
+)
+internal external fun jsEnqueueMockFetchRoute(
+    pattern: String,
+    body: String,
+    status: Int,
+    delayMs: Int,
+    headersJson: String?,
+)
+
+internal fun enqueueMockFetchRoute(
+    pattern: String,
+    body: String,
+    status: Int = 200,
+    delayMs: Int = 0,
+    headersJson: String? = null,
+) = jsEnqueueMockFetchRoute(pattern, body, status, delayMs, headersJson)
+
+@JsFun(
+    """(pattern) => {
+    const st = window.__wdwTestState;
+    if (st) {
+        let resolveFn = null;
+        const promise = new Promise(resolve => { resolveFn = resolve; });
+        st.deferredFetches[pattern] = { promise: promise, resolve: resolveFn };
+    }
+}"""
+)
+internal external fun armMockFetchDeferred(pattern: String)
+
+@JsFun(
+    """(pattern, body, status, headersJson) => {
+    const st = window.__wdwTestState;
+    if (st && st.deferredFetches && st.deferredFetches[pattern] && st.deferredFetches[pattern].resolve) {
+        const fn = st.deferredFetches[pattern].resolve;
+        st.deferredFetches[pattern] = null;
+        fn({ body: body, status: status, headersJson: headersJson || null });
+    }
+}"""
+)
+internal external fun jsResolveMockFetchDeferred(
+    pattern: String,
+    body: String,
+    status: Int,
+    headersJson: String?,
+)
+
+internal fun resolveMockFetchDeferred(
+    pattern: String,
+    body: String,
+    status: Int = 200,
+    headersJson: String? = null,
+) = jsResolveMockFetchDeferred(pattern, body, status, headersJson)
 
 @JsFun(
     """(uid, email) => {
@@ -929,6 +1110,12 @@ internal suspend fun waitUntil(
     return predicate()
 }
 
+internal suspend fun awaitCondition(
+    timeoutMs: Int = 3000,
+    stepMs: Int = 20,
+    predicate: () -> Boolean,
+): Boolean = waitUntil(timeoutMs = timeoutMs, stepMs = stepMs, predicate = predicate)
+
 @JsFun("() => (window.__wdwTestState && window.__wdwTestState.lastRegistrationPubKeyCredParamsJson) || ''")
 internal external fun getLastMockRegistrationPubKeyCredParamsJson(): String
 
@@ -1019,6 +1206,9 @@ internal external fun getMockForceRefreshIdTokenCalls(): Int
 @JsFun("(verified) => { const st = window.__wdwTestState; if (st) { st.emailVerified = Boolean(verified); if (st.currentUser) { st.currentUser = { ...st.currentUser, emailVerified: Boolean(verified) }; } } }")
 internal external fun setMockEmailVerified(verified: Boolean)
 
+@JsFun("(verified) => { const st = window.__wdwTestState; if (st) { st.emailVerified = Boolean(verified); } }")
+internal external fun setMockEmailVerifiedOnServerOnly(verified: Boolean)
+
 @JsFun("(delayMs, errorCode, errorMessage) => { const st = window.__wdwTestState; if (st) { st.reloadDelayMs = delayMs; st.reloadErrorCode = errorCode || null; st.reloadErrorMessage = errorMessage || null; } }")
 internal external fun jsSetMockReloadBehavior(delayMs: Int, errorCode: String?, errorMessage: String?)
 
@@ -1028,21 +1218,72 @@ internal fun setMockReloadBehavior(
     errorMessage: String? = null,
 ) = jsSetMockReloadBehavior(delayMs, errorCode, errorMessage)
 
-@JsFun("(errorCode, errorMessage) => { const st = window.__wdwTestState; if (st) { st.sendVerificationErrorCode = errorCode || null; st.sendVerificationErrorMessage = errorMessage || null; } }")
-internal external fun jsSetMockSendVerificationError(errorCode: String?, errorMessage: String?)
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    if (st) {
+        let res = null;
+        st.reloadDeferredPromise = new Promise(r => { res = r; });
+        st.reloadDeferredResolve = res;
+    }
+}"""
+)
+internal external fun armMockReloadDeferred()
 
-internal fun setMockSendVerificationError(
+@JsFun(
+    """() => {
+    const st = window.__wdwTestState;
+    if (st && typeof st.reloadDeferredResolve === 'function') {
+        const res = st.reloadDeferredResolve;
+        st.reloadDeferredResolve = null;
+        res();
+    }
+}"""
+)
+internal external fun resolveMockReloadDeferred()
+
+@JsFun(
+    """(token, forceRefreshToken, errorCode, errorMessage, forceRefreshErrorCode, forceRefreshErrorMessage) => {
+    const st = window.__wdwTestState;
+    if (st) {
+        st.idTokenValue = token || 'test-id-token';
+        st.forceRefreshIdTokenValue = forceRefreshToken || null;
+        st.idTokenErrorCode = errorCode || null;
+        st.idTokenErrorMessage = errorMessage || null;
+        st.forceRefreshIdTokenErrorCode = forceRefreshErrorCode || null;
+        st.forceRefreshIdTokenErrorMessage = forceRefreshErrorMessage || null;
+    }
+}"""
+)
+internal external fun jsSetMockIdTokenBehavior(
+    token: String,
+    forceRefreshToken: String?,
+    errorCode: String?,
+    errorMessage: String?,
+    forceRefreshErrorCode: String?,
+    forceRefreshErrorMessage: String?,
+)
+
+internal fun setMockIdTokenBehavior(
+    token: String = "test-id-token",
+    forceRefreshToken: String? = null,
     errorCode: String? = null,
     errorMessage: String? = null,
-) = jsSetMockSendVerificationError(errorCode, errorMessage)
+    forceRefreshErrorCode: String? = null,
+    forceRefreshErrorMessage: String? = null,
+) = jsSetMockIdTokenBehavior(
+    token,
+    forceRefreshToken,
+    errorCode,
+    errorMessage,
+    forceRefreshErrorCode,
+    forceRefreshErrorMessage,
+)
 
 @JsFun("() => (window.__wdwTestState && window.__wdwTestState.reloadCalls) || 0")
 internal external fun getMockReloadCalls(): Int
 
-@JsFun("() => (window.__wdwTestState && window.__wdwTestState.sendVerificationCalls) || 0")
-internal external fun getMockSendVerificationCalls(): Int
-
-@JsFun("() => { const st = window.__wdwTestState; if (st) { st.reloadCalls = 0; st.sendVerificationCalls = 0; st.forceRefreshIdTokenCalls = 0; } }")
+@JsFun("() => { const st = window.__wdwTestState; if (st) { st.reloadCalls = 0; st.idTokenCalls = 0; st.forceRefreshIdTokenCalls = 0; } }")
 internal external fun resetMockVerificationCounters()
 
 @JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return 0; return st.fetchDetails.filter(d => d.url.includes(pattern)).length; }")
@@ -1053,6 +1294,9 @@ internal external fun getLastMockFetchBodyFor(pattern: String): String
 
 @JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return ''; for (let i = st.fetchDetails.length - 1; i >= 0; i--) { if (st.fetchDetails[i].url.includes(pattern)) return st.fetchDetails[i].authorization || ''; } return ''; }")
 internal external fun getLastMockFetchAuthHeaderFor(pattern: String): String
+
+@JsFun("(pattern) => { const st = window.__wdwTestState; if (!st || !st.fetchDetails) return ''; for (let i = st.fetchDetails.length - 1; i >= 0; i--) { if (st.fetchDetails[i].url.includes(pattern)) return st.fetchDetails[i].appCheck || ''; } return ''; }")
+internal external fun getLastMockFetchAppCheckHeaderFor(pattern: String): String
 
 @JsFun("() => { const st = window.__wdwTestState; if (st) { st.fetchCalls = []; st.fetchDetails = []; } }")
 internal external fun clearMockFetchCaptures()

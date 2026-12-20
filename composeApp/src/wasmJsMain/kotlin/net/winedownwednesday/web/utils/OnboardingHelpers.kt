@@ -13,6 +13,7 @@ const val ONBOARDING_TOTAL_STEPS = 4
 
 const val MIN_SIGNUP_PASSWORD_LENGTH = 8
 const val RESEND_COOLDOWN_SECONDS = 60
+const val MAX_RESEND_COOLDOWN_SECONDS = 300
 const val PASSKEY_PROMPT_COOLDOWN_MS = 30L * 24L * 60L * 60L * 1000L
 
 private val MACHINE_ERROR_CODE_REGEX = Regex("^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+$")
@@ -187,11 +188,30 @@ fun isValidEmailFormat(email: String?): Boolean {
 
 /**
  * Computes remaining resend cooldown seconds from a persisted epoch-ms timestamp.
+ * Clamps the millisecond delta in [Long] space before converting to [Int] to prevent overflow.
  */
-fun remainingCooldownSeconds(cooldownEndMs: Long, nowMs: Long): Int {
+fun remainingCooldownSeconds(
+    cooldownEndMs: Long,
+    nowMs: Long,
+    maxSeconds: Int = MAX_RESEND_COOLDOWN_SECONDS,
+): Int {
     if (cooldownEndMs <= nowMs) return 0
-    val remainingMs = cooldownEndMs - nowMs
-    return ((remainingMs + 999L) / 1000L).toInt().coerceIn(0, RESEND_COOLDOWN_SECONDS)
+    val maxSecs = maxSeconds.coerceAtLeast(0).toLong()
+    val remainingSecs = ((cooldownEndMs - nowMs) + 999L) / 1000L
+    return remainingSecs.coerceIn(0L, maxSecs).toInt()
+}
+
+/**
+ * Formats a resend cooldown duration for button countdown labels:
+ * - `<= 60s` -> `"45s"`, `"60s"` (preserving natural 60s countdown copy)
+ * - `> 60s` -> `"2m 15s"`, `"2m"` (when exact minute)
+ */
+fun formatResendCooldown(seconds: Int): String {
+    val clamped = seconds.coerceAtLeast(0)
+    if (clamped <= 60) return "${clamped}s"
+    val minutes = clamped / 60
+    val remSecs = clamped % 60
+    return if (remSecs == 0) "${minutes}m" else "${minutes}m ${remSecs}s"
 }
 
 /**
@@ -450,14 +470,25 @@ fun mapFirebaseVerificationError(
             "auth/user-not-found",
             "auth/invalid-user-token",
             "auth/id-token-revoked",
+            "auth/id-token-expired",
         ) || "user-token-expired" in lowerMsg || "user-disabled" in lowerMsg ||
-            "user-not-found" in lowerMsg || "invalid-user-token" in lowerMsg ->
+            "user-not-found" in lowerMsg || "invalid-user-token" in lowerMsg ||
+            "id-token-revoked" in lowerMsg || "id-token-expired" in lowerMsg ->
             MappedVerificationError(
                 kind = VerificationErrorKind.SESSION_REVOKED,
                 userMessage = "Your session has expired. Please sign in again.",
             )
+        normCode == "auth/email-mismatch" || "email-mismatch" in lowerMsg ->
+            MappedVerificationError(
+                kind = VerificationErrorKind.OTHER,
+                userMessage = "Your account email appears out of sync. Please refresh the page or sign in again.",
+            )
         !isOnline || normCode == "auth/network-request-failed" ||
-            "network-request-failed" in lowerMsg ->
+            "network-request-failed" in lowerMsg ||
+            "failed to fetch" in lowerMsg ||
+            "fail to fetch" in lowerMsg ||
+            "load failed" in lowerMsg ||
+            "networkerror" in lowerMsg ->
             MappedVerificationError(
                 kind = VerificationErrorKind.OFFLINE,
                 userMessage = "An internet connection is required to send a verification email.",
