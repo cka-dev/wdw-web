@@ -96,6 +96,7 @@ import net.winedownwednesday.web.utils.STEP_ESSENTIALS
 import net.winedownwednesday.web.utils.STEP_PROFILE_PHOTO
 import net.winedownwednesday.web.utils.STEP_VERIFY_EMAIL
 import net.winedownwednesday.web.utils.canProceedFromStep
+import net.winedownwednesday.web.utils.formatResendCooldown
 import net.winedownwednesday.web.utils.isStepSkippable
 import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
 import net.winedownwednesday.web.utils.onboardingStepLabel
@@ -178,7 +179,7 @@ fun OnboardingWizardScreen(
             }
             val focusListener: (Event) -> Unit = {
                 if (jsIsDocumentVisible()) {
-                    viewModel.onVerificationStepForegrounded()
+                    viewModel.onVerificationStepForegrounded(fromFocusEvent = true)
                 }
             }
             document.addEventListener("visibilitychange", visibilityListener)
@@ -900,7 +901,8 @@ private fun EmailVerificationStep(
                     Text("Sending…", fontWeight = FontWeight.SemiBold)
                 } else {
                     val label = when {
-                        draft.resendCooldownSeconds > 0 -> "Resend in ${draft.resendCooldownSeconds}s"
+                        draft.resendCooldownSeconds > 0 ->
+                            "Resend in ${formatResendCooldown(draft.resendCooldownSeconds)}"
                         draft.verificationEmailSent -> "Resend Verification Email"
                         else -> "Send Verification Email"
                     }

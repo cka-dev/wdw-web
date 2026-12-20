@@ -139,7 +139,7 @@ window.wdwFirebaseBridge = {
     },
 
     isAppCheckSettled: function() {
-        if (this.appCheckSettled === true) return true;
+        if (this.appCheckSettled === true && this._lastAppCheckToken) return true;
         return this._appCheckLastFailAt > 0 &&
             (Date.now() - this._appCheckLastFailAt) < 15000;
     },
@@ -150,7 +150,7 @@ window.wdwFirebaseBridge = {
      * Keeps anonymous cold page loads completely free of reCAPTCHA main-thread work.
      */
     _ensureAppCheck: async function() {
-        if (this.appCheck && this.appCheckSettled) {
+        if (this.appCheck && this.appCheckSettled && this._lastAppCheckToken) {
             return this.appCheck;
         }
         if (this._appCheckInitPromise) {
@@ -161,44 +161,54 @@ window.wdwFirebaseBridge = {
         }
 
         this._appCheckInitPromise = (async () => {
-            let initialized = false;
+            let gotToken = Boolean(this._lastAppCheckToken);
             try {
                 await this.waitUntilInitialized();
                 if (!this.app) return null;
 
-                const appCheckModule = await import(
-                    "https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js"
-                );
-                this.appCheck = appCheckModule.initializeAppCheck(this.app, {
-                    provider: new appCheckModule.ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
-                    isTokenAutoRefreshEnabled: true
-                });
-                this._getAppCheckTokenFn = appCheckModule.getToken;
-                this._onAppCheckTokenChanged = appCheckModule.onTokenChanged;
-                initialized = true;
+                if (!this.appCheck || !this._getAppCheckTokenFn) {
+                    const appCheckModule = await import(
+                        "https://www.gstatic.com/firebasejs/12.19.0/firebase-app-check.js"
+                    );
+                    this.appCheck = appCheckModule.initializeAppCheck(this.app, {
+                        provider: new appCheckModule.ReCaptchaEnterpriseProvider('YOUR_RECAPTCHA_SITE_KEY'),
+                        isTokenAutoRefreshEnabled: true
+                    });
+                    this._getAppCheckTokenFn = appCheckModule.getToken;
+                    this._onAppCheckTokenChanged = appCheckModule.onTokenChanged;
 
-                try {
-                    const result = await this._getAppCheckTokenFn(this.appCheck, false);
-                    this._lastAppCheckToken = result.token;
-                } catch (e) {
-                    console.warn("FirebaseBridge: Initial App Check token unavailable:", e);
+                    if (this._onAppCheckTokenChanged) {
+                        this._onAppCheckTokenChanged(this.appCheck, (tokenResult) => {
+                            if (tokenResult && tokenResult.token) {
+                                this._lastAppCheckToken = tokenResult.token;
+                                this.appCheckSettled = true;
+                                this._appCheckLastFailAt = 0;
+                            }
+                        }, (err) => {
+                            console.warn("FirebaseBridge: App Check token refresh error:", err);
+                        });
+                    }
                 }
 
-                if (this._onAppCheckTokenChanged) {
-                    this._onAppCheckTokenChanged(this.appCheck, (tokenResult) => {
-                        this._lastAppCheckToken = tokenResult.token;
-                    }, (err) => {
-                        console.warn("FirebaseBridge: App Check token refresh error:", err);
-                    });
+                if (!this._lastAppCheckToken && this._getAppCheckTokenFn) {
+                    try {
+                        const result = await this._getAppCheckTokenFn(this.appCheck, false);
+                        if (result && result.token) {
+                            this._lastAppCheckToken = result.token;
+                            gotToken = true;
+                        }
+                    } catch (e) {
+                        console.warn("FirebaseBridge: Initial App Check token unavailable:", e);
+                    }
                 }
                 return this.appCheck;
             } catch (e) {
                 console.warn("FirebaseBridge: App Check init failed:", e);
                 return null;
             } finally {
-                if (!initialized) {
-                    // Always clear cached promise on failure so App Check can retry after cooldown
-                    this._appCheckInitPromise = null;
+                // Always clear cached promise so transient empty-token states can retry after cooldown
+                this._appCheckInitPromise = null;
+                if (!gotToken) {
                     this.appCheckSettled = false;
                     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                         this._appCheckLastFailAt = 0;
@@ -270,7 +280,6 @@ window.wdwFirebaseBridge = {
                 this.setPersistenceFunc = authModule.setPersistence;
                 this.browserLocalPersistence = authModule.browserLocalPersistence;
                 this._onAuthStateChanged = authModule.onAuthStateChanged;
-                this._sendEmailVerification = authModule.sendEmailVerification;
 
                 if (this._authReadyResolve) {
                     this._authReadyResolve(true);
@@ -448,7 +457,13 @@ window.wdwFirebaseBridge = {
 
     getIdToken: async function(forceRefresh = false) {
         if (!this.auth?.currentUser) return null;
-        return await this.auth.currentUser.getIdToken(!!forceRefresh);
+        try {
+            return await this.auth.currentUser.getIdToken(!!forceRefresh);
+        } catch (err) {
+            const code = err && typeof err.code === 'string' ? err.code : '';
+            const msg = (err && err.message) ? err.message : String(err);
+            throw new Error(code ? `[${code}] ${msg}` : msg);
+        }
     },
 
     clearAuthObserver: function() {
@@ -560,20 +575,6 @@ window.wdwFirebaseBridge = {
         }
     },
 
-    sendEmailVerification: async function() {
-        if (!this.auth?.currentUser) {
-            throw new Error("[auth/user-token-expired] No user signed in");
-        }
-        if (!this._sendEmailVerification) throw new Error("Auth not initialized");
-        try {
-            return await this._sendEmailVerification(this.auth.currentUser);
-        } catch (err) {
-            const code = err && typeof err.code === 'string' ? err.code : '';
-            const msg = (err && err.message) ? err.message : String(err);
-            throw new Error(code ? `[${code}] ${msg}` : msg);
-        }
-    },
-
     searchTenorGifs: function(query, callback) {
         const TENOR_API_KEY = "YOUR_TENOR_API_KEY";
         const url = "https://tenor.googleapis.com/v2/search?q=" +
@@ -603,8 +604,13 @@ window.wdwFirebaseBridge = {
         if (!this.appCheck || !this._getAppCheckTokenFn) return null;
         try {
             const result = await this._getAppCheckTokenFn(this.appCheck, /* forceRefresh */ false);
-            this._lastAppCheckToken = result.token;
-            return result.token;
+            if (result && result.token) {
+                this._lastAppCheckToken = result.token;
+                this.appCheckSettled = true;
+                this._appCheckLastFailAt = 0;
+                return result.token;
+            }
+            return null;
         } catch (e) {
             console.warn("FirebaseBridge: App Check token unavailable:", e);
             return null;

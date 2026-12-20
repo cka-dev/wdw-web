@@ -397,7 +397,10 @@ fun OtherSignInOptionsScreen(
                             )
                         }
                     } else {
-                        Text("Password reset email sent. Please check your inbox.")
+                        Text(
+                            "If an account with a password exists for this email, a reset link has been sent. " +
+                                "Passkey-only users can sign in with their passkey."
+                        )
                     }
                 }
             },

@@ -42,12 +42,16 @@ import net.winedownwednesday.web.composables.wdwDisabledButtonText
 import net.winedownwednesday.web.composables.wdwSuccessColor
 import net.winedownwednesday.web.composables.wdwSuccessSurface
 import net.winedownwednesday.web.data.cache.DraftStorage
+import net.winedownwednesday.web.data.cache.LocalCacheStore
 import net.winedownwednesday.web.data.models.EmailPasswordRequest
 import net.winedownwednesday.web.data.models.FeatureFlags
 import net.winedownwednesday.web.data.models.PasskeyInfo
 import net.winedownwednesday.web.data.models.UpdateUserProfileRequest
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.ApiResult
+import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.data.network.SendVerificationResult
+import net.winedownwednesday.web.utils.MAX_RESEND_COOLDOWN_SECONDS
 import net.winedownwednesday.web.utils.ONBOARDING_TOTAL_STEPS
 import net.winedownwednesday.web.utils.PASSKEY_PROMPT_COOLDOWN_MS
 import net.winedownwednesday.web.utils.RESEND_COOLDOWN_SECONDS
@@ -56,18 +60,21 @@ import net.winedownwednesday.web.utils.STEP_ESSENTIALS
 import net.winedownwednesday.web.utils.STEP_PROFILE_PHOTO
 import net.winedownwednesday.web.utils.STEP_VERIFY_EMAIL
 import net.winedownwednesday.web.utils.SemVer
+import net.winedownwednesday.web.utils.VerificationErrorKind
 import net.winedownwednesday.web.utils.canProceedFromStep
 import net.winedownwednesday.web.utils.computeInitialStep
 import net.winedownwednesday.web.utils.computeOnboardingComplete
 import net.winedownwednesday.web.utils.extractErrorCode
 import net.winedownwednesday.web.utils.extractErrorMessage
 import net.winedownwednesday.web.utils.formatPhoneNumberForDisplay
+import net.winedownwednesday.web.utils.formatResendCooldown
 import net.winedownwednesday.web.utils.isNonUsPhoneNumber
 import net.winedownwednesday.web.utils.isPasskeyPromptEligible
 import net.winedownwednesday.web.utils.isProfileIncompleteRsvpError
 import net.winedownwednesday.web.utils.isProfileIncompleteStreamError
 import net.winedownwednesday.web.utils.isStepSkippable
 import net.winedownwednesday.web.utils.isValidEmailFormat
+import net.winedownwednesday.web.utils.mapFirebaseVerificationError
 import net.winedownwednesday.web.utils.normalizeAuthEmail
 import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
 import net.winedownwednesday.web.utils.parseCommaSeparatedTags
@@ -255,7 +262,7 @@ class OnboardingParityTest {
                 )
                 val repo = createTestAppRepository()
                 assertTrue(waitUntil { repo.initialLoadComplete.value })
-                val vm1 = AuthPageViewModel(repo).apply { nowMsProvider = { fakeNowMs } }
+                val vm1 = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
                 assertTrue(waitUntil { vm1.profileData.value != null })
 
                 vm1.prefillOnboardingFromProfile(vm1.profileData.value, aliceEmail)
@@ -282,7 +289,7 @@ class OnboardingParityTest {
                 assertEquals(38, remainingCooldownSeconds(1_700_000_060_000L, fakeNowMs))
 
                 configurePersistedSessionBoot("uid_alice_draft", aliceEmail)
-                val vm2 = AuthPageViewModel(repo).apply { nowMsProvider = { fakeNowMs } }
+                val vm2 = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
                 assertTrue(waitUntil { vm2.onboardingDraft.value.name == "Alice Reloaded" })
                 assertEquals(STEP_VERIFY_EMAIL, vm2.onboardingDraft.value.currentStep)
                 assertEquals("https://cdn.winedown.app/alice.jpg", vm2.onboardingDraft.value.profileImageUrl)
@@ -296,7 +303,7 @@ class OnboardingParityTest {
                     body = """{"name":"Bob","email":"$bobEmail","phone":"","isVerified":false}""",
                 )
                 configurePersistedSessionBoot("uid_bob_draft", bobEmail)
-                val vmBob = AuthPageViewModel(repo).apply { nowMsProvider = { fakeNowMs } }
+                val vmBob = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
                 assertTrue(waitUntil { vmBob.profileData.value?.email == bobEmail })
                 vmBob.prefillOnboardingFromProfile(vmBob.profileData.value, bobEmail)
                 assertEquals("Bob", vmBob.onboardingDraft.value.name)
@@ -329,7 +336,7 @@ class OnboardingParityTest {
                 )
                 val repo = createTestAppRepository()
                 assertTrue(waitUntil { repo.initialLoadComplete.value })
-                val vm = AuthPageViewModel(repo).apply { nowMsProvider = { fakeNowMs } }
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
                 assertTrue(waitUntil { vm.profileData.value != null })
 
                 vm.prefillOnboardingFromProfile(vm.profileData.value, email)
@@ -337,13 +344,14 @@ class OnboardingParityTest {
                 resetMockVerificationCounters()
                 clearMockFetchCaptures()
 
-                // 1) Foreground while unverified -> reloads first, auto-sends branded server email with Bearer JWT, arms 60s cooldown
+                // 1) Foreground while unverified -> reloads first, auto-sends branded server email with Bearer JWT + App Check, arms 60s cooldown
                 vm.onVerificationStepForegrounded()
                 assertTrue(waitUntil { vm.onboardingDraft.value.verificationEmailSent })
                 assertEquals(1, getMockReloadCalls())
                 assertEquals(1, getMockFetchCallCountFor("sendEmailVerification"))
                 assertEquals("Bearer test-id-token", getLastMockFetchAuthHeaderFor("sendEmailVerification"))
-                assertEquals(0, getMockSendVerificationCalls(), "Must use branded server endpoint, not Firebase unbranded template")
+                assertEquals("test-appcheck-token", getLastMockFetchAppCheckHeaderFor("sendEmailVerification"))
+                assertFalse(jsHasFirebaseSendEmailVerification(), "Dead FirebaseBridge.sendEmailVerification must be removed")
                 assertTrue(vm.onboardingDraft.value.resendCooldownSeconds in 59..RESEND_COOLDOWN_SECONDS)
 
                 // 2) Manual "I've Verified" while still unverified -> clear feedback
@@ -352,17 +360,18 @@ class OnboardingParityTest {
                     vm.onboardingDraft.value.errorMessage?.contains("verified yet", ignoreCase = true) == true
                 })
 
-                // 3) Background cancels in-flight delayed reload so stale result cannot apply (A-3/I-7)
-                setMockReloadBehavior(delayMs = 150)
-                setMockEmailVerified(true)
+                // 3) Background cancels in-flight deferred reload deterministically so stale result cannot apply (A-3/I-7)
+                armMockReloadDeferred()
+                setMockEmailVerifiedOnServerOnly(true)
+                val reloadsBeforeHide = getMockReloadCalls()
                 vm.checkVerificationNow()
-                realDelay(25)
+                assertTrue(waitUntil { getMockReloadCalls() == reloadsBeforeHide + 1 })
                 vm.onVerificationStepBackgrounded()
-                realDelay(220)
+                resolveMockReloadDeferred()
+                realDelay(40)
                 assertFalse(vm.onboardingDraft.value.emailVerified, "Cancelled check must not mutate state after hiding")
 
                 // 4) Foreground when already verified -> reloads, calls getIdToken(true) (CP-1), NO duplicate send!
-                setMockReloadBehavior(delayMs = 0)
                 setMockEmailVerified(true)
                 resetMockVerificationCounters()
                 clearMockFetchCaptures()
@@ -370,67 +379,80 @@ class OnboardingParityTest {
                 assertTrue(waitUntil { vm.onboardingDraft.value.emailVerified })
                 assertEquals(0, getMockFetchCallCountFor("sendEmailVerification"), "Already verified user must not trigger duplicate send")
                 assertTrue(getMockForceRefreshIdTokenCalls() >= 1, "Must force-refresh ID token JWT on verification (CP-1)")
+                vm.detachForTest()
 
-                // 4b) Server short-circuit (alreadyVerified=true) triggers reload + CP-1 refresh
-                vm.updateOnboardingDraft {
-                    it.copy(
-                        emailVerified = false,
-                        resendCooldownEndMs = 0L,
-                        resendCooldownSeconds = 0,
-                        errorMessage = null,
-                    )
-                }
-                resetMockVerificationCounters()
-                setMockEmailVerified(true)
-                setMockFetchRoute(
-                    pattern = "sendEmailVerification",
-                    body = """{"sent":false,"alreadyVerified":true,"message":"Email is already verified"}""",
-                    status = 200,
-                )
-                vm.sendOnboardingVerificationEmail()
-                assertTrue(waitUntil { vm.onboardingDraft.value.emailVerified })
-                assertTrue(getMockForceRefreshIdTokenCalls() >= 1)
-
-                // 5) HTTP 429 rate-limit response re-arms 60s cooldown
+                // Start a clean unverified ViewModel before steps 4b/5/6 so dirty profileData.isVerified=true never masks bugs!
+                DraftStorage.clearAllUserDrafts()
+                configurePersistedSessionBoot("uid_verify", email)
                 setMockEmailVerified(false)
-                vm.updateOnboardingDraft {
-                    it.copy(
-                        emailVerified = false,
-                        resendCooldownEndMs = 0L,
-                        resendCooldownSeconds = 0,
-                        errorMessage = null,
-                    )
-                }
                 setMockFetchRoute(
-                    pattern = "sendEmailVerification",
-                    body = """{"error":"Too many verification emails requested. Please try again later."}""",
-                    status = 429,
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Veronica","email":"$email","phone":"4045550000","isVerified":false}""",
                 )
-                vm.sendOnboardingVerificationEmail()
-                assertTrue(waitUntil { vm.onboardingDraft.value.errorMessage?.contains("Too many", ignoreCase = true) == true })
-                assertTrue(vm.onboardingDraft.value.resendCooldownSeconds in 59..RESEND_COOLDOWN_SECONDS)
+                val vm4b = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                try {
+                    assertTrue(waitUntil { vm4b.profileData.value?.isVerified == false })
+                    vm4b.prefillOnboardingFromProfile(vm4b.profileData.value, email)
+                    assertEquals(STEP_VERIFY_EMAIL, vm4b.onboardingDraft.value.currentStep)
+                    assertFalse(vm4b.onboardingDraft.value.emailVerified)
 
-                // 6) HTTP 401 auth/id-token-revoked emits sessionRevokedEvents
-                val revokedMessages = mutableListOf<String>()
-                val collectJob = launch {
-                    vm.sessionRevokedEvents.collect { revokedMessages.add(it) }
-                }
-                vm.updateOnboardingDraft {
-                    it.copy(
-                        emailVerified = false,
-                        resendCooldownEndMs = 0L,
-                        resendCooldownSeconds = 0,
-                        errorMessage = null,
+                    // 4b) Server short-circuit (alreadyVerified=true) triggers reload + CP-1 refresh
+                    resetMockVerificationCounters()
+                    setMockEmailVerifiedOnServerOnly(true)
+                    setMockFetchRoute(
+                        pattern = "sendEmailVerification",
+                        body = """{"sent":false,"alreadyVerified":true,"message":"Email is already verified"}""",
+                        status = 200,
                     )
+                    vm4b.sendOnboardingVerificationEmail()
+                    assertTrue(waitUntil { vm4b.onboardingDraft.value.emailVerified })
+                    assertTrue(getMockForceRefreshIdTokenCalls() >= 1)
+
+                    // 5) HTTP 429 rate-limit response re-arms 60s cooldown
+                    setMockEmailVerified(false)
+                    vm4b.updateOnboardingDraft {
+                        it.copy(
+                            emailVerified = false,
+                            resendCooldownEndMs = 0L,
+                            resendCooldownSeconds = 0,
+                            errorMessage = null,
+                        )
+                    }
+                    setMockFetchRoute(
+                        pattern = "sendEmailVerification",
+                        body = """{"error":"Too many verification emails requested. Please try again later."}""",
+                        status = 429,
+                    )
+                    vm4b.sendOnboardingVerificationEmail()
+                    assertTrue(waitUntil { vm4b.onboardingDraft.value.errorMessage?.contains("Too many", ignoreCase = true) == true })
+                    assertTrue(vm4b.onboardingDraft.value.resendCooldownSeconds in 59..RESEND_COOLDOWN_SECONDS)
+
+                    // 6) HTTP 401 auth/id-token-revoked emits sessionRevokedEvents AND completes full logout
+                    val revokedMessages = mutableListOf<String>()
+                    val collectJob = launch {
+                        vm4b.sessionRevokedEvents.collect { revokedMessages.add(it) }
+                    }
+                    vm4b.updateOnboardingDraft {
+                        it.copy(
+                            emailVerified = false,
+                            resendCooldownEndMs = 0L,
+                            resendCooldownSeconds = 0,
+                            errorMessage = null,
+                        )
+                    }
+                    setMockFetchRoute(
+                        pattern = "sendEmailVerification",
+                        body = """{"error":"Token revoked","code":"auth/id-token-revoked"}""",
+                        status = 401,
+                    )
+                    vm4b.sendOnboardingVerificationEmail()
+                    assertTrue(waitUntil { revokedMessages.isNotEmpty() && getMockFirebaseSignOutCount() == 1 })
+                    assertTrue(vm4b.uiState.value is LoginUIState.Idle)
+                    assertNull(vm4b.profileData.value)
+                    collectJob.cancel()
+                } finally {
+                    vm4b.detachForTest()
                 }
-                setMockFetchRoute(
-                    pattern = "sendEmailVerification",
-                    body = """{"error":"Token revoked","code":"auth/id-token-revoked"}""",
-                    status = 401,
-                )
-                vm.sendOnboardingVerificationEmail()
-                assertTrue(waitUntil { revokedMessages.isNotEmpty() })
-                collectJob.cancel()
             } finally {
                 DraftStorage.clearAllUserDrafts()
             }
@@ -1022,75 +1044,79 @@ class OnboardingParityTest {
     @Test
     fun onboardingWizardAndSignUpUiSemanticsMatchSpec() = runComposeUiTest {
         withTestBridgeHarness {
-            DraftStorage.clearAllUserDrafts()
-            val email = "ui@winedown.app"
-            configurePersistedSessionBoot("uid_ui", email)
-            val repo = createTestAppRepository()
-            val vm = AuthPageViewModel(repo)
-            vm.updateOnboardingDraft {
-                it.copy(
-                    currentStep = STEP_ESSENTIALS,
-                    name = "",
-                    phone = "",
-                    userEmail = email,
-                    emailVerified = true,
-                    hasPrefilledProfile = true,
-                )
-            }
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "ui@winedown.app"
+                configurePersistedSessionBoot("uid_ui", email)
+                val repo = createTestAppRepository()
+                assertTrue(awaitCondition { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo)
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        currentStep = STEP_ESSENTIALS,
+                        name = "",
+                        phone = "",
+                        userEmail = email,
+                        emailVerified = true,
+                        hasPrefilledProfile = true,
+                    )
+                }
 
-            setContent {
-                WdwTheme(isDark = false) {
-                    CompositionLocalProvider(
-                        LocalFeatureFlags provides FeatureFlags(onboardingEnforcement = true),
-                    ) {
-                        OnboardingWizardScreen(
-                            profile = null,
-                            userEmail = email,
-                            viewModel = vm,
-                            onFinishLater = {},
-                            onSignOut = {},
-                            onCompleted = {},
-                        )
+                setContent {
+                    WdwTheme(isDark = false) {
+                        CompositionLocalProvider(
+                            LocalFeatureFlags provides FeatureFlags(onboardingEnforcement = true),
+                        ) {
+                            OnboardingWizardScreen(
+                                profile = null,
+                                userEmail = email,
+                                viewModel = vm,
+                                onFinishLater = {},
+                                onSignOut = {},
+                                onCompleted = {},
+                            )
+                        }
                     }
                 }
+                waitForIdle()
+
+                // Merged OnboardingProgressBar semantics on Step 0
+                val progressNode = onNodeWithContentDescription("Onboarding progress")
+                progressNode.assertIsDisplayed()
+                assertEquals(
+                    "Step 1 of 4, Essentials",
+                    progressNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription],
+                )
+                onNodeWithText("Next").assertIsNotEnabled()
+                onNodeWithText("Finish Later").assertIsDisplayed()
+                onNodeWithText("Sign Out").assertIsDisplayed()
+
+                // Fill valid Step 0 -> Next becomes enabled
+                vm.updateOnboardingName("Taylor Reed")
+                vm.updateOnboardingPhone("4045551234")
+                waitForIdle()
+                onNodeWithText("Next").assertIsEnabled()
+
+                // Jump to Step 2 -> Skip button is visible
+                vm.goToOnboardingStep(STEP_ABOUT_AND_TASTES)
+                waitForIdle()
+                onNodeWithText("Skip").assertIsDisplayed()
+
+                // Jump to Step 3 -> Finish button shown, Skip absent
+                vm.goToOnboardingStep(STEP_PROFILE_PHOTO)
+                waitForIdle()
+                onNodeWithText("Finish").assertIsDisplayed()
+                assertEquals(0, onAllNodesWithText("Skip").fetchSemanticsNodes().size)
+
+                // Sign Out confirmation modal
+                onNodeWithText("Sign Out").performClick()
+                waitForIdle()
+                onNodeWithText("Sign Out?").assertIsDisplayed()
+                onNodeWithText("Cancel").performClick()
+                waitForIdle()
+            } finally {
+                DraftStorage.clearAllUserDrafts()
             }
-            waitForIdle()
-
-            // Merged OnboardingProgressBar semantics on Step 0
-            val progressNode = onNodeWithContentDescription("Onboarding progress")
-            progressNode.assertIsDisplayed()
-            assertEquals(
-                "Step 1 of 4, Essentials",
-                progressNode.fetchSemanticsNode().config[SemanticsProperties.StateDescription],
-            )
-            onNodeWithText("Next").assertIsNotEnabled()
-            onNodeWithText("Finish Later").assertIsDisplayed()
-            onNodeWithText("Sign Out").assertIsDisplayed()
-
-            // Fill valid Step 0 -> Next becomes enabled
-            vm.updateOnboardingName("Taylor Reed")
-            vm.updateOnboardingPhone("4045551234")
-            waitForIdle()
-            onNodeWithText("Next").assertIsEnabled()
-
-            // Jump to Step 2 -> Skip button is visible
-            vm.goToOnboardingStep(STEP_ABOUT_AND_TASTES)
-            waitForIdle()
-            onNodeWithText("Skip").assertIsDisplayed()
-
-            // Jump to Step 3 -> Finish button shown, Skip absent
-            vm.goToOnboardingStep(STEP_PROFILE_PHOTO)
-            waitForIdle()
-            onNodeWithText("Finish").assertIsDisplayed()
-            assertEquals(0, onAllNodesWithText("Skip").fetchSemanticsNodes().size)
-
-            // Sign Out confirmation modal
-            onNodeWithText("Sign Out").performClick()
-            waitForIdle()
-            onNodeWithText("Sign Out?").assertIsDisplayed()
-            onNodeWithText("Cancel").performClick()
-            waitForIdle()
-            DraftStorage.clearAllUserDrafts()
         }
     }
 
@@ -1098,6 +1124,7 @@ class OnboardingParityTest {
     fun signUpScreenEnforcesEightCharPasswordAndConfirmMatch() = runComposeUiTest {
         withTestBridgeHarness {
             val repo = createTestAppRepository()
+            assertTrue(awaitCondition { repo.initialLoadComplete.value })
             val vm = AuthPageViewModel(repo)
             val emailState = TextFieldState(initialText = "invalid-email")
 
@@ -1166,7 +1193,754 @@ class OnboardingParityTest {
             assertNull(vm.currentUid.value)
         }
     }
+
+    // ── Suite 13: Email Verification Audit Hardening Regressions (P0/P1/P2) ─
+
+    @Test
+    fun step1ReloadRevocationCompletesFullLogoutAndCachePurge() = runTest {
+        withTestBridgeHarness {
+            installMockInMemoryCacheBridge()
+            var vm: AuthPageViewModel? = null
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "revoked-step1@winedown.app"
+                val uid = "uid_revoked_step1"
+                configurePersistedSessionBoot(uid, email)
+                setMockEmailVerified(false)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Revoked User","email":"$email","phone":"4045550199","isVerified":false}""",
+                )
+                val repo = createTestAppRepository()
+                assertTrue(waitUntil { repo.initialLoadComplete.value })
+                val createdVm = AuthPageViewModel(repo)
+                vm = createdVm
+                assertTrue(waitUntil { createdVm.profileData.value != null })
+
+                createdVm.prefillOnboardingFromProfile(createdVm.profileData.value, email)
+                assertEquals(STEP_VERIFY_EMAIL, createdVm.onboardingDraft.value.currentStep)
+                assertNotNull(DraftStorage.loadRawSessionString("wdw_onboarding_draft_$uid"))
+
+                // Seed both user_profile & chat caches to verify BOTH clearAllUserCaches() awaits complete
+                val cachedProfile = createdVm.profileData.value
+                assertNotNull(cachedProfile)
+                LocalCacheStore.saveUserProfile(email, cachedProfile)
+                LocalCacheStore.saveChatJson(uid, "channels", """[{"id":"general"}]""")
+                assertNotNull(LocalCacheStore.loadUserProfile(email))
+                assertNotNull(LocalCacheStore.loadChatJson(uid, "channels"))
+
+                val revokedEvents = mutableListOf<String>()
+                val collectJob = launch {
+                    createdVm.sessionRevokedEvents.collect { revokedEvents.add(it) }
+                }
+
+                // Trigger reload revocation from inside foregroundCheckJob (P0-1 self-cancellation guard)
+                setMockReloadBehavior(
+                    errorCode = "auth/id-token-revoked",
+                    errorMessage = "Session revoked by admin",
+                )
+                createdVm.onVerificationStepForegrounded()
+                assertTrue(
+                    waitUntil(timeoutMs = 3000) {
+                        revokedEvents.isNotEmpty() && getMockFirebaseSignOutCount() == 1
+                    },
+                    "Step 1 reload revocation must NOT self-cancel logout(); signOutCount=${getMockFirebaseSignOutCount()}",
+                )
+                assertTrue(createdVm.uiState.value is LoginUIState.Idle)
+                assertNull(createdVm.profileData.value)
+                assertNull(DraftStorage.loadRawSessionString("wdw_onboarding_draft_$uid"))
+                assertNull(LocalCacheStore.loadUserProfile(email))
+                assertNull(LocalCacheStore.loadChatJson(uid, "channels"))
+                collectJob.cancel()
+            } finally {
+                vm?.detachForTest()
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun transientGetIdTokenErrorsAndRecoverable401DoNotForceLogout() = runTest {
+        withTestBridgeHarness {
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "token-retry@winedown.app"
+                var fakeNowMs = 1_850_000_000_000L
+                configurePersistedSessionBoot("uid_token_retry", email)
+                setMockEmailVerified(false)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Token Tester","email":"$email","phone":"4045550111","isVerified":false}""",
+                )
+                val repo = createTestAppRepository()
+                assertTrue(waitUntil { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                assertTrue(waitUntil { vm.profileData.value != null })
+                vm.prefillOnboardingFromProfile(vm.profileData.value, email)
+
+                // 1) Transient auth/network-request-failed from getIdToken must NOT sign out
+                setMockIdTokenBehavior(
+                    errorCode = "auth/network-request-failed",
+                    errorMessage = "A network error occurred",
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil {
+                    vm.onboardingDraft.value.errorMessage?.contains("internet connection", ignoreCase = true) == true
+                })
+                assertEquals(0, getMockFirebaseSignOutCount())
+                assertTrue(vm.uiState.value is LoginUIState.Authenticated)
+
+                // 2) Recoverable HTTP 401 -> retries ONCE with forceRefresh=true and succeeds
+                resetMockVerificationCounters()
+                clearMockFetchCaptures()
+                setMockIdTokenBehavior(
+                    token = "stale-cached-token",
+                    forceRefreshToken = "fresh-refreshed-token",
+                )
+                enqueueMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"ID token expired","code":"auth/id-token-expired"}""",
+                    status = 401,
+                )
+                enqueueMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":true,"alreadyVerified":false}""",
+                    status = 200,
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { vm.onboardingDraft.value.verificationEmailSent })
+                assertEquals(2, getMockFetchCallCountFor("sendEmailVerification"))
+                assertEquals(1, getMockForceRefreshIdTokenCalls())
+                assertEquals(
+                    "Bearer fresh-refreshed-token",
+                    getLastMockFetchAuthHeaderFor("sendEmailVerification"),
+                )
+                assertEquals(0, getMockFirebaseSignOutCount())
+
+                // 3) Transient 401 auth/internal-error even after retry -> Error, NOT SessionRevoked
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        resendCooldownEndMs = 0L,
+                        resendCooldownSeconds = 0,
+                        errorMessage = null,
+                    )
+                }
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Transient certificate fetch failure","code":"auth/internal-error"}""",
+                    status = 401,
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil {
+                    vm.onboardingDraft.value.errorMessage?.contains("certificate", ignoreCase = true) == true
+                })
+                assertEquals(0, getMockFirebaseSignOutCount())
+                assertTrue(vm.uiState.value is LoginUIState.Authenticated)
+
+                // 4) Revoked getIdToken error DOES force logout cleanly
+                vm.updateOnboardingDraft { it.copy(errorMessage = null) }
+                setMockIdTokenBehavior(
+                    errorCode = "auth/user-disabled",
+                    errorMessage = "Account disabled",
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { getMockFirebaseSignOutCount() == 1 })
+                assertTrue(vm.uiState.value is LoginUIState.Idle)
+            } finally {
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun http429RetryAfterMsHeaderAndCooldownFormattingUpTo300s() = runTest {
+        // Pure helper assertions for >60s cooldowns & formatting
+        val baseMs = 1_900_000_000_000L
+        assertEquals(240, remainingCooldownSeconds(baseMs + 240_000L, baseMs))
+        assertEquals(MAX_RESEND_COOLDOWN_SECONDS, remainingCooldownSeconds(baseMs + 900_000L, baseMs))
+        assertEquals("45s", formatResendCooldown(45))
+        assertEquals("60s", formatResendCooldown(60))
+        assertEquals("1m 1s", formatResendCooldown(61))
+        assertEquals("2m 15s", formatResendCooldown(135))
+        assertEquals("5m", formatResendCooldown(300))
+
+        withTestBridgeHarness {
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "ratelimit@winedown.app"
+                var fakeNowMs = baseMs
+                configurePersistedSessionBoot("uid_ratelimit", email)
+                setMockEmailVerified(false)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Rate Limit","email":"$email","phone":"4045550122","isVerified":false}""",
+                )
+                val repo = createTestAppRepository()
+                assertTrue(waitUntil { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                assertTrue(waitUntil { vm.profileData.value != null })
+                vm.prefillOnboardingFromProfile(vm.profileData.value, email)
+
+                // 1) JSON retryAfterMs (135,000 ms -> 135s, no Retry-After header)
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Too many attempts","retryAfterMs":135000}""",
+                    status = 429,
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { vm.onboardingDraft.value.resendCooldownSeconds == 135 })
+
+                // 2) HTTP Retry-After header (180s) takes precedence
+                vm.updateOnboardingDraft {
+                    it.copy(resendCooldownEndMs = 0L, resendCooldownSeconds = 0, errorMessage = null)
+                }
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Rate limit exceeded"}""",
+                    status = 429,
+                    headersJson = """{"Retry-After":"180"}""",
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { vm.onboardingDraft.value.resendCooldownSeconds == 180 })
+                vm.stopAllOnboardingBackgroundTasks()
+            } finally {
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun onboardingStep1UiDisplaysOver60sAndExact60sCooldownLabels() = runComposeUiTest {
+        withTestBridgeHarness {
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "cooldown-ui@winedown.app"
+                val fakeNowMs = 1_910_000_000_000L
+                configurePersistedSessionBoot("uid_cooldown_ui", email)
+                setMockEmailVerified(false)
+                val repo = createTestAppRepository()
+                assertTrue(awaitCondition { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        currentStep = STEP_VERIFY_EMAIL,
+                        name = "Cool Down",
+                        phone = "4045550123",
+                        userEmail = email,
+                        emailVerified = false,
+                        verificationEmailSent = true,
+                        resendCooldownEndMs = fakeNowMs + 135_000L,
+                        resendCooldownSeconds = 135,
+                        hasPrefilledProfile = true,
+                    )
+                }
+
+                setContent {
+                    WdwTheme(isDark = false) {
+                        CompositionLocalProvider(
+                            LocalFeatureFlags provides FeatureFlags(onboardingEnforcement = true),
+                        ) {
+                            OnboardingWizardScreen(
+                                profile = null,
+                                userEmail = email,
+                                viewModel = vm,
+                                onFinishLater = {},
+                                onSignOut = {},
+                                onCompleted = {},
+                            )
+                        }
+                    }
+                }
+                waitForIdle()
+                onNodeWithText("Resend in 2m 15s").assertIsDisplayed()
+                onNodeWithText("Resend in 2m 15s").assertIsNotEnabled()
+
+                // Exact 60s retains natural "Resend in 60s" copy
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        resendCooldownEndMs = fakeNowMs + 60_000L,
+                        resendCooldownSeconds = 60,
+                    )
+                }
+                waitForIdle()
+                onNodeWithText("Resend in 60s").assertIsDisplayed()
+                vm.stopAllOnboardingBackgroundTasks()
+            } finally {
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun verificationConcurrencyGuardsAlreadyVerifiedFallbackAndUnmountCancellation() = runTest {
+        withTestBridgeHarness {
+            var vmRef: AuthPageViewModel? = null
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "concurrency@winedown.app"
+                var fakeNowMs = 1_920_000_000_000L
+                configurePersistedSessionBoot("uid_concurrency", email)
+                setMockEmailVerified(false)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Connie","email":"$email","phone":"4045550133","isVerified":false}""",
+                )
+                val repo = createTestAppRepository()
+                assertTrue(waitUntil { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                vmRef = vm
+                assertTrue(waitUntil { vm.profileData.value != null })
+                vm.prefillOnboardingFromProfile(vm.profileData.value, email)
+                clearMockFetchCaptures()
+
+                // 1) Synchronous in-flight guard: rapid double call fires ONLY 1 POST
+                armMockFetchDeferred("sendEmailVerification")
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(vm.onboardingDraft.value.isVerificationEmailPending)
+                assertTrue(vm.isSendingVerificationEmail.value)
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { getMockFetchCallCountFor("sendEmailVerification") == 1 })
+                assertEquals(1, getMockFetchCallCountFor("sendEmailVerification"))
+
+                // 2) stopAllOnboardingBackgroundTasks cancels in-flight send & resets flags cleanly
+                vm.stopAllOnboardingBackgroundTasks()
+                assertFalse(vm.isSendingVerificationEmail.value)
+                assertFalse(vm.onboardingDraft.value.isVerificationEmailPending)
+                resolveMockFetchDeferred(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":true,"alreadyVerified":false}""",
+                    status = 200,
+                )
+                realDelay(40)
+                assertFalse(vm.onboardingDraft.value.verificationEmailSent, "Cancelled send must not mutate state after unmount")
+                assertEquals(0, vm.onboardingDraft.value.resendCooldownSeconds)
+
+                // 3) Manual checkVerificationNow mid-foreground reload does NOT kill foreground/polling;
+                //    and window.focus does NOT cancel manual check!
+                armMockReloadDeferred()
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":true,"alreadyVerified":false}""",
+                    status = 200,
+                )
+                val reloadsStart = getMockReloadCalls()
+                vm.onVerificationStepForegrounded()
+                assertTrue(waitUntil { getMockReloadCalls() == reloadsStart + 1 })
+                // Click "I've Verified" while foreground reload is suspended -> separate manualCheckJob
+                vm.checkVerificationNow()
+                assertTrue(vm.onboardingDraft.value.isCheckingVerification)
+                // Passive window.focus must NOT cancel manual check
+                vm.onVerificationStepForegrounded(fromFocusEvent = true)
+                assertTrue(vm.onboardingDraft.value.isCheckingVerification)
+                resolveMockReloadDeferred()
+                assertTrue(waitUntil { !vm.onboardingDraft.value.isCheckingVerification })
+                // Foreground reload still finished and triggered auto-send + polling
+                assertTrue(waitUntil { vm.onboardingDraft.value.verificationEmailSent })
+                vm.stopAllOnboardingBackgroundTasks()
+
+                // 4) AlreadyVerified when reloadCurrentUser fails -> falls back to fetchProfile!
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        emailVerified = false,
+                        resendCooldownEndMs = 0L,
+                        resendCooldownSeconds = 0,
+                        errorMessage = null,
+                    )
+                }
+                setMockEmailVerified(false)
+                setMockReloadBehavior(
+                    errorCode = "auth/network-request-failed",
+                    errorMessage = "Transient reload error",
+                )
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":false,"alreadyVerified":true}""",
+                    status = 200,
+                )
+                // 4a) Profile still unverified -> surfaces non-blocking guidance (no silent stall!)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Connie","email":"$email","phone":"4045550133","isVerified":false}""",
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil {
+                    vm.onboardingDraft.value.errorMessage?.contains("already verified", ignoreCase = true) == true
+                })
+                assertFalse(vm.onboardingDraft.value.emailVerified)
+
+                // 4b) Profile confirms isVerified=true -> fallback unlocks Step 1 cleanly!
+                vm.updateOnboardingDraft { it.copy(errorMessage = null) }
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Connie","email":"$email","phone":"4045550133","isVerified":true}""",
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { vm.onboardingDraft.value.emailVerified })
+                assertNull(vm.onboardingDraft.value.errorMessage)
+            } finally {
+                vmRef?.detachForTest()
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun profilePageVerificationFlowHandlesSentAlreadyVerifiedRateLimitedOfflineAndRevoked() = runTest {
+        NetworkMonitor.start()
+        withTestBridgeHarness {
+            var vmRef: AuthPageViewModel? = null
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "profile-verify@winedown.app"
+                var fakeNowMs = 1_930_000_000_000L
+                configurePersistedSessionBoot("uid_profile_verify", email)
+                setMockEmailVerified(false)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = """{"name":"Profile User","email":"$email","phone":"4045550144","isVerified":false}""",
+                )
+                val repo = createTestAppRepository()
+                assertTrue(waitUntil { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                vmRef = vm
+                assertTrue(waitUntil { vm.profileData.value != null })
+                clearMockFetchCaptures()
+
+                // 1) Offline click -> Error without network call or forced logout
+                dispatchWindowEvent("offline")
+                assertFalse(NetworkMonitor.isOnline.value)
+                var offlineOutcome: SendVerificationResult? = null
+                vm.sendVerificationEmail(email) { offlineOutcome = it }
+                assertTrue(offlineOutcome is SendVerificationResult.Error)
+                assertEquals(0, getMockFetchCallCountFor("sendEmailVerification"))
+                assertEquals(0, getMockFirebaseSignOutCount())
+                dispatchWindowEvent("online")
+                assertTrue(NetworkMonitor.isOnline.value)
+
+                // 2) Sent -> returns Sent and arms 60s profile cooldown blocking immediate duplicate
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":true,"alreadyVerified":false}""",
+                    status = 200,
+                )
+                var sentOutcome: SendVerificationResult? = null
+                vm.sendVerificationEmail(email) { sentOutcome = it }
+                assertTrue(waitUntil { sentOutcome != null })
+                assertTrue(sentOutcome is SendVerificationResult.Sent)
+                assertTrue(vm.profileResendCooldownSeconds.value in 59..RESEND_COOLDOWN_SECONDS)
+
+                var blockedOutcome: SendVerificationResult? = null
+                vm.sendVerificationEmail(email) { blockedOutcome = it }
+                assertTrue(blockedOutcome is SendVerificationResult.RateLimited)
+                assertEquals(1, getMockFetchCallCountFor("sendEmailVerification"))
+
+                // 3) Advance clock past cooldown -> 429 retryAfterMs=120000 arms 120s cooldown
+                fakeNowMs += 65_000L
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Rate limited","retryAfterMs":120000}""",
+                    status = 429,
+                )
+                var rateLimitedOutcome: SendVerificationResult? = null
+                vm.sendVerificationEmail(email) { rateLimitedOutcome = it }
+                assertTrue(waitUntil { rateLimitedOutcome != null })
+                val rl = rateLimitedOutcome as? SendVerificationResult.RateLimited
+                assertNotNull(rl)
+                assertEquals(120, rl.retryAfterSeconds)
+                assertEquals(120, vm.profileResendCooldownSeconds.value)
+
+                // 4) Advance past cooldown -> AlreadyVerified awaits sync & updates profileData.isVerified
+                fakeNowMs += 125_000L
+                setMockEmailVerifiedOnServerOnly(true)
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":false,"alreadyVerified":true}""",
+                    status = 200,
+                )
+                var alreadyOutcome: SendVerificationResult? = null
+                vm.sendVerificationEmail(email) { alreadyOutcome = it }
+                assertTrue(waitUntil { alreadyOutcome != null })
+                assertTrue(alreadyOutcome is SendVerificationResult.AlreadyVerified)
+                assertEquals(true, vm.profileData.value?.isVerified)
+
+                // 5) syncLiveEmailVerificationForProfile handles SESSION_REVOKED cleanly
+                setMockReloadBehavior(
+                    errorCode = "auth/id-token-revoked",
+                    errorMessage = "Session revoked",
+                )
+                vm.syncLiveEmailVerificationForProfile()
+                assertTrue(waitUntil { getMockFirebaseSignOutCount() == 1 })
+                assertTrue(vm.uiState.value is LoginUIState.Idle)
+            } finally {
+                vmRef?.detachForTest()
+                if (!NetworkMonitor.isOnline.value) {
+                    dispatchWindowEvent("online")
+                }
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun payloadHardeningErrorMappingDraftMergeAutoSendCapAndCompleteTimeout() = runTest {
+        // Error mapping hygiene: Failed to fetch, id-token-revoked in message, auth/id-token-expired, auth/email-mismatch
+        val failedFetch = mapFirebaseVerificationError(null, "TypeError: Failed to fetch", isOnline = true)
+        assertEquals(VerificationErrorKind.OFFLINE, failedFetch.kind)
+        assertFalse(failedFetch.userMessage.contains("Failed to fetch", ignoreCase = true))
+
+        val revokedMsg = mapFirebaseVerificationError(null, "Token error: id-token-revoked", isOnline = true)
+        assertEquals(VerificationErrorKind.SESSION_REVOKED, revokedMsg.kind)
+
+        val expiredCode = mapFirebaseVerificationError("auth/id-token-expired", "Expired", isOnline = true)
+        assertEquals(VerificationErrorKind.SESSION_REVOKED, expiredCode.kind)
+
+        val mismatch = mapFirebaseVerificationError("auth/email-mismatch", "Token email does not match requested email", isOnline = true)
+        assertEquals(VerificationErrorKind.OTHER, mismatch.kind)
+        assertTrue(mismatch.userMessage.contains("out of sync", ignoreCase = true))
+
+        NetworkMonitor.start()
+        withTestBridgeHarness {
+            var vmRef: AuthPageViewModel? = null
+            var vmReconnectRef: AuthPageViewModel? = null
+            try {
+                DraftStorage.clearAllUserDrafts()
+                val email = "hardening@winedown.app"
+                var fakeNowMs = 1_940_000_000_000L
+                configurePersistedSessionBoot("uid_hardening", email)
+                setMockEmailVerified(false)
+                // Brand-new user with no Firestore profile yet (null)
+                setMockFetchRoute(
+                    pattern = "fetchUserProfile",
+                    body = "null",
+                    status = 200,
+                )
+                val repo = createTestAppRepository()
+                assertTrue(waitUntil { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                vmRef = vm
+                assertTrue(waitUntil { vm.didResolveProfile.value })
+                assertNull(vm.profileData.value)
+
+                // 1) profile null -> non-null merge preserves in-memory bitmap, step, and pending flags
+                vm.prefillOnboardingFromProfile(null, email)
+                assertFalse(vm.onboardingDraft.value.hasPrefilledProfile)
+                vm.updateOnboardingName("Harper Lane")
+                vm.updateOnboardingPhone("4045550155")
+                vm.goToOnboardingStep(STEP_PROFILE_PHOTO)
+                val pickedBitmap = Bitmap().apply { allocN32Pixels(4, 4) }
+                vm.setOnboardingPhotoBitmap(pickedBitmap)
+                vm.updateOnboardingDraft { it.copy(errorMessage = "Keep me") }
+
+                val arrivedProfile = UserProfileData(
+                    name = "Server Name",
+                    email = email,
+                    phone = "4045550155",
+                    isVerified = true,
+                )
+                vm.prefillOnboardingFromProfile(arrivedProfile, email)
+                assertTrue(vm.onboardingDraft.value.hasPrefilledProfile)
+                assertEquals("Harper Lane", vm.onboardingDraft.value.name)
+                assertEquals(STEP_PROFILE_PHOTO, vm.onboardingDraft.value.currentStep)
+                assertNotNull(vm.onboardingDraft.value.profileImageBitmap)
+                assertEquals("Keep me", vm.onboardingDraft.value.errorMessage)
+                assertTrue(vm.onboardingDraft.value.emailVerified)
+
+                // 2) completeOnboarding reload network error stays on Step 3 instead of kicking to Step 1
+                setMockEmailVerified(false)
+                setMockReloadBehavior(
+                    errorCode = "auth/network-request-failed",
+                    errorMessage = "Transient reload failure",
+                )
+                var completedResult: Boolean? = null
+                vm.completeOnboarding { completedResult = it }
+                assertTrue(waitUntil { completedResult != null })
+                assertEquals(false, completedResult)
+                assertEquals(
+                    STEP_PROFILE_PHOTO,
+                    vm.onboardingDraft.value.currentStep,
+                    "Transient reload failure must NOT kick user from Step 3 back to Step 1",
+                )
+
+                // 3) Payload hardening: 403 email-mismatch, 500 nested JSON, HTML 200, and Failed to fetch
+                setMockReloadBehavior(delayMs = 0, errorCode = null, errorMessage = null)
+                vm.goToOnboardingStep(STEP_VERIFY_EMAIL)
+                vm.updateOnboardingDraft {
+                    it.copy(
+                        emailVerified = false,
+                        verificationEmailSent = false,
+                        resendCooldownEndMs = 0L,
+                        resendCooldownSeconds = 0,
+                        errorMessage = null,
+                    )
+                }
+
+                // 3a) HTTP 403 auth/email-mismatch -> friendly out-of-sync message
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Token email does not match requested email","code":"auth/email-mismatch"}""",
+                    status = 403,
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil {
+                    vm.onboardingDraft.value.errorMessage?.contains("out of sync", ignoreCase = true) == true
+                })
+
+                // 3b) HTTP 500 with nested object under "error" -> falls through to "message"
+                vm.updateOnboardingDraft { it.copy(errorMessage = null) }
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":{"code":"internal_error"},"message":"Mail service temporarily unavailable"}""",
+                    status = 500,
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil {
+                    vm.onboardingDraft.value.errorMessage == "Mail service temporarily unavailable"
+                })
+
+                // 3c) Captive-portal HTML 200 -> treated as Error (NEVER false Sent!)
+                vm.updateOnboardingDraft { it.copy(errorMessage = null) }
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = "<html><body>Captive Portal Login</body></html>",
+                    status = 200,
+                    headersJson = """{"Content-Type":"text/html"}""",
+                )
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil { vm.onboardingDraft.value.errorMessage != null })
+                assertFalse(vm.onboardingDraft.value.verificationEmailSent)
+                assertEquals(0, vm.onboardingDraft.value.resendCooldownSeconds)
+
+                // 3d) Fetch rejection ("Failed to fetch") -> clean connection error
+                vm.updateOnboardingDraft { it.copy(errorMessage = null) }
+                setMockFetchReject(pattern = "sendEmailVerification", message = "Failed to fetch")
+                vm.sendOnboardingVerificationEmail()
+                assertTrue(waitUntil {
+                    vm.onboardingDraft.value.errorMessage?.contains("internet connection", ignoreCase = true) == true
+                })
+                assertFalse(vm.onboardingDraft.value.errorMessage.orEmpty().contains("Failed to fetch", ignoreCase = true))
+
+                // 4) Auto-send cap: failed auto-send must NOT storm on repeated foreground/focus
+                clearMockFetchCaptures()
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"error":"Server busy"}""",
+                    status = 500,
+                )
+                vm.onVerificationStepForegrounded()
+                assertTrue(waitUntil { getMockFetchCallCountFor("sendEmailVerification") == 1 })
+                assertTrue(waitUntil { !vm.onboardingDraft.value.isVerificationEmailPending })
+                fakeNowMs += 5_000L
+                vm.onVerificationStepForegrounded()
+                realDelay(60)
+                assertEquals(1, getMockFetchCallCountFor("sendEmailVerification"), "Failed auto-send must be capped at 1 per session")
+                vm.stopAllOnboardingBackgroundTasks()
+                vm.detachForTest()
+
+                // 5) Step 1 offline -> NetworkMonitor.onReconnect triggers reload + auto-send
+                val vmReconnect = AuthPageViewModel(repo, nowMsProvider = { fakeNowMs })
+                vmReconnectRef = vmReconnect
+                assertTrue(waitUntil { vmReconnect.uiState.value is LoginUIState.Authenticated })
+                vmReconnect.prefillOnboardingFromProfile(null, email)
+                vmReconnect.goToOnboardingStep(STEP_VERIFY_EMAIL)
+                clearMockFetchCaptures()
+                setMockFetchRoute(
+                    pattern = "sendEmailVerification",
+                    body = """{"sent":true,"alreadyVerified":false}""",
+                    status = 200,
+                )
+                dispatchWindowEvent("offline")
+                vmReconnect.onVerificationStepForegrounded()
+                realDelay(40)
+                assertEquals(0, getMockFetchCallCountFor("sendEmailVerification"))
+                dispatchWindowEvent("online")
+                assertTrue(waitUntil { vmReconnect.onboardingDraft.value.verificationEmailSent })
+                assertEquals(1, getMockFetchCallCountFor("sendEmailVerification"))
+                vmReconnect.detachForTest()
+            } finally {
+                vmRef?.detachForTest()
+                vmReconnectRef?.detachForTest()
+                if (!NetworkMonitor.isOnline.value) {
+                    dispatchWindowEvent("online")
+                }
+                DraftStorage.clearAllUserDrafts()
+            }
+        }
+    }
+
+    @Test
+    fun passwordResetDialogShowsAntiEnumerationCopyAfterSuccess() = runComposeUiTest {
+        withTestBridgeHarness {
+            var vmRef: AuthPageViewModel? = null
+            try {
+                setMockFetchRoute(
+                    pattern = "sendPasswordResetEmail",
+                    body = """{"sent":true}""",
+                    status = 200,
+                )
+                val repo = createTestAppRepository()
+                assertTrue(awaitCondition { repo.initialLoadComplete.value })
+                val vm = AuthPageViewModel(repo)
+                vmRef = vm
+                val emailState = TextFieldState(initialText = "member@winedown.app")
+
+                setContent {
+                    WdwTheme(isDark = false) {
+                        OtherSignInOptionsScreen(
+                            onBack = {},
+                            viewModel = vm,
+                            onLoginSuccess = {},
+                            emailState = emailState,
+                            isSignUpOverride = false,
+                        )
+                    }
+                }
+                waitForIdle()
+
+                onNodeWithText("Forgot Password?").performClick()
+                waitForIdle()
+                onNodeWithText("Send Email").performClick()
+                assertTrue(awaitCondition(timeoutMs = 3000) { vm.passwordResetSent.value })
+                waitForIdle()
+
+                onNodeWithText(
+                    "If an account with a password exists for this email, a reset link has been sent. " +
+                        "Passkey-only users can sign in with their passkey.",
+                ).assertIsDisplayed()
+            } finally {
+                vmRef?.detachForTest()
+            }
+        }
+    }
+
+    @Test
+    fun testBridgeHarnessRestoresAllMockedGlobalsOnTeardown() {
+        withTestBridgeHarness {
+            assertTrue(jsAreTestBridgeGlobalsMocked())
+        }
+        assertTrue(
+            jsAreTestBridgeGlobalsRestored(),
+            "uninstallTestBridgeHarness must restore fetch, wdwFirebaseBridge, wdwStreamBridge, wdwAiBridge, and myWebAuthnBridge",
+        )
+    }
 }
+
+@JsFun("() => Boolean(window.wdwFirebaseBridge && typeof window.wdwFirebaseBridge.whenAppCheckSettled === 'function' && window.wdwStreamBridge && window.wdwAiBridge && window.myWebAuthnBridge)")
+private external fun jsAreTestBridgeGlobalsMocked(): Boolean
+
+@JsFun(
+    """() => Boolean(
+        window.__wdwTestOrigSaved &&
+        window.fetch === window.__wdwTestOrigFetch &&
+        window.wdwFirebaseBridge === window.__wdwTestOrigFirebase &&
+        window.wdwStreamBridge === window.__wdwTestOrigStream &&
+        window.wdwAiBridge === window.__wdwTestOrigAi &&
+        window.myWebAuthnBridge === window.__wdwTestOrigWebAuthn
+    )"""
+)
+private external fun jsAreTestBridgeGlobalsRestored(): Boolean
+
+@JsFun("() => Boolean(window.wdwFirebaseBridge && typeof window.wdwFirebaseBridge.sendEmailVerification === 'function')")
+private external fun jsHasFirebaseSendEmailVerification(): Boolean
 
 @JsFun("(uid, email, verified) => ({ user: { uid: uid, email: email, emailVerified: Boolean(verified) }, operationType: 'signIn' })")
 private external fun jsMakeRawUserCredential(uid: String, email: String, verified: Boolean): JsAny

@@ -71,6 +71,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.compose.rememberFilePickerLauncher
 import io.github.vinceglb.filekit.readBytes
 import kotlinx.browser.document
+import kotlinx.browser.window
 import kotlinx.coroutines.launch
 import org.w3c.dom.events.Event
 import kotlin.time.Instant
@@ -78,11 +79,13 @@ import net.winedownwednesday.web.utils.WdwDateClock
 import net.winedownwednesday.web.utils.WdwLocalDate
 import net.winedownwednesday.web.utils.computeOnboardingComplete
 import net.winedownwednesday.web.utils.formatPhoneNumberForDisplay
+import net.winedownwednesday.web.utils.formatResendCooldown
 import net.winedownwednesday.web.utils.isNonUsPhoneNumber
 import net.winedownwednesday.web.utils.normalizeNanpPhoneDigits
 import net.winedownwednesday.web.utils.parseCommaSeparatedTags
 import net.winedownwednesday.web.data.models.UserProfileData
 import net.winedownwednesday.web.data.network.NetworkMonitor
+import net.winedownwednesday.web.data.network.SendVerificationResult
 import net.winedownwednesday.web.viewmodels.AuthPageViewModel
 import net.winedownwednesday.web.viewmodels.ProfileEditDraftState
 import org.jetbrains.compose.resources.painterResource
@@ -114,12 +117,13 @@ fun ProfilePage(
     val isOnline by NetworkMonitor.isOnline.collectAsStateWithLifecycle()
     val isProfileSaving by viewModel.isSavingProfile.collectAsStateWithLifecycle()
     val isSendingVerification by viewModel.isSendingVerificationEmail.collectAsStateWithLifecycle()
+    val verificationCooldownSeconds by viewModel.profileResendCooldownSeconds.collectAsStateWithLifecycle()
     val isInitialLoadComplete by viewModel.initialLoadComplete.collectAsStateWithLifecycle()
     val editDraft by viewModel.profileEditDraft.collectAsStateWithLifecycle()
     val flags = LocalFeatureFlags.current
     val editMode = editDraft.isEditing
 
-    // Live email verification sync on mount and when returning to the tab so users who
+    // Live email verification sync on mount and when returning to the tab/window so users who
     // click their verification email outside the onboarding wizard see verified state immediately.
     DisposableEffect(viewModel) {
         viewModel.syncLiveEmailVerificationForProfile()
@@ -128,9 +132,16 @@ fun ProfilePage(
                 viewModel.syncLiveEmailVerificationForProfile()
             }
         }
+        val focusListener: (Event) -> Unit = {
+            if (jsProfileDocumentVisible()) {
+                viewModel.syncLiveEmailVerificationForProfile()
+            }
+        }
         document.addEventListener("visibilitychange", visibilityListener)
+        window.addEventListener("focus", focusListener)
         onDispose {
             document.removeEventListener("visibilitychange", visibilityListener)
+            window.removeEventListener("focus", focusListener)
         }
     }
 
@@ -220,6 +231,8 @@ fun ProfilePage(
                                     editMode = editMode,
                                     isSaving = isProfileSaving,
                                     isSendingVerification = isSendingVerification,
+                                    isOnline = isOnline,
+                                    verificationCooldownSeconds = verificationCooldownSeconds,
                                     onUpdateDraft = viewModel::updateProfileEditDraft,
                                     onDecodeImage = viewModel::launchProfileImageDecode,
                                     onSave = { updatedProfile ->
@@ -245,14 +258,28 @@ fun ProfilePage(
                                     isNewUser = isNewUser,
                                     userEmail = userEmail,
                                     onEmailVerification = {
-                                        viewModel.sendVerificationEmail(userEmail) { success ->
-                                            if (success) {
-                                                showToast("Verification email sent. Please check your inbox.")
-                                            } else {
-                                                showToast(
-                                                    "Error sending verification email. Please try again.",
-                                                    isError = true,
-                                                )
+                                        if (!isOnline) {
+                                            showToast(
+                                                "An internet connection is required to send a verification email.",
+                                                isError = true,
+                                            )
+                                        } else {
+                                            val startEpoch = viewModel.sessionEpochFlow.value
+                                            viewModel.sendVerificationEmail(userEmail) { result ->
+                                                if (viewModel.sessionEpochFlow.value != startEpoch) {
+                                                    return@sendVerificationEmail
+                                                }
+                                                when (result) {
+                                                    is SendVerificationResult.Sent ->
+                                                        showToast("Verification email sent. Please check your inbox.")
+                                                    is SendVerificationResult.AlreadyVerified ->
+                                                        showToast("Your email is already verified!")
+                                                    is SendVerificationResult.RateLimited ->
+                                                        showToast(result.message, isError = true)
+                                                    is SendVerificationResult.SessionRevoked -> Unit
+                                                    is SendVerificationResult.Error ->
+                                                        showToast(result.message, isError = true)
+                                                }
                                             }
                                         }
                                     }
@@ -581,6 +608,8 @@ fun ProfileEditSection(
     isNewUser: Boolean,
     userEmail: String,
     isSendingVerification: Boolean = false,
+    isOnline: Boolean = true,
+    verificationCooldownSeconds: Int = 0,
 ) {
     val flags = LocalFeatureFlags.current
     val enforced = flags.onboardingEnforcement
@@ -844,14 +873,26 @@ fun ProfileEditSection(
                         contentDescription = "Not Verified",
                         tint = statusFail
                     )
+                    val verifyDisabled = isSendingVerification ||
+                        isSaving ||
+                        !isOnline ||
+                        verificationCooldownSeconds > 0
                     Button(
                         onClick = {
-                            onEmailVerification()
+                            if (isOnline && !verifyDisabled) {
+                                onEmailVerification()
+                            }
                         },
-                        enabled = !isSendingVerification && !isSaving,
+                        enabled = !verifyDisabled,
                         colors = wdwPrimaryButtonColors()
                     ) {
-                        Text(if (isSendingVerification) "Sending..." else "Verify your email")
+                        val verifyLabel = when {
+                            isSendingVerification -> "Sending..."
+                            verificationCooldownSeconds > 0 ->
+                                "Resend in ${formatResendCooldown(verificationCooldownSeconds)}"
+                            else -> "Verify your email"
+                        }
+                        Text(verifyLabel)
                     }
                 }
             }
